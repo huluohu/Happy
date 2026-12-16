@@ -124,6 +124,7 @@ class FinishRevocation(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=parent) as medium, self.installed() as (setup, main, args, cfg, other):
             files = Path(medium) / "files"
             files.mkdir(mode=0o700)
+            self.enterContext(fixture["model_registered_mount"](files, cfg.parent / "app"))
             variable = "TRIM_DATA_ACCESSIBLE_PATHS"
             os.environ[variable] = str(files)
             args = (str(files), *args[1:])
@@ -323,6 +324,7 @@ class FinishRevocation(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=parent) as medium, self.installed() as (setup, main, args, cfg, _):
             files = Path(medium) / "files"
             files.mkdir(mode=0o700)
+            self.enterContext(fixture["model_registered_mount"](files, cfg.parent / "app"))
             os.environ["TRIM_DATA_ACCESSIBLE_PATHS"] = str(files)
             lock = Path(args[1])
             args = (str(files), *args[1:])

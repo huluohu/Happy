@@ -35,6 +35,55 @@ def png(n):
             + chunk(b"IDAT", zlib.compress((b"\0" + b"abc" * n) * n)) + chunk(b"IEND", b""))
 
 
+def model_registered_mount(files, app):
+    # The optional fixtures use disposable children of an independently
+    # provided second filesystem. They exercise real file custody and
+    # replacements without mounting on the host. Only the mountinfo row
+    # models a registered mount whose root is the disposable directory.
+    preflight = runpy.run_path(str(ROOT / "installer-input-preflight.py"))
+    def held_mount_id(directory):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            return preflight["fd_mount_id"](fd)
+        finally:
+            os.close(fd)
+
+    mount_id, app_id = held_mount_id(files), held_mount_id(app)
+    if mount_id == app_id:
+        raise ValueError("fixture requires a second owned filesystem")
+
+    def encode(path):
+        return (os.fsencode(path).replace(b"\\", rb"\134").replace(b" ", rb"\040")
+                .replace(b"\t", rb"\011").replace(b"\n", rb"\012"))
+
+    opened = open
+
+    def mountinfo(path, *args, **kwargs):
+        if path != "/proc/self/mountinfo":
+            return opened(path, *args, **kwargs)
+        with opened(path, *args, **kwargs) as f:
+            rows = f.read().splitlines()
+        # Some test runners stack a writable /tmp over a hidden underlying
+        # mount. Model a clean app namespace as well, using the actual held
+        # app mount rather than trusting the covered same-path row.
+        app_row, = [row.split(b" ") for row in rows if row.split(b" ", 1)[0] == app_id]
+        rows = [row for row in rows if row.split(b" ")[4] != app_row[4] or
+                row.split(b" ", 1)[0] == app_id]
+        index, = [i for i, row in enumerate(rows) if row.split(b" ", 1)[0] == mount_id]
+        fields = rows[index].split(b" ")
+        backing, original = (preflight["mount_parts"](fields[i]) for i in (3, 4))
+        named = preflight["components"](str(files))
+        if named[:len(original)] != original:
+            raise ValueError("fixture media is not under its observed mount")
+        fields[3] = encode("/" + "/".join(backing + named[len(original):]))
+        fields[4] = encode(str(files))
+        fields[fields.index(b"-") + 1] = b"ext4"
+        rows[index] = b" ".join(fields)
+        return io.BytesIO(b"\n".join(rows) + b"\n")
+
+    return patch("builtins.open", mountinfo)
+
+
 class Project(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -542,6 +591,8 @@ class Project(unittest.TestCase):
         for role in ("app", "etc", "files"):
             roles[role] = (external if external and role == "files" else self.root) / role
             roles[role].mkdir(mode=0o700)
+        if external:
+            self.enterContext(model_registered_mount(roles["files"], roles["app"]))
         env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(roles["app"]),
                "TRIM_PKGETC": str(roles["etc"]), "TRIM_APPDEST": str(target),
                "TRIM_DATA_ACCESSIBLE_PATHS": str(roles["files"])}
@@ -885,7 +936,14 @@ class Project(unittest.TestCase):
                     base = b"929205" if active != b"929205" else b"929206"
                     table = base + b" 1 7:618 / / rw - tmpfs tmpfs rw\n"
                     table += active + b" " + base + b" 7:618 / " + encode_path(state.parent) + b" rw - tmpfs tmpfs rw\n"
-                    table += b"929201 " + base + b" 7:619 / " + files + b" rw - ext4 /dev/fixture rw\n"
+                    media_at, media_fs = files, b"ext4"
+                    if probe.call_count == phase:
+                        if event == "files-mount-ancestor":
+                            media_at = encode_path(roles["files"].parent)
+                        elif event == "files-mount-ephemeral":
+                            media_fs = b"tmpfs"
+                    table += (b"929201 " + base + b" 7:619 / " + media_at
+                              + b" rw - " + media_fs + b" /dev/fixture rw\n")
                     if event == "shadowed-root-stack" and probe.call_count == phase:
                         table += b"929207 1 7:618 / / rw - tmpfs tmpfs rw\n"
                     extra = {
@@ -922,7 +980,8 @@ class Project(unittest.TestCase):
                                     self.assertEqual(launch.call_count, int(action == "start"))
                                 self.assertEqual(probe.call_count, 3)
                     for phase in (0, 3):
-                        for event in ("state-child", "files-child", "stacked", "sibling", "unrelated", "shadowed-root-stack"):
+                        for event in ("state-child", "files-child", "stacked", "sibling", "unrelated",
+                                      "shadowed-root-stack", "files-mount-ancestor", "files-mount-ephemeral"):
                             for action in ("check-config", "start"):
                                 launch.reset_mock()
                                 probe.reset_mock()

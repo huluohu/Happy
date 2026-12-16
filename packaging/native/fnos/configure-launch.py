@@ -428,7 +428,7 @@ def check_first_library(stack, edges, state, conf, draft, inputs, uid, gid):
             p.need(False, "existing or unfinished enrollment in the destination")
         lifecycle["writable_media"](p, files, data)
         lifecycle["check_library_mounts"](p, roots["app"]["path"]+"/state", data,
-                                          roots["files"]["path"], files, fresh_files=True)
+                                          roots["files"]["path"], files)
         lifecycle["recheck_mounts"](p, mounts)
         p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
         p.unchanged(edges)

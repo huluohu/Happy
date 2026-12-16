@@ -1,7 +1,10 @@
 """Stopped upgrade readback: model mount changes, never mount a filesystem."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import runpy
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,49 @@ fixture = runpy.run_path(str(Path(__file__).with_name("test_stage_project.py")))
 
 
 class UpgradeMounts(unittest.TestCase):
+    def test_registered_library_checks_exact_persistent_writable_mount_on_upgrade_and_start(self):
+        lifecycle = runpy.run_path(str(Path(__file__).parents[1] / "happy-fnos-lifecycle.py"))
+        check = lifecycle["check_library_mounts"]
+
+        def need(ok, reason):
+            if not ok:
+                raise ValueError(reason)
+
+        p = SimpleNamespace(need=need, fd_mount_id={11: b"11", 22: b"22"}.__getitem__)
+        root = b"11 1 8:1 / / rw - ext4 /dev/app rw\n"
+        for path, fs, mount_options, super_options, allowed in (
+                (b"/user/media", b"ext4", b"rw", b"rw", True),
+                (b"/user", b"ext4", b"rw", b"rw", False),
+                (b"/user/media", b"tmpfs", b"rw", b"rw", False),
+                (b"/user/media", b"ext4", b"ro", b"rw", False),
+                (b"/user/media", b"ext4", b"rw", b"ro", False)):
+            row = b" ".join((b"22 11 8:2 /", path, mount_options,
+                            b"-", fs, b"/dev/media", super_options)) + b"\n"
+            with self.subTest(path=path, fs=fs, mount=mount_options, super=super_options), \
+                    patch.dict(check.__globals__, open=lambda *_: io.BytesIO(root + row)):
+                if allowed:
+                    check(p, "/app/state", 11, "/user/media", 22)
+                else:
+                    with self.assertRaisesRegex(ValueError, "registered file store mounts"):
+                        check(p, "/app/state", 11, "/user/media", 22)
+
+    def test_independently_provisioned_exact_media_mount(self):
+        media = os.environ.get("HAPPY_FNOS_TEST_EXACT_MEDIA_ROOT")
+        if not media:
+            self.skipTest("set HAPPY_FNOS_TEST_EXACT_MEDIA_ROOT to an owned exact writable media mount")
+        root = Path(__file__).parents[1]
+        lifecycle = runpy.run_path(str(root / "happy-fnos-lifecycle.py"))
+        preflight = SimpleNamespace(**runpy.run_path(str(root / "installer-input-preflight.py")))
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+        with tempfile.TemporaryDirectory() as state, contextlib.ExitStack() as held:
+            state_fd = os.open(state, flags)
+            held.callback(os.close, state_fd)
+            media_fd = os.open(media, flags)
+            held.callback(os.close, media_fd)
+            lifecycle["private_dir"](media_fd, os.geteuid(), os.getegid())
+            lifecycle["writable_media"](preflight, media_fd, state_fd)
+            lifecycle["check_library_mounts"](preflight, state, state_fd, media, media_fd)
+
     def test_final_readback_cannot_reuse_stale_writable_mounts(self):
         project = fixture["Project"]()
         project.setUp()
