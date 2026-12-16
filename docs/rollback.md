@@ -1,6 +1,14 @@
 # Local rollback and recovery
 
-This development build is not a production release. Stop Happy before handling its private data directory; keep access-token private. Back up the entire directory while stopped, together with the exact binary and source commit. Backups contain local credentials: protect them, never include them in CI artifacts.
+This development build is not a production release. Stop Happy before handling its private data directory; keep access-token private. Back up that directory while stopped, together with the exact binary and source commit. If the folder library uses a separate user-files mount, the application directory alone is not a complete backup. Backups contain local credentials: protect them, never include them in CI artifacts.
+
+## Separate user-files mount
+
+Stop Happy and prevent automatic startup throughout the backup. First keep the original application directory, registration, and user-files volume intact. Check that the original intended volume is present and usable before copying. An empty directory beneath an absent mount is not an empty library. Retain matched copies of both roots from the same stopped instance and the binary that can read that pair. Do not substitute another disk or mix dates, libraries, or registration files.
+
+On managed native Linux, `happy-native backup-app` accepts an established, stopped, boot-disabled service. A `verified` result with `scope: application-only` confirms the app backup only. It is not a restore and does not cover files on the user volume. For a previously enrolled managed instance, the documented `happy-native check-enrolled-media` can compare a separately retained original enrollment digest and check the current mounted catalog and member sizes. It does not rehash each file, prove physical disk identity, qualify a backup copy, restore any data, or start the service. `happy folders-enrollment-inspect` is an app-side registration-presence check only.
+
+Before rollback, verify both backups belong to the same stopped instance and that the selected binary can read the matching pair. Keep the originals untouched; do not overwrite a live or existing destination. Do not enroll again or edit the registration to make a replacement volume pass. If the pair cannot be verified, leave the service stopped. The managed helper does not restore native data; the Docker pair staging tool is not a substitute for native recovery. A successful staging or readback is not activation.
 
 Configuration snapshots are accessible in job history. Loading one service from a snapshot only fills the form; validation and explicit approval are still required. Newly created service entries can currently be disabled, not removed. There is no automatic compensating rollback and no cross-service restore transaction in this foundation.
 
