@@ -23,6 +23,7 @@ function setup(variant: (typeof variants)[number], recovery: any = null) {
     version: 3,
     identityVersion: 2,
     sessionStamp: "a".repeat(64),
+    ownerStamp: "c".repeat(64),
     canManageSchedules: true,
     canManageAccessLog: true,
     writeBlocked: false,
@@ -581,12 +582,9 @@ for (const variant of variants) {
       const x = setup(variant, recovery);
       t.after(() => x.v.app.unmount());
       await flush();
-      for (const context of [
-        "navigation",
-        "identityVersion",
-        "version",
-        "sessionStamp",
-      ]) {
+      const contexts = ["navigation", "identityVersion", "version"];
+      if (variant.prefix === "access") contexts.push("sessionStamp");
+      for (const context of contexts) {
         if (context === "navigation") {
           x.v.props.active = false;
           await flush();
@@ -612,6 +610,25 @@ for (const variant of variants) {
           false,
         );
         assert.equal(disabled(x.h.id(x.prefix + "-preview")), true);
+      }
+      if (variant.prefix === "schedule") {
+        for (const stamp of ["sessionStamp", "ownerStamp"] as const) {
+          const original = x.v.props.state[stamp];
+          const oldCheck = x.h.id("schedule-receipt").props.onClick;
+          assert.equal(typeof oldCheck, "function");
+          x.v.props.state[stamp] = "d".repeat(64);
+          await flush();
+          const unavailable = x.h.id("schedule-receipt");
+          assert.equal(disabled(unavailable), true);
+          assert.equal(unavailable.props.onClick, undefined);
+          await oldCheck();
+          await flush();
+          assertNoSuccess(x);
+          assert.ok(x.find("schedule-review"));
+          x.v.props.state[stamp] = original;
+          await flush();
+          assert.equal(disabled(x.h.id("schedule-receipt")), false);
+        }
       }
       const response = deferred();
       x.pending.receipt.push(response);
