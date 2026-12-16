@@ -120,6 +120,33 @@ class Handoff(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((dest / "happy-native").read_bytes(), self.helper[arch])
 
+
+    def test_desktop_uses_same_six_archives_but_emits_only_two_native_pins(self):
+        for arch in ("amd64", "arm64"):
+            (self.out / f"happy-fixture-darwin-{arch}.tar.gz").write_bytes(f"darwin fixture {arch}".encode())
+        build.write_checksums(self.root, "fixture")
+        checksums = (self.out / "SHA256SUMS").read_bytes()
+        original = set(self.out.iterdir())
+        self.assertEqual(len(checksums.splitlines()), 6)
+        self.run_verify(["--native-handoff", "--desktop", "fixture"])
+        receipt = self.stdout.getvalue()
+        report = json.loads(receipt)
+        self.assertEqual(receipt, json.dumps(report, sort_keys=True) + "\n")
+        self.assertEqual(set(report), {"format", "approved", "sourceCommit", "sourceTree", "artifacts"})
+        self.assertEqual(report["format"], "happy-native-review-v1")
+        self.assertIs(report["approved"], False)
+        self.assertEqual(report["sourceCommit"], SOURCE["sourceCommit"])
+        self.assertEqual(report["sourceTree"], SOURCE["sourceTree"])
+        self.assertNotIn(str(self.root), receipt)
+        self.assertEqual([row["arch"] for row in report["artifacts"]], ["amd64", "arm64"])
+        for row in report["artifacts"]:
+            self.assertEqual(set(row), {"arch", "bundle", "bundleSHA256", "helperSHA256"})
+            self.assertEqual(row["bundle"], f'happy-native-fixture-linux-{row["arch"]}.tar.gz')
+            self.assertEqual(row["bundleSHA256"], sha((self.out / row["bundle"]).read_bytes()))
+            self.assertEqual(row["helperSHA256"], sha(self.helper[row["arch"]]))
+        self.assertEqual(set(self.out.iterdir()), original)
+        self.assertEqual((self.out / "SHA256SUMS").read_bytes(), checksums)
+
     def test_single_and_legacy_output(self):
         self.run_verify(["--native-handoff", "--linux-amd64", "fixture"])
         rows = json.loads(self.stdout.getvalue())["artifacts"]

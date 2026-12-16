@@ -188,5 +188,25 @@ class ReleasePreview(unittest.TestCase):
         self.assertIn("path: ${{ runner.temp }}/HappyNAS/", nas)
 
 
+    def test_unapproved_linux_helper_pins_use_separate_main_preview_artifact(self):
+        build, rest = self.candidate.split("      - name: Build unsigned review artifacts\n", 1)[1].split("      - id: desktop\n", 1)
+        marker = "      - name: Upload unapproved Linux installer helper review\n"
+        self.assertIn(marker, rest)
+        desktop, receipt = rest.split(marker, 1)
+        receipt = receipt.split("      - name: Seal the original native programs", 1)[0]
+        self.assertIn('if [ "$MAIN_PREVIEW" = "true" ]; then', build)
+        self.assertIn('MAIN_PREVIEW: ${{ inputs.main_preview }}', build)
+        self.assertIn('scripts/verify-packages.py --native-handoff --desktop', build)
+        self.assertIn('> "$RUNNER_TEMP/happy-linux-helper-review.json"', build)
+        self.assertIn('else\n            python3 scripts/verify-packages.py "$CANDIDATE_REF"', build)
+        self.assertEqual(desktop.split("          path: |\n", 1)[1].split("          if-no-files-found:", 1)[0].split(),
+                         ["bin/packages/*.tar.gz", "bin/packages/SHA256SUMS", "bin/packages/desktop.json"])
+        self.assertIn("if: inputs.main_preview && !inputs.publish", receipt)
+        self.assertIn("name: happy-preview-linux-helper-review-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}", receipt)
+        self.assertIn("path: ${{ runner.temp }}/happy-linux-helper-review.json", receipt)
+        self.assertNotIn("helper-review", self.formal)
+        self.assertNotIn("helper-review", self.workflow)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,12 +105,20 @@ jobs:
         run: |
           umask 022
           sh scripts/package.sh "$CANDIDATE_REF"
-          python3 scripts/verify-packages.py "$CANDIDATE_REF"
+          if [ "$MAIN_PREVIEW" = "true" ]; then
+            # The handoff mode performs the ordinary desktop verification and
+            # independently checks both helper pins against the build records.
+            (umask 077; set -C; python3 -B scripts/verify-packages.py --native-handoff --desktop \
+              "$CANDIDATE_REF" > "$RUNNER_TEMP/happy-linux-helper-review.json")
+          else
+            python3 scripts/verify-packages.py "$CANDIDATE_REF"
+          fi
           if [ -n "$RELEASE_VERSION" ]; then
             python3 -IB scripts/release-downloads.py inventory "$CANDIDATE_REF"
           fi
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          MAIN_PREVIEW: ${{ inputs.main_preview }}
       - id: desktop
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -121,6 +129,14 @@ jobs:
             bin/packages/desktop.json
           if-no-files-found: error
           retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
+      - name: Upload unapproved Linux installer helper review
+        if: inputs.main_preview && !inputs.publish
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-preview-linux-helper-review-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/happy-linux-helper-review.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Seal the original native programs for Docker
         id: docker_native_pins
         if: inputs.version != ''
