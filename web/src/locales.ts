@@ -5157,6 +5157,14 @@ const rows = {
     "Configuration simulée désactivée",
     "Simulita agordo malaktivigita",
   ],
+  ddns_fixture_edit_conflict: [
+    "此配置已改变。草稿仍保留，请重新打开已保存的配置，再核对修改。",
+    "此設定已變更。草稿仍保留，請重新開啟已儲存的設定，再核對修改。",
+    "此設已更，稿猶存。請重開所存設定，再核所改。",
+    "This configuration changed. Your draft is still here. Reload the saved configuration, then review your edits.",
+    "Cette configuration a changé. Le brouillon est conservé. Rouvrez la configuration enregistrée, puis vérifiez vos modifications.",
+    "Ĉi tiu agordo ŝanĝiĝis. Via malneto restas. Remalfermu la konservitan agordon kaj kontrolu viajn ŝanĝojn.",
+  ],
   ddnsEdit: [
     "编辑配置",
     "編輯設定",

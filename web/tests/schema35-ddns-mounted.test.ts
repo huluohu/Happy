@@ -177,6 +177,120 @@ test("legacy fixture controls remain available and issue only fixture preview", 
   assert.equal(calls[0].path, "ddns/fixture-preview");
   assert.equal(calls[0].body.name, "fixture");
 });
+test("editing an existing fixture cannot restore old fields over a newer saved configuration", async (t) => {
+  const calls: { path: string; body: any }[] = [];
+  const h = harness(async (path, body) => {
+    calls.push({ path, body });
+    if (path !== "preview")
+      throw Error("no execution or provider request expected");
+    return {
+      id: "a".repeat(48),
+      actor: "owner",
+      digest: "b".repeat(64),
+      version: m.props.state.version,
+      identityVersion: 2,
+      before: m.props.state.services[0],
+      after: body,
+      expires: "2099-01-01T00:00:00Z",
+      cancelled: false,
+    };
+  });
+  const before = {
+    kind: "ddns",
+    name: "owned-local-fixture",
+    enabled: true,
+    listen: "",
+    target: "",
+    ddns: {
+      provider: "fixture-v1",
+      endpoint: "127.0.0.1:16674",
+      domain: "before.example.test",
+      ipv4: "192.0.2.8",
+      ipv6: "",
+      ttl: 300,
+    },
+  };
+  const state = {
+    schema: 36,
+    version: 4,
+    appliedVersion: 4,
+    identityVersion: 2,
+    services: [before],
+    jobs: [],
+    writeBlocked: false,
+    canWrite: true,
+  };
+  const m = h.mount("DDNSView.vue", {
+    locale: "en",
+    blocked: false,
+    state,
+    currentState: () => m.props.state,
+  });
+  t.after(() => m.app.unmount());
+  await flush();
+  const edit = () =>
+    click(
+      h
+        .nodes()
+        .find((n) => n.type === "button" && n.text === "Edit configuration")!,
+    );
+  const submit = async () => {
+    await h
+      .nodes()
+      .find((n) => n.type === "form")!
+      .props.onSubmit({ preventDefault() {} });
+    await flush();
+  };
+  await edit();
+  await set(h.id("ddns-ttl"), 600);
+  m.props.state = {
+    ...state,
+    version: 5,
+    appliedVersion: 5,
+    services: [
+      {
+        ...before,
+        enabled: false,
+        ddns: { ...before.ddns, domain: "current.example.test" },
+      },
+    ],
+  };
+  await flush();
+  await submit();
+  assert.deepEqual(calls, []);
+  assert.equal(h.id("ddns-domain").value, "before.example.test");
+  assert.equal(h.id("ddns-ttl").value, 600);
+  assert.ok(
+    h.nodes().some((n) => n.text?.includes("Reload the saved configuration")),
+  );
+  await edit();
+  assert.equal(h.id("ddns-domain").value, "current.example.test");
+  await set(h.id("ddns-ttl"), 600);
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.path, "preview");
+  assert.equal(calls[0]?.body.enabled, false);
+  assert.equal(calls[0]?.body.ddns.domain, "current.example.test");
+  assert.equal(calls[0]?.body.ddns.ttl, 600);
+
+  // Once the live read confirms exactly this draft, a further edit does not
+  // require reopening the row. An independent enable-only edit stays intact.
+  m.props.state = {
+    ...m.props.state,
+    version: 6,
+    appliedVersion: 6,
+    services: [{ ...calls[0]?.body, enabled: true }],
+  };
+  await flush();
+  await set(h.id("ddns-ttl"), 900);
+  await submit();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.path, "preview");
+  assert.equal(calls[1]?.body.enabled, true);
+  assert.equal(calls[1]?.body.ddns.domain, "current.example.test");
+  assert.equal(calls[1]?.body.ddns.ttl, 900);
+});
+
 test("cached old fixture review cannot execute after its current name becomes typed Cloudflare", async (t) => {
   const calls: any[] = [];
   const fixture = {

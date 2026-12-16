@@ -48,6 +48,9 @@ const draft = reactive({
   ipv6: "",
   ttl: 300,
 });
+const editingFixture = ref<{ name: string; inputs: string }>();
+const fixtureInputs = (c: NonNullable<Spec["ddns"]>) =>
+  JSON.stringify([c.provider, c.endpoint, c.domain, c.ipv4, c.ipv6, c.ttl]);
 const configs = computed(() =>
   props.state.services.filter(
     (s) =>
@@ -292,6 +295,25 @@ watch(
     }
   },
 );
+// A read matching the visible draft can advance its baseline after a save.
+// A different refresh must not silently replace the fields being edited.
+watch(
+  () => props.state.services,
+  (services) => {
+    const edited = editingFixture.value;
+    if (!edited || draft.name !== edited.name) return;
+    const live = services.find(
+      (row) => row.name === edited.name && row.kind === "ddns",
+    );
+    if (
+      live?.ddns &&
+      !Object.hasOwn(live, "cloudflareDNS") &&
+      fixtureInputs(live.ddns) ===
+        fixtureInputs({ provider: "fixture-v1", ...draft })
+    )
+      editingFixture.value = { ...edited, inputs: fixtureInputs(live.ddns) };
+  },
+);
 function edit(s: Spec) {
   const current = props.currentState ? props.currentState() : props.state;
   if (
@@ -308,6 +330,8 @@ function edit(s: Spec) {
     Object.hasOwn(s, "cloudflareDNS")
   )
     return;
+  editingFixture.value = { name: s.name, inputs: fixtureInputs(s.ddns) };
+  error.value = "";
   Object.assign(draft, {
     name: s.name,
     endpoint: s.ddns.endpoint,
@@ -343,6 +367,19 @@ async function prepare(spec?: Spec, sync = false) {
         Object.hasOwn(spec, "cloudflareDNS")))
   )
     return;
+  const edited = editingFixture.value;
+  if (!spec && edited?.name === draft.name) {
+    const live = current.services.find(
+      (row) => row.name === edited.name && row.kind === "ddns",
+    );
+    // Enabled is deliberately not part of the fingerprint. The form uses
+    // the current enabled value and must not revert a separate toggle.
+    if (!live?.ddns || fixtureInputs(live.ddns) !== edited.inputs) {
+      invalidate();
+      error.value = "ddns_fixture_edit_conflict";
+      return;
+    }
+  }
   error.value = "";
   notice.value = "";
   plan.value = null;
