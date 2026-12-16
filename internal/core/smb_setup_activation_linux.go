@@ -63,6 +63,9 @@ func (m *NativeSMBSetup) observedSMBSavedSelection() ([]byte, int) {
 	if schema == 0 {
 		return nil, 0
 	}
+	if ok, _ := m.legacyMigrationState(dir, disk, schema, false); !ok {
+		return nil, 0
+	}
 	if schema == smbSavedWritableSchema {
 		if archive, ok := m.readWorkspaceArchive(dir); !ok || archive != nil {
 			return nil, 0

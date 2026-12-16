@@ -152,9 +152,14 @@ func (m *NativeSMBSetup) view(callers ...Principal) NativeSMBSetupView {
 			disk.selection, archived = archive, true
 		}
 	}
+	schema := m.savedSMBSelectionSchema(disk)
+	consistent, interrupted := m.legacyMigrationState(dir, disk, schema, true)
+	if !consistent {
+		return out
+	}
 	if disk.empty() {
 		out.State, out.Workspace = "ready", workspace
-	} else if schema := m.savedSMBSelectionSchema(disk); schema != 0 {
+	} else if schema != 0 {
 		if schema == smbSavedWritableSchema {
 			owner := smbSelectionOwner(disk.selection)
 			if len(callers) != 1 || !owner.owns(callers[0]) || !m.g.savedSMBWritableOwnerLocked(owner) {
@@ -170,6 +175,10 @@ func (m *NativeSMBSetup) view(callers ...Principal) NativeSMBSetupView {
 			}
 		}
 		out.State, out.Revision, out.Workspace = "saved", 1, workspace
+		if schema == smbSavedLegacySchema {
+			out.State = "legacy"
+			out.MigrationInterrupted = interrupted
+		}
 	}
 	return out
 }
@@ -214,10 +223,10 @@ func (m *NativeSMBSetup) SMBSetupReview(p Principal, rev int) (NativeSMBSetupRev
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	view := m.view(p)
-	if !(rev == 0 && view.State == "ready" || rev == 1 && view.State == "saved" && view.Workspace != nil) {
+	if !(rev == 0 && view.State == "ready" || rev == 1 && (view.State == "legacy" || view.State == "saved" && view.Workspace != nil)) {
 		return NativeSMBSetupReview{}, fail("smb_setup_conflict")
 	}
-	review := NativeSMBSetupReview{Revision: rev, ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute), Workspace: view.Workspace}
+	review := NativeSMBSetupReview{Revision: rev, ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute), Workspace: view.Workspace, DedicatedMigration: view.State == "legacy"}
 	m.pending = &nativeSMBSetupPending{
 		review: review, authority: p.authority, actor: p.Actor, session: p.Session,
 		identityEpoch: p.IdentityEpoch, authVersion: p.AuthVersion, identityVersion: m.g.state.Identity.Version(),

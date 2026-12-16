@@ -35,6 +35,7 @@ import {
   smbFirstSaveCopy,
   smbFirstWorkspaceCopy,
   smbWorkspaceRevokeCopy,
+  smbDedicatedMigrationCopy,
   useNativeSMBFirstSave,
 } from "./smb-native-first-save";
 import {
@@ -74,6 +75,9 @@ const {
 );
 const firstCopy = computed(() => smbFirstSaveCopy[props.locale]);
 const firstWorkspaceCopy = computed(() => smbFirstWorkspaceCopy[props.locale]);
+const firstMigrationCopy = computed(
+  () => smbDedicatedMigrationCopy[props.locale],
+);
 const workspaceRevokeCopy = computed(
   () => smbWorkspaceRevokeCopy[props.locale],
 );
@@ -1057,6 +1061,14 @@ async function act(mode: "review" | "confirm" | "receipt") {
         {{ firstCopy.port }} {{ firstView.port }}
       </p>
       <p v-if="firstView?.state === 'ready'">{{ firstCopy.ready }}</p>
+      <p v-if="firstView?.state === 'legacy'">{{ firstMigrationCopy[0] }}</p>
+      <p
+        v-if="firstView?.state === 'legacy' && firstView.migrationInterrupted"
+        role="status"
+        data-testid="native-smb-migration-interrupted"
+      >
+        {{ firstMigrationCopy[4] }}
+      </p>
       <dl v-if="firstWorkspace" data-testid="native-smb-first-workspace">
         <dt>{{ firstWorkspaceCopy[0] }}</dt>
         <dd>
@@ -1070,7 +1082,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         {{ firstCopy.blocked }}
       </p>
       <p
-        v-if="firstView?.state === 'saved' && firstOutcome !== 'confirmed'"
+        v-if="
+          firstView?.state === 'saved' &&
+          firstOutcome !== 'confirmed' &&
+          firstOutcome !== 'migrated'
+        "
         role="status"
         data-testid="native-smb-first-saved"
       >
@@ -1092,9 +1108,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         @click="reviewFirst"
       >
         {{
-          firstView?.state === "saved"
-            ? workspaceRevokeCopy[1]
-            : firstCopy.review
+          firstView?.state === "legacy"
+            ? firstMigrationCopy[1]
+            : firstView?.state === "saved"
+              ? workspaceRevokeCopy[1]
+              : firstCopy.review
         }}
       </button>
       <button
@@ -1105,11 +1123,13 @@ async function act(mode: "review" | "confirm" | "receipt") {
         v-on="{ click: bindConfirmFirst }"
       >
         {{
-          firstApproval.revision === 1
-            ? workspaceRevokeCopy[2]
-            : firstApproval.workspace
-              ? firstWorkspaceCopy[2]
-              : firstCopy.confirm
+          firstApproval.dedicatedMigration
+            ? firstMigrationCopy[2]
+            : firstApproval.revision === 1
+              ? workspaceRevokeCopy[2]
+              : firstApproval.workspace
+                ? firstWorkspaceCopy[2]
+                : firstCopy.confirm
         }}
       </button>
       <p v-if="firstPending" role="status">{{ common.pending }}</p>
@@ -1120,9 +1140,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         :data-state="firstOutcome"
       >
         {{
-          firstOutcome === "revoked"
-            ? workspaceRevokeCopy[3]
-            : firstCopy[firstOutcome]
+          firstOutcome === "migrated"
+            ? firstMigrationCopy[3]
+            : firstOutcome === "revoked"
+              ? workspaceRevokeCopy[3]
+              : firstCopy[firstOutcome]
         }}
       </p>
     </details>

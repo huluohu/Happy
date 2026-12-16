@@ -6,18 +6,20 @@ import (
 )
 
 type NativeSMBSetupView struct {
-	State     string                    `json:"state"`
-	Revision  int                       `json:"revision"`
-	Port      int                       `json:"port"`
-	Workspace *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
+	MigrationInterrupted bool                      `json:"migrationInterrupted,omitempty"`
+	State                string                    `json:"state"`
+	Revision             int                       `json:"revision"`
+	Port                 int                       `json:"port"`
+	Workspace            *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
 }
 
 type NativeSMBSetupReview struct {
-	Revision  int                       `json:"revision"`
-	ReviewID  string                    `json:"reviewId"`
-	Port      int                       `json:"port"`
-	Expires   time.Time                 `json:"expires"`
-	Workspace *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
+	Revision           int                       `json:"revision"`
+	ReviewID           string                    `json:"reviewId"`
+	Port               int                       `json:"port"`
+	Expires            time.Time                 `json:"expires"`
+	DedicatedMigration bool                      `json:"dedicatedMigration,omitempty"`
+	Workspace          *NativeSMBWorkspaceReview `json:"workspace,omitempty"`
 }
 
 type NativeSMBWorkspaceReview struct {

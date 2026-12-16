@@ -8,7 +8,13 @@ import {
 } from "./smb-native-api.ts";
 import type { Locale } from "./preferences.ts";
 
-type Outcome = "unavailable" | "conflict" | "unknown" | "confirmed" | "revoked";
+type Outcome =
+  | "unavailable"
+  | "conflict"
+  | "unknown"
+  | "confirmed"
+  | "revoked"
+  | "migrated";
 type Approval = Awaited<ReturnType<typeof reviewNativeSMBSetup>>;
 
 export function useNativeSMBFirstSave(
@@ -22,6 +28,7 @@ export function useNativeSMBFirstSave(
   const canReview = computed(
     () =>
       (view.value?.state === "ready" ||
+        view.value?.state === "legacy" ||
         (view.value?.state === "saved" && !!view.value.workspace)) &&
       !outcome.value &&
       !pending.value &&
@@ -85,7 +92,12 @@ export function useNativeSMBFirstSave(
     if (!unknown) outcome.value = undefined;
     try {
       const fresh = await readNativeSMBSetup(op.authority, op.signal);
-      if (op.live()) view.value = unknown && fresh === null ? undefined : fresh;
+      if (op.live()) {
+        view.value = unknown && fresh === null ? undefined : fresh;
+        // An exact old V2 readback proves no active migration. A new
+        // review is allowed, never a replay of the lost execution.
+        if (unknown && fresh?.state === "legacy") outcome.value = undefined;
+      }
     } catch {
       if (op.live() && !unknown) outcome.value = "unavailable";
     } finally {
@@ -98,7 +110,9 @@ export function useNativeSMBFirstSave(
     if (
       !canReview.value ||
       !ready ||
-      (ready.state !== "ready" && ready.state !== "saved")
+      (ready.state !== "ready" &&
+        ready.state !== "saved" &&
+        ready.state !== "legacy")
     )
       return;
     const op = begin("review");
@@ -113,6 +127,7 @@ export function useNativeSMBFirstSave(
       const remaining = reviewed.deadline - Date.now();
       if (
         reviewed.port !== ready.port ||
+        !!reviewed.dedicatedMigration !== (ready.state === "legacy") ||
         !sameNativeSMBWorkspace(reviewed.workspace, ready.workspace) ||
         remaining <= 0 ||
         remaining > 120_000
@@ -136,7 +151,12 @@ export function useNativeSMBFirstSave(
   async function confirm(reviewed: Approval) {
     if (
       approval.value !== reviewed ||
-      view.value?.state !== (reviewed.revision === 1 ? "saved" : "ready")
+      view.value?.state !==
+        (reviewed.dedicatedMigration
+          ? "legacy"
+          : reviewed.revision === 1
+            ? "saved"
+            : "ready")
     )
       return;
     if (Date.now() >= reviewed.deadline) {
@@ -154,6 +174,7 @@ export function useNativeSMBFirstSave(
         op.signal,
         reviewed.workspace,
         reviewed.revision,
+        reviewed.dedicatedMigration,
       );
       if (!op.live()) return;
       if (result.state === "conflict") {
@@ -176,7 +197,11 @@ export function useNativeSMBFirstSave(
         sameNativeSMBWorkspace(fresh.workspace, result.workspace)
       ) {
         view.value = fresh;
-        outcome.value = fresh.state === "revoked" ? "revoked" : "confirmed";
+        outcome.value = reviewed.dedicatedMigration
+          ? "migrated"
+          : fresh.state === "revoked"
+            ? "revoked"
+            : "confirmed";
       } else outcome.value = "unknown";
     } catch {
       if (op.live()) outcome.value = "unknown";
@@ -397,5 +422,53 @@ export const smbWorkspaceRevokeCopy: Record<
     "Revizii revokon de la laboreja permeso",
     "Konfirmi revokon de tiu laboreja permeso",
     "La laboreja permeso estas revokita. SMB nek startos nek aŭtomate ŝanĝiĝos al nurlega reĝimo.",
+  ],
+};
+
+export const smbDedicatedMigrationCopy: Record<
+  Locale,
+  readonly [string, string, string, string, string]
+> = {
+  "zh-Hans": [
+    "此旧配置仍使用共用连接。可改为每账号专属连接，原只读范围、账号和端口不变。请先私密备份，不会自动启动。",
+    "审阅改为专属连接",
+    "确认改为专属连接（保持停止）",
+    "已保存专属连接模式。SMB 未启动，请按原参数单独启用。",
+    "上次转换未完成，当前仍是旧连接模式。若要继续，必须重新审核并确认。",
+  ],
+  "zh-Hant": [
+    "舊設定仍使用共用連線。可改為每帳號專屬連線，原唯讀範圍、帳號及連接埠不變。請先私密備份，不會自動啟動。",
+    "審閱改為專屬連線",
+    "確認改為專屬連線（保持停止）",
+    "已儲存專屬連線模式。SMB 未啟動，請按原參數另行啟用。",
+    "上次轉換未完成，目前仍是舊連線模式。若要繼續，須重新審閱並確認。",
+  ],
+  "lzh-Hant": [
+    "舊設仍共一連線。可令各帳專用其線，舊唯讀之域、帳及埠不易。宜先私備，不自行啟。",
+    "審轉專線",
+    "確允轉專線，仍止",
+    "專線之設已存；SMB 未行，請依原參另啟。",
+    "前轉未成，仍從舊線；欲續，須再審而允。",
+  ],
+  en: [
+    "This old setting still shares connections. You can dedicate connections to each account without changing read-only scope, the account, or the port. Back it up privately first; SMB will not start.",
+    "Review switch to dedicated connections",
+    "Confirm dedicated connections (leave SMB stopped)",
+    "Dedicated connection mode saved. SMB did not start; enable it separately with the original startup settings.",
+    "The earlier switch did not finish. The original saved connection mode is unchanged. To continue, review and confirm again.",
+  ],
+  fr: [
+    "Cet ancien réglage partage encore les connexions. Vous pouvez dédier les connexions à chaque compte sans modifier le périmètre en lecture seule, le compte ni le port. Faites d’abord une sauvegarde privée ; SMB ne démarrera pas.",
+    "Examiner le passage aux connexions dédiées",
+    "Confirmer les connexions dédiées (laisser SMB arrêté)",
+    "Mode de connexion dédié enregistré. SMB n’a pas démarré ; activez-le séparément avec les réglages d’origine.",
+    "Le changement précédent n’a pas abouti. L’ancien mode reste enregistré. Pour poursuivre, examinez et confirmez de nouveau.",
+  ],
+  eo: [
+    "Ĉi tiu malnova agordo ankoraŭ komunigas konektojn. Vi povas dediĉi konektojn al ĉiu konto sen ŝanĝi la nurlegan atingon, konton aŭ pordon. Unue faru privatan sekurkopion; SMB ne startos.",
+    "Revizii ŝanĝon al dediĉitaj konektoj",
+    "Konfirmi dediĉitajn konektojn (teni SMB haltigita)",
+    "Dediĉita konektoreĝimo konservita. SMB ne startis; aparte ebligu ĝin per la antaŭaj agordoj.",
+    "La antaŭa ŝanĝo ne finiĝis. La antaŭa reĝimo restas konservita. Reviziu kaj konfirmu denove por daŭrigi.",
   ],
 };

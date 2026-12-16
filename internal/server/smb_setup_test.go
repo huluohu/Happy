@@ -27,7 +27,7 @@ func (m *smbSetupHTTPFixture) SMBSetupView(core.Principal) (core.NativeSMBSetupV
 	return m.view, nil
 }
 func (m *smbSetupHTTPFixture) SMBSetupReview(p core.Principal, rev int) (core.NativeSMBSetupReview, error) {
-	if rev != 0 || m.view.State != "ready" {
+	if rev != m.review.Revision || (rev == 0 && m.view.State != "ready") || (rev == 1 && m.view.State != "legacy") {
 		return core.NativeSMBSetupReview{}, fmt.Errorf("smb_setup_conflict")
 	}
 	m.actor, m.session, m.waiting = p.Actor, p.Session, true
@@ -40,6 +40,17 @@ func (m *smbSetupHTTPFixture) SMBSetupConfirm(_ context.Context, p core.Principa
 	m.waiting = false
 	m.executed.Add(1)
 	m.view = core.NativeSMBSetupView{State: "saved", Revision: 1, Port: 14445}
+	return m.view, nil
+}
+
+func (m *smbSetupHTTPFixture) SMBSetupMigrateDedicated(_ context.Context, p core.Principal, rev int, id string) (core.NativeSMBSetupView, error) {
+	if rev != 1 || m.view.State != "legacy" || !m.review.DedicatedMigration ||
+		!m.waiting || p.Actor != m.actor || p.Session != m.session || id != m.review.ReviewID {
+		return core.NativeSMBSetupView{}, fmt.Errorf("smb_setup_conflict")
+	}
+	m.waiting = false
+	m.executed.Add(1)
+	m.view = core.NativeSMBSetupView{State: "saved", Revision: 1, Port: m.view.Port}
 	return m.view, nil
 }
 
@@ -110,5 +121,32 @@ func TestSMBSetupNonStartingOwnerHTTPS(t *testing.T) {
 	}
 	if status := get(managedSMBStatusPath); status.status != 200 || strings.Contains(string(status.body), `"listening":true`) {
 		t.Fatal(status.status, string(status.body))
+	}
+
+	// Test the actual closed HTTPS transport and exclusively its explicit
+	// migration operation; the mounted custody transaction has its own witness.
+	m.view.State = "legacy"
+	m.review = core.NativeSMBSetupReview{Revision: 1, ReviewID: strings.Repeat("b", 48), Port: 14445, Expires: time.Now().Add(time.Minute), DedicatedMigration: true}
+	if v := get(managedSMBSetupPath); v.status != 200 || !strings.Contains(string(v.body), `"state":"legacy"`) {
+		t.Fatal(v.status, string(v.body))
+	}
+	if v := f.command(t, managedSMBSetupPath+"/review", `{"revision":1}`, nil); v.status != 200 || !strings.Contains(string(v.body), `"dedicatedMigration":true`) {
+		t.Fatal(v.status, string(v.body))
+	}
+	migration := fmt.Sprintf(`{"revision":1,"reviewId":%q,"confirm":true,"confirmDedicatedMigration":true}`, m.review.ReviewID)
+	if v := f.command(t, managedSMBSetupPath+"/confirm", strings.Replace(migration, `,"confirmDedicatedMigration":true`, "", 1), nil); v.status != 400 {
+		t.Fatal("ordinary confirm dispatched migration", v.status)
+	}
+	if v := f.command(t, managedSMBSetupPath+"/confirm", migration, func(r *http.Request) { r.Header.Del("X-Happy-Owner") }); v.status != 403 {
+		t.Fatal("migration without owner header", v.status)
+	}
+	if v := f.command(t, managedSMBSetupPath+"/confirm", migration, nil); v.status != 200 || !strings.Contains(string(v.body), `"state":"saved"`) {
+		t.Fatal(v.status, string(v.body))
+	}
+	if v := f.command(t, managedSMBSetupPath+"/confirm", migration, nil); v.status != 409 || m.executed.Load() != 2 {
+		t.Fatal("replayed HTTPS migration", v.status)
+	}
+	if v := get(managedSMBStatusPath); v.status != 200 || strings.Contains(string(v.body), `"listening":true`) {
+		t.Fatal("migration launched a listener", v.status, string(v.body))
 	}
 }

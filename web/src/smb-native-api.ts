@@ -221,10 +221,10 @@ export type NativeSMBWorkspaceReview = {
 };
 export type NativeSMBSetupView = (
   | { state: "ready"; revision: 0; port: number }
-  | { state: "saved"; revision: 1; port: number }
+  | { state: "saved" | "legacy"; revision: 1; port: number }
   | { state: "revoked"; revision: 2; port: number }
   | { state: "blocked"; revision: 0 | 1; port: number }
-) & { workspace?: NativeSMBWorkspaceReview };
+) & { workspace?: NativeSMBWorkspaceReview; migrationInterrupted?: true };
 
 function setupFields(value: unknown, keys: string[]) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -289,12 +289,24 @@ function setupPort(value: unknown) {
   return value;
 }
 function decodeNativeSMBSetup(data: unknown): NativeSMBSetupView {
+  const pending =
+    !!data &&
+    typeof data === "object" &&
+    Object.hasOwn(data, "migrationInterrupted");
   const {
     state,
     revision,
     port: candidate,
     workspace: scope,
-  } = setupWithWorkspace(data, ["state", "revision", "port"]);
+    migrationInterrupted,
+  } = setupWithWorkspace(data, [
+    "state",
+    "revision",
+    "port",
+    ...(pending ? ["migrationInterrupted"] : []),
+  ]);
+  if (pending && (state !== "legacy" || migrationInterrupted !== true))
+    throw unusable();
   const port = setupPort(candidate);
   const workspace = setupWorkspace(scope);
   const binding = workspace ? { workspace } : {};
@@ -302,6 +314,13 @@ function decodeNativeSMBSetup(data: unknown): NativeSMBSetupView {
     return { state, revision, port, ...binding };
   if (state === "saved" && revision === 1)
     return { state, revision, port, ...binding };
+  if (state === "legacy" && revision === 1 && !workspace)
+    return {
+      state,
+      revision,
+      port,
+      ...(pending ? { migrationInterrupted: true as const } : {}),
+    };
   if (workspace && state === "revoked" && revision === 2)
     return { state, revision, port, workspace };
   if (!workspace && state === "blocked" && (revision === 0 || revision === 1))
@@ -336,13 +355,25 @@ export async function reviewNativeSMBSetup(
     "smb-local/setup/review",
     { revision: expectedRevision },
   );
-  const { revision, reviewId, port, expires, workspace } = setupWithWorkspace(
-    data,
-    ["revision", "reviewId", "port", "expires"],
-  );
+  const migration =
+    !!data &&
+    typeof data === "object" &&
+    Object.hasOwn(data, "dedicatedMigration");
+  const { revision, reviewId, port, expires, workspace, dedicatedMigration } =
+    setupWithWorkspace(data, [
+      "revision",
+      "reviewId",
+      "port",
+      "expires",
+      ...(migration ? ["dedicatedMigration"] : []),
+    ]);
   if (
     revision !== expectedRevision ||
-    (revision === 1 && workspace === undefined) ||
+    (revision === 1 && workspace === undefined && !migration) ||
+    (migration &&
+      (revision !== 1 ||
+        workspace !== undefined ||
+        dedicatedMigration !== true)) ||
     typeof reviewId !== "string" ||
     !setupReviewID.test(reviewId) ||
     typeof expires !== "string" ||
@@ -357,6 +388,7 @@ export async function reviewNativeSMBSetup(
     port: setupPort(port),
     deadline,
     workspace: setupWorkspace(workspace),
+    ...(migration ? { dedicatedMigration: true as const } : {}),
   };
 }
 export async function confirmNativeSMBSetup(
@@ -365,8 +397,13 @@ export async function confirmNativeSMBSetup(
   lifetime: AbortSignal,
   workspace?: NativeSMBWorkspaceReview,
   revision: 0 | 1 = 0,
+  dedicatedMigration = false,
 ) {
-  if (!setupReviewID.test(reviewId) || (revision === 1 && !workspace))
+  if (
+    !setupReviewID.test(reviewId) ||
+    (revision === 1 && !workspace && !dedicatedMigration) ||
+    (dedicatedMigration && (revision !== 1 || workspace))
+  )
     throw unusable();
   const { code, data } = await requestSMB(
     identity,
@@ -376,6 +413,7 @@ export async function confirmNativeSMBSetup(
       revision,
       reviewId,
       confirm: true,
+      ...(dedicatedMigration ? { confirmDedicatedMigration: true } : {}),
       ...(workspace
         ? revision === 1
           ? { revokeWorkspaceWrites: workspace.directoryId }
@@ -390,7 +428,12 @@ export async function confirmNativeSMBSetup(
     throw unusable();
   }
   const saved = decodeNativeSMBSetup(data);
-  if (saved.state !== (revision === 1 ? "revoked" : "saved")) throw unusable();
+  if (
+    saved.state !==
+      (revision === 1 && !dedicatedMigration ? "revoked" : "saved") ||
+    (dedicatedMigration && saved.workspace)
+  )
+    throw unusable();
   return saved;
 }
 

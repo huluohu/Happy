@@ -443,3 +443,124 @@ test("a saved read-only SMB choice is not a workspace withdrawal target", async 
     },
   );
 });
+
+test("stopped legacy V2 changes to dedicated mode only after explicit owner confirmation", async () => {
+  const legacy = { state: "legacy", revision: 1, port: 14445 };
+  const migrationReview = { route: "setup/review", body: { revision: 1 } };
+  const migrationConfirm = {
+    route: "setup/confirm",
+    body: {
+      revision: 1,
+      reviewId,
+      confirm: true,
+      confirmDedicatedMigration: true,
+    },
+  };
+  let changed = false;
+  await mounted(
+    (call) => {
+      if (call.route === "setup") return json(changed ? saved : legacy);
+      if (call.route === "setup/review") {
+        assert.deepEqual(call, migrationReview);
+        return json({
+          revision: 1,
+          reviewId,
+          port: 14445,
+          expires: new Date(Date.now() + 30_000).toISOString(),
+          dedicatedMigration: true,
+        });
+      }
+      if (call.route === "setup/confirm") {
+        assert.deepEqual(call, migrationConfirm);
+        changed = true;
+        return json(saved);
+      }
+      throw Error("unexpected start or SMB request");
+    },
+    async ({ click, node, calls }) => {
+      await click("first-read");
+      assert.ok(node("first-review"));
+      assert.ok(!node("first-confirm"));
+      assert.equal(calls.length, 1);
+      await click("first-review");
+      assert.ok(node("first-confirm"));
+      assert.equal(calls.length, 2);
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "migrated");
+      assert.deepEqual(calls, [get, migrationReview, migrationConfirm, get]);
+      assert.ok(!node("first-confirm"));
+    },
+  );
+});
+
+test("interrupted dedicated migration stays legacy until a fresh explicit confirmation", async () => {
+  const legacy = { state: "legacy", revision: 1, port: 14445 };
+  const nextReviewId = "d".repeat(48);
+  let confirmations = 0,
+    reviews = 0;
+  await mounted(
+    (call) => {
+      if (call.route === "setup")
+        return json(
+          confirmations === 0
+            ? legacy
+            : confirmations === 1
+              ? { ...legacy, migrationInterrupted: true }
+              : saved,
+        );
+      if (call.route === "setup/review") {
+        reviews++;
+        assert.deepEqual(call.body, { revision: 1 });
+        return json({
+          revision: 1,
+          reviewId: reviews === 1 ? reviewId : nextReviewId,
+          port: 14445,
+          expires: new Date(Date.now() + 30_000).toISOString(),
+          dedicatedMigration: true,
+        });
+      }
+      if (call.route === "setup/confirm") {
+        confirmations++;
+        assert.deepEqual(call.body, {
+          revision: 1,
+          reviewId: confirmations === 1 ? reviewId : nextReviewId,
+          confirm: true,
+          confirmDedicatedMigration: true,
+        });
+        return confirmations === 1
+          ? json({ code: "smb_setup_unknown" }, 503)
+          : json(saved);
+      }
+      throw Error("unexpected operation");
+    },
+    async ({ click, node, calls }) => {
+      await click("first-read");
+      await click("first-review");
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "unknown");
+      assert.ok(!node("first-confirm"));
+      await click("first-read");
+      assert.ok(node("migration-interrupted"));
+      assert.ok(!node("first-confirm"));
+      assert.equal(reviews, 1);
+      assert.equal(confirmations, 1);
+      await click("first-review");
+      assert.equal(confirmations, 1);
+      await click("first-confirm");
+      assert.equal(confirmations, 2);
+      assert.equal(node("first-result")?.props["data-state"], "migrated");
+      assert.deepEqual(
+        calls.map((c) => c.route),
+        [
+          "setup",
+          "setup/review",
+          "setup/confirm",
+          "setup",
+          "setup/review",
+          "setup/confirm",
+          "setup",
+        ],
+      );
+    },
+  );
+});

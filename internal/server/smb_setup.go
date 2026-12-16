@@ -36,6 +36,9 @@ func managedSMBSetupPathMatches(path string) bool {
 var smbSetupReviewID = regexp.MustCompile("^[0-9a-f]{48}$")
 var smbSetupDirectoryID = regexp.MustCompile("^[0-9a-f]{64}$")
 
+type nativeSMBDedicatedMigrator interface {
+	SMBSetupMigrateDedicated(context.Context, core.Principal, int, string) (core.NativeSMBSetupView, error)
+}
 type nativeSMBWorkspaceRevoker interface {
 	SMBSetupRevokeWorkspace(context.Context, core.Principal, int, string, string) (core.NativeSMBSetupView, error)
 }
@@ -132,6 +135,22 @@ func (s *Server) serveNativeSMBSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result(c.manager.SMBSetupReview(p, cmd.Revision))
+		return
+	}
+	var migration struct {
+		Revision  int    `json:"revision"`
+		ID        string `json:"reviewId"`
+		Confirm   bool   `json:"confirm"`
+		Dedicated bool   `json:"confirmDedicatedMigration"`
+	}
+	if decodeWebDAVControl(raw, &migration) {
+		manager, ok := c.manager.(nativeSMBDedicatedMigrator)
+		if !ok || migration.Revision != 1 || !smbSetupReviewID.MatchString(migration.ID) ||
+			!migration.Confirm || !migration.Dedicated {
+			fail(400, "smb_setup_invalid")
+			return
+		}
+		result(manager.SMBSetupMigrateDedicated(r.Context(), p, migration.Revision, migration.ID))
 		return
 	}
 	var revoke struct {

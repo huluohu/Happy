@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"happy.local/happy/internal/identity"
 )
 
 func TestNativeSMBSavedActivationOwnedMount(t *testing.T) {
@@ -221,5 +223,112 @@ func TestNativeSMBSavedActivationPreservesOriginalV2SingleAccount(t *testing.T) 
 	defer clear(s.Accounts)
 	if err != nil || s.Dedicated || len(s.Accounts) != 1 || s.Accounts[0].Username != "fixture-owner" || len(s.Members) != 1 {
 		t.Fatal("existing V2 was changed or silently upgraded", err)
+	}
+
+	// Original V2 author identity was not stored. Only the current complete
+	// management owner may approve; the particular review is one exact session.
+	const ownerPassword = "synthetic operator password for owned SMB migration"
+	verifier, e := identity.NewPasswords(func(string) (bool, error) { return false, nil }).Hash(ownerPassword)
+	if e != nil {
+		t.Fatal(e)
+	}
+	book, e := identity.NewBook(identity.Account{Username: "operator", DisplayName: "Owned migration", Role: "owner"}, verifier)
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := &Gateway{state: diskState{Identity: &book}, now: time.Now}
+	login := func(session string) Principal {
+		t.Helper()
+		who, e := g.AuthenticateIdentity("operator", ownerPassword, session)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = g.IssueManagementSession(who); e != nil {
+			t.Fatal(e)
+		}
+		return who
+	}
+	owner, otherSession := login("migration-owner-session"), login("other-owner-session")
+	setup, e := openNativeSMBSetupRegistry(g, profile, pin, mediaPin, app, "443")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer setup.Close()
+	view, e := setup.SMBSetupView(owner)
+	if e != nil || view.State != "legacy" || view.Revision != 1 || view.Workspace != nil {
+		t.Fatal("legacy setup did not offer migration", view, e)
+	}
+	archivePath := filepath.Join(app, smbLegacyMigrationFile)
+	candidate, e := setup.custody.selectionSeal(key, smbSavedDedicatedSchema)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(archivePath, []byte("not the sealed candidate"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if v, e := setup.SMBSetupView(owner); e != nil || v.State != "blocked" {
+		t.Fatal("unrelated candidate did not block", v, e)
+	}
+	if opened, e := openNativeSMBSavedActivation(profile, pin, mediaPin, app, "443"); e == nil || opened != nil {
+		if opened != nil {
+			opened.Close()
+		}
+		t.Fatal("unverified sibling permitted startup")
+	}
+	if e = os.WriteFile(archivePath, candidate, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if v, e := setup.SMBSetupView(owner); e != nil || v.State != "legacy" || !v.MigrationInterrupted {
+		t.Fatal("exact staged candidate was not distinguished from a completed migration", v, e)
+	}
+	reopened, e := openNativeSMBSavedActivation(profile, pin, mediaPin, app, "443")
+	if e != nil {
+		t.Fatal("exact staging blocked the old approved transport", e)
+	}
+	oldAfterFailure, e := reopened.Snapshot(t.Context())
+	reopened.Close()
+	defer clearSMBDirectoryEntries(oldAfterFailure.Members)
+	defer clear(oldAfterFailure.Accounts)
+	if e != nil || oldAfterFailure.Dedicated || oldAfterFailure.Workspace != nil || oldAfterFailure.Port != s.Port {
+		t.Fatal("a known interrupted migration did not preserve the original old mode", e)
+	}
+	approval, e := setup.SMBSetupReview(owner, 1)
+	if e != nil || !approval.DedicatedMigration || approval.Workspace != nil || approval.Port != s.Port {
+		t.Fatal("incorrect reviewed transport-only impact", approval, e)
+	}
+	if _, e = setup.SMBSetupMigrateDedicated(t.Context(), otherSession, 1, approval.ReviewID); e == nil {
+		t.Fatal("another owner session confirmed the review")
+	}
+	if view, e = setup.SMBSetupMigrateDedicated(t.Context(), owner, 1, approval.ReviewID); e != nil || view.State != "saved" || view.Workspace != nil {
+		t.Fatal("owner migration did not persist", view, e)
+	}
+	if lease.Current() {
+		t.Fatal("an already-consumed V2 lease remained valid after the exact replacement")
+	}
+	if _, e = setup.SMBSetupMigrateDedicated(t.Context(), owner, 1, approval.ReviewID); e == nil {
+		t.Fatal("replayed migration")
+	}
+	original, e := os.ReadFile(filepath.Join(app, smbLegacyMigrationFile))
+	if e != nil || !hmac.Equal(sealed, original) {
+		t.Fatal("inactive V2 approval was not preserved exactly", e)
+	}
+	after, e := os.ReadFile(profile)
+	if e != nil || !hmac.Equal(profileBytes, after) {
+		t.Fatal("source profile was modified", e)
+	}
+	// Fresh startup is a separate explicit action using the same host pins.
+	next, e := openNativeSMBSavedActivation(profile, pin, mediaPin, app, "443")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer next.Close()
+	qualified, e := next.Snapshot(t.Context())
+	defer clearSMBDirectoryEntries(qualified.Members)
+	defer clear(qualified.Accounts)
+	if e != nil || !qualified.Dedicated || qualified.Workspace != nil || qualified.Port != s.Port ||
+		len(qualified.Accounts) != 1 || qualified.Accounts[0] != s.Accounts[0] ||
+		len(qualified.Members) != 1 || qualified.Members[0].Path != s.Members[0].Path ||
+		!hmac.Equal(qualified.Members[0].Data, s.Members[0].Data) {
+		t.Fatal("migrated startup changed authority or source instead of transport mode", e)
 	}
 }
