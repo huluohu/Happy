@@ -1,12 +1,15 @@
 #!/bin/sh
 set -eu
-# Hosted mode runs only the non-core races here. Its workflow must also run
-# the exact core inventory in the same run and require both results before
-# reporting success, whether the two legs run sequentially or in parallel.
-if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != --hosted-core-complete ]; }; then
-  printf '%s\n' 'Usage: sh scripts/check.sh [--hosted-core-complete]' >&2
-  exit 2
-fi
+# Hosted mode runs only the non-core races here. Require the exact same-run
+# core inventory before success. Public previews may skip the local Linux
+# check only after their separately required same-run native-quality passes.
+case "$#:${1-}" in
+  0:|1:--hosted-core-complete|1:--hosted-preview-core-and-native-complete) ;;
+  *)
+    printf '%s\n' 'Usage: sh scripts/check.sh [--hosted-core-complete | --hosted-preview-core-and-native-complete]' >&2
+    exit 2
+    ;;
+esac
 sdk_root=$(sh scripts/go.sh env GOROOT)
 unformatted=$("$sdk_root/bin/gofmt" -l cmd internal web/embed.go)
 if [ -n "$unformatted" ]; then printf '%s\n' "$unformatted"; exit 1; fi
@@ -44,4 +47,6 @@ fi
 # qualification tag is never executed, and no service/account/install runs.
 python3 -B scripts/test-native-packages.py
 python3 -B scripts/test-package-output-preflight.py
-sh packaging/native/linux-systemd/check.sh
+if [ "${1-}" != --hosted-preview-core-and-native-complete ]; then
+  sh packaging/native/linux-systemd/check.sh
+fi

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Check automatic preview and publication boundaries without Actions."""
+from itertools import product
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -148,10 +151,10 @@ class ReleasePreview(unittest.TestCase):
         self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', race)
         self.assertIn('python3 -B scripts/core-race.py --lane "$LANE"', race)
         candidate = jobs(self.candidate)
-        self.assertEqual(set(candidate), {"eligible", "core-race", "candidate"})
+        self.assertEqual(set(candidate), {"eligible", "core-race", "native-quality", "candidate"})
         self.assertIn("needs: eligible", candidate["core-race"])
         self.assertIn("uses: ./.github/workflows/core-race.yml", candidate["core-race"])
-        self.assertIn("needs: [eligible, core-race]", candidate["candidate"])
+        self.assertIn("needs: [eligible, core-race, native-quality]", candidate["candidate"])
         self.assertIn("needs.eligible.result == 'success'", candidate["candidate"])
         self.assertIn("needs.core-race.result == 'success'", candidate["candidate"])
         self.assertIn("sh scripts/check.sh --hosted-core-complete", candidate["candidate"])
@@ -163,6 +166,109 @@ class ReleasePreview(unittest.TestCase):
         ci = jobs((WORKFLOWS / "ci.yml").read_text())
         self.assertIn("uses: ./.github/workflows/core-race.yml", ci["core-race"])
         self.assertIn("needs: checks", ci["docker-preview"])
+
+    def test_native_quality_is_an_independent_public_preview_gate_not_a_release_input(self):
+        candidate = jobs(self.candidate)
+        self.assertIn("native-quality", candidate, "missing same-run native checker")
+        quality = candidate["native-quality"]
+        self.assertIn("needs: eligible", quality)
+        self.assertIn("runs-on: ubuntu-24.04", quality)
+        self.assertIn("permissions:\n      contents: read", quality)
+        self.assertNotRegex(quality, r"continue-on-error|environment:|outputs:|upload-artifact|secrets|write|npm|publish:")
+        pinned = (WORKFLOWS / "core-race.yml").read_text()
+        for action in ("checkout", "setup-go"):
+            name = re.search(rf"uses: actions/{action}@[a-f0-9]{{40}}", pinned)[0]
+            self.assertIn(name, quality)
+        self.assertIn("persist-credentials: false", quality)
+        self.assertIn("go-version-file: .go-version", quality)
+        self.assertIn("cache: false", quality)
+        exact = 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'
+        self.assertLess(quality.index(exact), quality.index("sh packaging/native/linux-systemd/check.sh"))
+        self.assertEqual(quality.count("sh packaging/native/linux-systemd/check.sh"), 1)
+
+        def guard(block):
+            expression = block.split("    if:", 1)[1].split("\n    runs-on:", 1)[0].strip()
+            if expression.startswith(">-"):
+                expression = expression[2:].strip()
+            if expression.startswith("${{"):
+                self.assertTrue(expression.endswith("}}"))
+                expression = expression[3:-2].strip()
+            return expression
+
+        def allowed(expression, context):
+            expression = re.sub(r"\s+", "", expression)
+            expression = expression.replace("toJSON(github.event.repository.private)", "repo.private_json")
+            tokens = re.findall(
+                r"'[^']*'|cancelled\(\)|[a-z_-]+(?:\.[a-z_-]+)+|&&|\|\||==|!=|[!()]", expression)
+            self.assertEqual("".join(tokens), expression)
+            operators = {"&&": "and", "||": "or", "!": "not", "==": "==", "!=": "!=", "(": "(", ")": ")"}
+            values = [operators[token] if token in operators else repr(token[1:-1]) if token.startswith("'")
+                      else repr(context[token]) for token in tokens]
+            return eval(" ".join(values).strip(), {"__builtins__": {}})
+
+        native_guard, candidate_guard = guard(quality), guard(candidate["candidate"])
+        results = ("success", "failure", "skipped", "cancelled", "")
+        scenarios = product((False, True), ("false", "true", "null", '"false"'), (False, True),
+                            results, results, results)
+        for preview, private_json, cancelled, eligible, core, native in scenarios:
+            context = {"inputs.main_preview": preview, "repo.private_json": private_json, "cancelled()": cancelled,
+                       "needs.eligible.result": eligible, "needs.core-race.result": core,
+                       "needs.native-quality.result": native}
+            split = preview and private_json == "false"
+            with self.subTest(context=context):
+                self.assertEqual(allowed(native_guard, context), split and not cancelled and eligible == "success")
+                self.assertEqual(allowed(candidate_guard, context),
+                                 not cancelled and eligible == core == "success"
+                                 and native == ("success" if split else "skipped"))
+        check = candidate["candidate"].split("      - name: Security gates", 1)[0]
+        self.assertIn("if: needs.native-quality.result == 'skipped'\n"
+                      "        run: sh scripts/check.sh --hosted-core-complete\n", check)
+        self.assertIn("if: needs.native-quality.result == 'success'\n"
+                      "        run: |\n"
+                      f"          {exact}\n"
+                      "          sh scripts/check.sh --hosted-preview-core-and-native-complete\n", check)
+        self.assertNotIn("upload-artifact", check)
+
+    def test_only_the_public_preview_check_mode_omits_the_completed_native_check(self):
+        script = (WORKFLOWS.parents[1] / "scripts/check.sh").read_text()
+        fixture = r'''
+sh() {
+  if [ "$*" = 'scripts/go.sh env GOROOT' ]; then
+    printf '%s\n' "$FAKE_SDK"
+  else
+    printf 'sh:%s\n' "$*"
+  fi
+}
+node() { printf 'node:%s\n' "$*"; }
+npm() { printf 'npm:%s\n' "$*"; }
+python3() { printf 'python:%s\n' "$*"; }
+'''
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "sdk/bin").mkdir(parents=True)
+            (root / "web").mkdir()
+            gofmt = root / "sdk/bin/gofmt"
+            gofmt.write_text("#!/bin/sh\nexit 0\n")
+            gofmt.chmod(0o700)
+
+            def command(*args):
+                return subprocess.run(["sh", "-c", fixture + script, "fixture", *args],
+                                      cwd=root, env=dict(os.environ, FAKE_SDK=str(root / "sdk")),
+                                      capture_output=True, text=True)
+
+            local = command()
+            hosted = command("--hosted-core-complete")
+            preview = command("--hosted-preview-core-and-native-complete")
+            for observed in (local, hosted, preview):
+                self.assertEqual(observed.returncode, 0, observed.stderr)
+            native = "sh:packaging/native/linux-systemd/check.sh"
+            self.assertIn(native, local.stdout.splitlines())
+            self.assertIn("python:-B scripts/core-race.py", local.stdout.splitlines())
+            self.assertIn("python:-B scripts/core-race.py --noncore", hosted.stdout.splitlines())
+            self.assertEqual(hosted.stdout.splitlines().count(native), 1)
+            self.assertEqual(preview.stdout.splitlines(), [l for l in hosted.stdout.splitlines() if l != native])
+            self.assertEqual(command("--hosted-preview-core-and-native-complete", "--extra").returncode, 2)
+            self.assertEqual(command("--unknown").returncode, 2)
 
     def test_ci_quality_runs_in_parallel_but_required_checks_fail_closed(self):
         ci = jobs((WORKFLOWS / "ci.yml").read_text())

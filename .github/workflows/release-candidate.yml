@@ -63,9 +63,46 @@ jobs:
     permissions:
       contents: read
 
+  # Only public push previews split the standalone Linux verification. All
+  # other callers keep it in the original candidate runner and check command.
+  native-quality:
+    needs: eligible
+    if: >-
+      !cancelled() && inputs.main_preview && toJSON(github.event.repository.private) == 'false' &&
+      needs.eligible.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the current workflow source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Verify the standalone Linux native adapter
+        run: |
+          dependencies=$(sh scripts/go.sh list -test -deps ./packaging/native/linux-systemd/...)
+          if printf '%s\n' "$dependencies" | grep -Eq '^happy[.]local/happy/web($|[ /])'; then
+            printf '%s\n' 'Linux native checks unexpectedly need generated web assets' >&2
+            exit 1
+          fi
+          sh packaging/native/linux-systemd/check.sh
+
   candidate:
-    needs: [eligible, core-race]
-    if: ${{ !cancelled() && needs.eligible.result == 'success' && needs.core-race.result == 'success' }}
+    needs: [eligible, core-race, native-quality]
+    if: >-
+      !cancelled() && needs.eligible.result == 'success' && needs.core-race.result == 'success' &&
+      ((inputs.main_preview && toJSON(github.event.repository.private) == 'false' &&
+        needs.native-quality.result == 'success') ||
+       ((!inputs.main_preview || toJSON(github.event.repository.private) != 'false') &&
+        needs.native-quality.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     outputs:
@@ -96,7 +133,12 @@ jobs:
           test "$(npm --version)" = 11.19.1
           npm ci --ignore-scripts
         working-directory: web
-      - run: sh scripts/check.sh --hosted-core-complete
+      - if: needs.native-quality.result == 'skipped'
+        run: sh scripts/check.sh --hosted-core-complete
+      - if: needs.native-quality.result == 'success'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh scripts/check.sh --hosted-preview-core-and-native-complete
       - name: Security gates
         run: |
           (cd web && npm audit --audit-level=high)
