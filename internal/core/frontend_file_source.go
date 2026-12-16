@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"syscall"
 	"time"
 )
 
@@ -99,9 +98,7 @@ func (g *Gateway) frontendFileSourceRootLocked(source string) (*os.Root, fronten
 		root.Close()
 		return nil, pin, refused
 	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		pin = frontendFileSourcePin{Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
-	}
+	pin = frontendFileSourcePinOf(info.Sys())
 	return root, pin, nil
 }
 
