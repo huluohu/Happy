@@ -951,18 +951,54 @@ else:
         self.f.var.rename(self.f.base/"absent-var")
         self.media.rename(self.f.base/"absent-media")
 
-    def cold(self, ok=False, args=None, env=None):
-        got = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-v2",
+    def cold(self, ok=False, args=None, env=None, *, legacy=False):
+        version = "v1" if legacy else "v2"
+        got = subprocess.run([sys.executable, "-IBS", str(self.offline), "verify-cold-"+version,
                               *(self.cold_args if args is None else args)],
                              env={} if env is None else env, capture_output=True, timeout=10)
         self.assertEqual(got.returncode == 0, ok, (got.stdout, got.stderr))
         if ok:
-            self.assertEqual(got.stdout, ("cold-verified-v2 "+self.pin+"\n").encode())
+            self.assertEqual(got.stdout, f"cold-verified-{version} {self.pin}\n".encode())
         else:
             self.assertEqual(got.stdout, b"")
         for item in (DATA, BLOB.encode(), self.args[-1].encode(), self.args[-3].encode(),
                      self.registration["owner"].encode(), str(self.f.base).encode()):
             self.assertNotIn(item, got.stdout+got.stderr)
+
+    def test_verify_v1_is_read_only_without_the_live_installation_or_candidate_disks(self):
+        self.cold_fixture(legacy=True)
+        def snapshot():
+            return {p: (p.stat().st_ino, p.stat().st_mode, p.stat().st_ctime_ns,
+                        sha(p.read_bytes()) if p.is_file() else None) for p in self.dest.rglob("*")}
+        before = snapshot()
+        self.cold(ok=True, legacy=True)
+        self.cold()  # V2 cannot accept an original V1 receipt.
+        self.cold(legacy=True, env={"SYNOPKG_PKGNAME": "Happy"})
+        for flag in ("--tool-sha256", "--parent-id", "--binary-sha256",
+                     "--registration-sha256", "--receipt-sha256"):
+            with self.subTest(pin=flag):
+                args = self.cold_args.copy()
+                args[args.index(flag)+1] = "0"*64
+                self.cold(legacy=True, args=args)
+        for flags in (["--confirm", "prepare-inactive-cold-v1"], ["--candidate-app", str(self.f.base/"new")],
+                      ["--journal-dir", str(self.f.base/"new")], ["--lifecycle-sha256", "1"*64]):
+            self.cold(legacy=True, args=[*self.cold_args, *flags])
+        self.assertEqual(before, snapshot())
+        for path in (self.f.base/"new", self.f.worker.parents[1], self.f.var, self.media):
+            self.assertFalse(os.path.lexists(path))
+        for name in ("app.tar", "media.tar", "receipt.json"):
+            with self.subTest(file=name):
+                p = self.pair/name
+                raw = p.read_bytes()
+                p.write_bytes(raw[:-1]+b"x")
+                self.cold(legacy=True)
+                p.write_bytes(raw)
+        self.cold(ok=True, legacy=True)
+
+    def test_verify_v1_never_accepts_a_v2_pair(self):
+        self.cold_fixture()
+        self.cold(ok=True)
+        self.cold(legacy=True)
 
     def test_cold_pair_with_no_installed_service_or_live_disks(self):
         self.cold_fixture()

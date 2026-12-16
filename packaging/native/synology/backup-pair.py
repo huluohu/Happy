@@ -246,10 +246,10 @@ def v1_members(stream, role, expected):
 
 
 def verify_cold(args, candidates=None, journal=None, *, product=None, export_media=None):
-    legacy = args.mode in ("prepare-cold-v1", "verify-inactive-v1")
+    legacy = args.mode in ("verify-cold-v1", "prepare-cold-v1", "verify-inactive-v1")
     need((product is not None) == (args.mode in ("verify-inactive-v1", "verify-inactive-v2")
                                   or args.mode == "inspect-inactive-v2" and bool(args.next_catalog_product)))
-    need(not legacy or (candidates is not None and journal is None))
+    need(not legacy or (journal is None and (candidates is None) == (args.mode == "verify-cold-v1")))
     # Retained pins only. Never open the old installation or registration path.
     need(not any(k.startswith("SYNOPKG_") for k in os.environ)
          and not args.lifecycle_sha256 and len(args.tool_sha256) == 1)
@@ -1057,10 +1057,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
                 os.fsync(out.fileno())
             os.fsync(pair_fd)
         elif recipients is not None and not v2:
-            # Verify both complete cold streams even when live state differs.
-            # The live digest above uses the exact bounded USTAR layout and
-            # the product-checked index and media bytes. A match therefore
-            # verifies order, headers, padding, private modes and data too.
+            # Check pinned streams (headers, padding, modes, data) even if the live recipient differs.
             record = cold_record(pair, previous, record)
         else:
             need(digest == previous)
@@ -1114,7 +1111,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=["create", "compare", "restore-preflight", "restore-preflight-v2", "prepare-restore",
                                          "seal-upgrade-v2", "compare-upgrade-v2", "verify-inactive-v1", "verify-inactive-v2",
-                                         "create-v2", "compare-v2", "check-retained-v2", "verify-cold-v2", "prepare-cold-v2", "prepare-cold-v1",
+                                         "create-v2", "compare-v2", "check-retained-v2", "verify-cold-v1", "verify-cold-v2",
+                                         "prepare-cold-v2", "prepare-cold-v1",
                                          "stage-cold-v2", "finish-inactive-v2", "inspect-inactive-v2",
                                          "finish-staged-checkpoint-v2", "return-inactive-v2"])
     parser.add_argument("--inspect-incomplete", nargs=3, action="append", default=[],
@@ -1133,6 +1131,7 @@ def main():
         parser.add_argument("--"+name, action="append", default=[])
     args = parser.parse_args()
     try:
+        cold = args.mode in ("verify-cold-v1", "verify-cold-v2")
         create = args.mode in ("create", "create-v2")
         need(args.emit_create_review <= int(args.mode == "create-v2"))
         staging = args.mode == "stage-cold-v2"
@@ -1229,8 +1228,8 @@ def main():
             verify_cold(args, candidates)
             print("incomplete-v2-bytes-only "+partial[0][0] if partial else "inactive-v2-bytes-only")
             return
-        if args.mode == "verify-cold-v2":
-            print("cold-verified-v2", verify_cold(args))
+        if cold:
+            print("cold-verified-"+args.mode[-2:], verify_cold(args))
             return
         digest = backup(Path(args.output[0]), args.parent_id[0], args.binary_sha256[0],
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
@@ -1258,7 +1257,7 @@ def main():
         if preparing:
             parser.exit(1, "Preparation unconfirmed. Both sides inactive; retain .happy-{app,store}.incomplete "
                         "and happy-{app,store}.inactive for private inspection. Keep Happy stopped.\n")
-        if args.mode == "verify-cold-v2":
+        if cold:
             parser.exit(1, "Cold backup not verified. Keep both private archives and the independent receipt.\n")
         parser.exit(1, "DSM pair not confirmed. Keep Happy stopped and inspect the private destination.\n")
     if retained:

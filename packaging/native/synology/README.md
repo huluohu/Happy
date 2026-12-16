@@ -823,6 +823,20 @@ backup directory required below. Supply the original independently retained
 V1 receipt, ELF and registration pins. Do not calculate approvals from the
 received backup, rename files or convert the receipt.
 
+Before provisioning candidate disks, verify the original pair on its own:
+
+```sh
+/usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" verify-cold-v1 \
+  --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
+  --registration-sha256 "$APPROVED_REGISTRATION_SHA256" \
+  --output "$PAIR" --parent-id "$VAULT_ID" --receipt-sha256 "$RECEIPT_SHA256"
+```
+
+`cold-verified-v1` reports the original receipt digest after checking both
+complete archives. It does not access the installed package or original
+library, write to a destination, or authorize a restore, upgrade or start.
+Use `verify-cold-v2` for V2, never interchange the receipt types.
+
 ```sh
 /usr/bin/python3 -IBS "$REVIEWED_TOOL_COPY" prepare-cold-v1 \
   --tool-sha256 "$APPROVED_TOOL_SHA256" --binary-sha256 "$APPROVED_ELF_SHA256" \
