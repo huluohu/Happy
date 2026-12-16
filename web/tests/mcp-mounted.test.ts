@@ -1391,3 +1391,98 @@ test("a sibling revoke preflight retires only a superseded uncollected connector
     });
   }
 });
+
+test("native MCP inventory shows grant scopes only for the currently loaded owner configuration", async (t) => {
+  const opts = { inventoryVersion: 4, listFailure: false };
+  const x = setup(opts);
+  t.after(() => x.mounted.app.unmount());
+  const grantRow = (name: string, version: number) => ({
+    id: grant,
+    planId: id,
+    names: [name],
+    expires: expiry,
+    configVersion: version,
+    status: "active",
+  });
+  const exists = (id: string) => x.host.nodes().some((n) => n.props.id === id);
+  x.setItems([grantRow("locally-confirmed-scope", 4)]);
+  const read = () => click(x.host.id("mcp-refresh"));
+  await flush();
+  await read();
+  assert.ok(text(x).includes("locally-confirmed-scope"));
+  assert.ok(exists("mcp-inventory-observation"));
+  for (const version of [3, 5]) {
+    opts.inventoryVersion = version;
+    x.setItems([grantRow("other-revision-scope", version)]);
+    await read();
+    assert.ok(
+      !text(x).includes("other-revision-scope"),
+      "neither older nor newer unconfirmed scope belongs to this inventory",
+    );
+    assert.ok(!exists("mcp-inventory-observation"));
+    assert.ok(!exists("mcp-revoke-" + grant));
+    assert.ok(text(x).includes(mcpMessages.en.notCurrent));
+  }
+  opts.inventoryVersion = 4;
+  opts.listFailure = true;
+  await read();
+  assert.ok(text(x).includes(mcpMessages.en.inventoryFailed));
+  assert.ok(!exists("mcp-revoke-" + grant));
+  opts.listFailure = false;
+  x.setItems([grantRow("fresh-current-scope", 4)]);
+  await read();
+  assert.ok(text(x).includes("fresh-current-scope"));
+  assert.ok(exists("mcp-inventory-observation"));
+  // Root can change the live login before updated props arrive at this tab.
+  x.mounted.props.current = () => ({
+    ...x.mounted.props.context,
+    session: "2".repeat(64),
+  });
+  await flush();
+  assert.ok(!text(x).includes("fresh-current-scope"));
+  assert.ok(!exists("mcp-inventory-observation"));
+  assert.ok(!exists("mcp-revoke-" + grant));
+  assert.ok(x.calls.every((c) => c.action === "list"));
+});
+
+test("a mismatched native MCP snapshot and a stale end-tracking click cannot discard an unresolved grant", async (t) => {
+  const opts = { lose: true, inventoryVersion: 4 };
+  const x = setup(opts);
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const end = () =>
+    x.host.nodes().find((n) => n.props.id === "mcp-end-tracking");
+  assert.ok(!end());
+  x.setPID("9".repeat(48));
+  x.setItems([]);
+  await click(x.host.id("mcp-refresh"));
+  const approved = end();
+  assert.ok(
+    approved,
+    "matching configuration may show a read-only process-change acknowledgement",
+  );
+  const previous = x.recoveries.length;
+  opts.inventoryVersion = 3;
+  x.setPID("7".repeat(48));
+  await click(x.host.id("mcp-refresh"));
+  assert.ok(
+    !end(),
+    "different process in a stale revision is not accepted for recovery",
+  );
+  await approved.props.onClick();
+  await flush();
+  assert.equal(x.recoveries.length, previous);
+  assert.ok(x.recoveries.at(-1).pending);
+  assert.ok(x.host.id("mcp-check"));
+  opts.inventoryVersion = 4;
+  x.setPID("9".repeat(48));
+  await click(x.host.id("mcp-refresh"));
+  await click(end()!);
+  assert.equal(x.recoveries.at(-1).pending, null);
+  assert.equal(x.recoveries.at(-1).history.length, 1);
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "preview", "list", "execute", "list", "list", "list"],
+  );
+});

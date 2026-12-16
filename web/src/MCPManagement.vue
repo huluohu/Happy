@@ -216,17 +216,23 @@ const invalid = computed(
     Number(ttl.value) < 60 ||
     Number(ttl.value) > 600,
 );
+// The native inventory can advance before the management state is refreshed.
+// In that interval it is neither this configuration's scope nor risk evidence.
+const scopedInventory = computed(() =>
+  current() && list.value?.configVersion === props.context.configVersion
+    ? list.value
+    : null,
+);
 const observedService = computed(
   () =>
     !!serviceFilter.value &&
     current() &&
     !reading.value &&
-    list.value?.available === true &&
-    list.value.configVersion === props.context.configVersion &&
+    scopedInventory.value?.available === true &&
     names.value.filter((name) => name === serviceFilter.value).length === 1,
 );
 const inventory = computed(() => {
-  const items = list.value?.items ?? [];
+  const items = scopedInventory.value?.items ?? [];
   if (!serviceFilter.value) return items;
   return observedService.value
     ? items.filter(
@@ -310,7 +316,7 @@ function publish() {
 const canEndTracking = computed(
   () =>
     current() &&
-    !!list.value &&
+    !!scopedInventory.value &&
     !reading.value &&
     !busy.value &&
     history.value.length +
@@ -318,7 +324,7 @@ const canEndTracking = computed(
       64 &&
     [approval.recovery(), reduction.recovery()].filter(Boolean).length > 0 &&
     [approval.recovery(), reduction.recovery()].every(
-      (r) => !r || mcpRiskEnded(r, list.value!),
+      (r) => !r || mcpRiskEnded(r, scopedInventory.value!),
     ),
 );
 function endTracking() {
@@ -987,8 +993,14 @@ onUnmounted(() => {
           </dd>
         </dl>
       </details>
-      <p v-if="list && !list.available" role="status">{{ copy.unavailable }}</p>
-      <form v-if="list?.available" novalidate @submit.prevent="preview">
+      <p v-if="scopedInventory && !scopedInventory.available" role="status">
+        {{ copy.unavailable }}
+      </p>
+      <form
+        v-if="scopedInventory?.available"
+        novalidate
+        @submit.prevent="preview"
+      >
         <fieldset
           :disabled="held || approval.canExecute || reduction.canExecute"
         >
@@ -1223,10 +1235,27 @@ onUnmounted(() => {
           </dd>
         </dl>
       </details>
+      <p
+        v-if="
+          !serviceFilter &&
+          list &&
+          !scopedInventory &&
+          current() &&
+          !reading &&
+          !inventoryError
+        "
+        role="status"
+      >
+        {{ copy.notCurrent }}
+      </p>
       <p v-if="inventoryError" class="danger" role="alert">
         {{ copy.inventoryFailed }}
       </p>
-      <p v-if="!serviceFilter && list && !list.items.length">
+      <p
+        v-if="
+          !serviceFilter && scopedInventory && !scopedInventory.items.length
+        "
+      >
         {{ copy.empty }}
       </p>
       <div v-if="inventory.length" class="table-scroll">
