@@ -41,7 +41,8 @@ chmod 600 "$DATA/password-policy.json"
 ### 独立文件盘的冷备份与恢复
 
 - 先确认 Happy 已停止且不会在备份期间自动启动。保留原应用数据和原文件盘，分别从已核对的原位置取同一停机时段的备份，并记录与这对备份匹配的程序版本。文件盘断挂、只读或身份不清楚时，保持停止并核对原挂载；挂载点下暂时看不到文件，不能当成空库或完整备份。
-- [受管 Linux 安装](native-linux-systemd.md)的 `happy-native backup-app` 要求服务停止并已禁用开机启动。它只备份应用数据。结果中的 `scope: application-only`、`status: verified` 和回执均不包含用户文件，也不等于已恢复。
+- [受管 Linux 安装](native-linux-systemd.md)的 `happy-native backup-app` 要求服务停止并已禁用开机启动。它只备份应用数据（当前已登记独立文件盘的实例不采用这个备份命令）。结果中的 `scope: application-only`、`status: verified` 和回执均不包含用户文件，也不等于已恢复。
+- 已有这类应用备份时，保持服务停止，运行 `happy-native check-app-backup --backup-id "$BACKUP_ID" --receipt-sha256 "$RECEIPT_SHA256"`。使用生成备份时独立保存的原 ID 和回执摘要，不从待核验的备份重新取摘要。此命令只验这一份副本和原清单，既不修复，也不代表独立文件盘已备份。
 - 若该受管安装首次登记时保存了原始登记摘要，按受管 Linux 手册运行 `happy-native check-enrolled-media`：它仅核对登记、当前挂载及目录索引中的文件名和大小，不逐个重算文件摘要，也不证明物理盘身份、备份副本完整或已经恢复。没有原始摘要时，不要用现场文件的摘要代替。普通原生安装的 `folders-enrollment-inspect` 只查看登记项是否存在，不检查文件盘；[登记检查说明](files/owned-folders.md)列出了结果边界。
 - 回滚前，另行核对同一批次的应用备份、用户文件备份及匹配的程序版本。不要混用批次，不要覆盖现有目录、改写登记或重新登记；配对不能核实时保持停止。现有受管命令不执行原生文件盘恢复，也不会因为校验通过就启动服务。详见[回滚指南](rollback.md)。
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path"
+	"strings"
 	"testing"
 )
 
@@ -81,4 +82,71 @@ func TestBackupAppRefusesBeforeCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckAppBackupReverifiesExactStoppedCopy(t *testing.T) {
+	h, _ := transitionFixture(t)
+	ctx := context.Background()
+	p := ProductionPaths()
+	created, err := BackupApp(ctx, h)
+	if err != nil || created.Status != "verified" {
+		t.Fatal(created.Status, err)
+	}
+	base := path.Join(p.Control, "backups", created.BackupID)
+	pathCopy := path.Join(base, "data", "state.json")
+	original, err := readBounded(h.fs, pathCopy, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The readback should not hash today's application-data tree and
+	// equate it with the older backup. The real copy remains on local disk.
+	putTest(t, h.fs, path.Join(p.Data, "changed-after-backup"), []byte("later owned data"), 0600)
+	h.actions = nil
+	check := func(id, pin string, want bool) {
+		t.Helper()
+		observed, e := CheckAppBackup(ctx, h, id, pin)
+		if want {
+			if e != nil || observed.Status != "verified" || observed.Scope != "application-only" ||
+				observed.BackupID != id || observed.ReceiptSHA256 != pin {
+				t.Fatalf("exact backup did not verify: %+v %v", observed, e)
+			}
+		} else if e == nil || observed.Status != "refused" || observed.BackupID != "" || observed.ReceiptSHA256 != "" {
+			t.Fatalf("changed or unapproved backup became valid: %+v %v", observed, e)
+		}
+		if len(h.actions) != 0 {
+			t.Fatal("backup readback changed service manager")
+		}
+	}
+	check(created.BackupID, created.ReceiptSHA256, true)
+	check(created.BackupID, strings.Repeat("f", 64), false)
+	check("arbitrary-other-backup", created.ReceiptSHA256, false)
+	copiedFile, e := h.fs.resolve(pathCopy)
+	if e != nil || len(original) == 0 {
+		t.Fatal("owned fixture missing", e)
+	}
+	changed := append([]byte{}, original...)
+	changed[0] ^= 1 // exact same file length, different bytes
+	if e = os.WriteFile(copiedFile, changed, 0600); e != nil {
+		t.Fatal(e)
+	}
+	check(created.BackupID, created.ReceiptSHA256, false)
+	remaining, err := readBounded(h.fs, pathCopy, 4096)
+	if err != nil || string(remaining) != string(changed) {
+		t.Fatal("verifier repaired or changed backup", err)
+	}
+	if e = os.WriteFile(copiedFile, original, 0600); e != nil {
+		t.Fatal(e)
+	}
+	extra := path.Join(base, "data", "unexpected")
+	putTest(t, h.fs, extra, []byte("unlisted bytes"), 0600)
+	check(created.BackupID, created.ReceiptSHA256, false)
+	if e := h.fs.Remove(extra, false); e != nil {
+		t.Fatal(e)
+	}
+	check(created.BackupID, created.ReceiptSHA256, true)
+	if _, e := Start(ctx, h, false); e != nil {
+		t.Fatal(e)
+	}
+	h.actions = nil
+	check(created.BackupID, created.ReceiptSHA256, false)
 }

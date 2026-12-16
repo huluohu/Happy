@@ -16,6 +16,7 @@ import (
 
 type command struct {
 	Name, Operation, Bundle, Pin, ServiceUser, ReuseRetained string
+	BackupID, ReceiptSHA256                                  string
 	RegistrationSHA256                                       string
 	TransactionID, Action, Inventory, ReleaseID, Out         string
 	EnableAtBoot                                             bool
@@ -63,6 +64,9 @@ func parseCommand(args []string) (command, error) {
 		f.StringVar(&c.ReleaseID, "release-id", "", "")
 		f.Uint64Var(&c.ReleaseSequence, "release-sequence", 0, "")
 		f.StringVar(&c.Out, "out", "", "")
+	case "check-app-backup":
+		f.StringVar(&c.BackupID, "backup-id", "", "")
+		f.StringVar(&c.ReceiptSHA256, "receipt-sha256", "", "")
 	case "check-enrolled-media":
 		f.StringVar(&c.RegistrationSHA256, "registration-sha256", "", "")
 	case "stop", "disable-at-boot", "uninstall", "diagnose", "service-check", "backup-app", "check-management-tls":
@@ -74,6 +78,10 @@ func parseCommand(args []string) (command, error) {
 		return c, bad
 	}
 	switch c.Name {
+	case "check-app-backup":
+		if !validCLIIdentifier(c.BackupID) || !cliRegistrationSHA256.MatchString(c.ReceiptSHA256) {
+			return c, bad
+		}
 	case "check-enrolled-media":
 		if c.RegistrationSHA256 != "" && !cliRegistrationSHA256.MatchString(c.RegistrationSHA256) {
 			return c, bad
@@ -207,6 +215,13 @@ func run(args []string, out io.Writer) int {
 		} else {
 			result, err = native.CheckEnrolledMedia(ctx, h)
 		}
+		if e := json.NewEncoder(out).Encode(result); e != nil {
+			return 5
+		}
+		return commandExitCode(native.Outcome{}, err)
+	}
+	if c.Name == "check-app-backup" {
+		result, err := native.CheckAppBackup(ctx, h, c.BackupID, c.ReceiptSHA256)
 		if e := json.NewEncoder(out).Encode(result); e != nil {
 			return 5
 		}

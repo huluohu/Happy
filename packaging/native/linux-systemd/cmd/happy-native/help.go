@@ -46,6 +46,7 @@ var usage = []struct{ name, args, detail string }{
 	{"check-management-tls", "", "Check the stopped installation's private loopback TLS certificate and CA. Does not enable HTTPS or start the service."},
 	{"check-enrolled-media", "[--registration-sha256 SHA256]", "Verify the enrolled external folder store of an already stopped installation. Supply the independently retained registrationSHA256 from folders-enroll to require that exact registration. Read-only; not disk identity, restore approval or a boot guarantee."},
 	{"backup-app", "", "Back up application data only when stopped and boot-disabled. Mounted user files are excluded."},
+	{"check-app-backup", "--backup-id ID --receipt-sha256 SHA256", "Reverify one existing application-only backup with its independently retained receipt hash, while already stopped. No restore, start, repair or user-file verification."},
 	{"service-check", "", "Read-only admission check for the configured service account."},
 	{"bundle", "--inventory FILE --release-id ID --release-sequence N --out FILE", "Build and verify an archive without installing it. Output must not exist."},
 }

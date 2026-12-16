@@ -32,6 +32,11 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 		return errors.New("backup_receipt_mismatch")
 	}
 	dir := path.Join(c.paths.Control, "backups", w.ID)
+	root, err := c.fs.Stat(dir)
+	if err != nil || validateObject(root, 0, 0, 0700, "directory", root.Device, false) != nil {
+		return errors.New("backup_root_changed")
+	}
+	observed := map[string]ObjectIdentity{}
 	h := sha256.New()
 	count := &byteCounter{}
 	if e := writeInventory(h, inv); e != nil {
@@ -46,16 +51,18 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 			return e
 		}
 		defer f.Close()
-		if e = validateObject(s, 0, 0, 0600, "file", s.Device, false); e != nil {
+		if e = validateObject(s, 0, 0, 0600, "file", root.Device, false); e != nil {
 			return e
 		}
 		if s.Size != size {
 			return errors.New("backup_member_changed")
 		}
 		actual, e := hashFile(f, size)
-		if e != nil || actual != sum {
+		after, statErr := c.fs.Stat(name)
+		if e != nil || actual != sum || statErr != nil || after != s {
 			return errors.New("backup_member_changed")
 		}
+		observed[name] = s
 		return nil
 	}
 	if e := check(path.Join(dir, "inventory.json"), count.n, hex.EncodeToString(h.Sum(nil))); e != nil {
@@ -141,7 +148,7 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 		if e != nil {
 			return e
 		}
-		if e = validateObject(s, 0, 0, 0700, "directory", s.Device, false); e != nil {
+		if e = validateObject(s, 0, 0, 0700, "directory", root.Device, false); e != nil {
 			return e
 		}
 		names, e := c.fs.Names(path.Join(dir, rel))
@@ -162,7 +169,7 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 			if expected[next] == "directory" {
 				mode = 0700
 			}
-			if e = validateObject(s, 0, 0, mode, expected[next], s.Device, false); e != nil {
+			if e = validateObject(s, 0, 0, mode, expected[next], root.Device, false); e != nil {
 				return e
 			}
 			if s.Kind == "directory" {
@@ -172,6 +179,9 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 			} else {
 				if s.Kind != "file" {
 					return errors.New("backup_special_member")
+				}
+				if examined, ok := observed[path.Join(dir, next)]; ok && examined != s {
+					return errors.New("backup_member_changed")
 				}
 				// Recount the stored regular files, including verified.json itself.
 				if s.Size < 0 || s.Size > maxBackupBytes-bytes {
@@ -187,6 +197,9 @@ func (c *ownedCustody) verifyBackup(w BackupReceipt, inv TreeInventory, app *Ins
 	}
 	if len(seen) != len(expected) {
 		return errors.New("backup_member_missing")
+	}
+	if after, e := c.fs.Stat(dir); e != nil || after != root {
+		return errors.New("backup_root_changed")
 	}
 	if bytes != w.Bytes || uint64(len(seen)) != w.EntryCount {
 		return errors.New("backup_receipt_totals_mismatch")

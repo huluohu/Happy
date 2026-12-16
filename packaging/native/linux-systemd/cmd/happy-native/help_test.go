@@ -12,7 +12,7 @@ func TestCLIHelpOnly(t *testing.T) {
 	if got := run([]string{"--help"}, &root); got != 0 || !strings.Contains(root.String(), "happy-native COMMAND --help") {
 		t.Fatalf("root help: %d %q", got, root.String())
 	}
-	for _, name := range []string{"preflight", "install", "start", "stop", "upgrade", "uninstall", "diagnose", "reconcile", "settle", "service-check", "backup-app", "bundle"} {
+	for _, name := range []string{"preflight", "install", "start", "stop", "upgrade", "uninstall", "diagnose", "reconcile", "settle", "service-check", "backup-app", "check-app-backup", "bundle"} {
 		var out bytes.Buffer
 		if got := run([]string{name, "--help"}, &out); got != 0 || !strings.Contains(root.String(), name) || !strings.Contains(out.String(), "happy-native "+name) {
 			t.Errorf("help %q: %d %q", name, got, out.String())
