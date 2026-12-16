@@ -34,6 +34,7 @@ import { messages } from "./locales";
 import {
   smbFirstSaveCopy,
   smbFirstWorkspaceCopy,
+  smbWorkspaceRevokeCopy,
   useNativeSMBFirstSave,
 } from "./smb-native-first-save";
 import {
@@ -73,6 +74,9 @@ const {
 );
 const firstCopy = computed(() => smbFirstSaveCopy[props.locale]);
 const firstWorkspaceCopy = computed(() => smbFirstWorkspaceCopy[props.locale]);
+const workspaceRevokeCopy = computed(
+  () => smbWorkspaceRevokeCopy[props.locale],
+);
 const firstWorkspace = computed(
   () => firstApproval.value?.workspace ?? firstView.value?.workspace,
 );
@@ -1072,13 +1076,26 @@ async function act(mode: "review" | "confirm" | "receipt") {
       >
         {{ firstCopy.saved }}
       </p>
+      <p v-if="firstView?.state === 'saved' && firstView.workspace">
+        {{ workspaceRevokeCopy[0] }}
+      </p>
+      <p
+        v-if="firstView?.state === 'revoked' && firstOutcome !== 'revoked'"
+        role="status"
+      >
+        {{ workspaceRevokeCopy[3] }}
+      </p>
       <button
         v-if="canReviewFirst"
         type="button"
         data-testid="native-smb-first-review"
         @click="reviewFirst"
       >
-        {{ firstCopy.review }}
+        {{
+          firstView?.state === "saved"
+            ? workspaceRevokeCopy[1]
+            : firstCopy.review
+        }}
       </button>
       <button
         v-if="firstApproval"
@@ -1088,7 +1105,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         v-on="{ click: bindConfirmFirst }"
       >
         {{
-          firstApproval.workspace ? firstWorkspaceCopy[2] : firstCopy.confirm
+          firstApproval.revision === 1
+            ? workspaceRevokeCopy[2]
+            : firstApproval.workspace
+              ? firstWorkspaceCopy[2]
+              : firstCopy.confirm
         }}
       </button>
       <p v-if="firstPending" role="status">{{ common.pending }}</p>
@@ -1098,7 +1119,11 @@ async function act(mode: "review" | "confirm" | "receipt") {
         data-testid="native-smb-first-result"
         :data-state="firstOutcome"
       >
-        {{ firstCopy[firstOutcome] }}
+        {{
+          firstOutcome === "revoked"
+            ? workspaceRevokeCopy[3]
+            : firstCopy[firstOutcome]
+        }}
       </p>
     </details>
     <details v-if="secureOrigin() && !setup && !dialog">

@@ -8,7 +8,7 @@ import {
 } from "./smb-native-api.ts";
 import type { Locale } from "./preferences.ts";
 
-type Outcome = "unavailable" | "conflict" | "unknown" | "confirmed";
+type Outcome = "unavailable" | "conflict" | "unknown" | "confirmed" | "revoked";
 type Approval = Awaited<ReturnType<typeof reviewNativeSMBSetup>>;
 
 export function useNativeSMBFirstSave(
@@ -21,7 +21,8 @@ export function useNativeSMBFirstSave(
   const outcome = ref<Outcome>();
   const canReview = computed(
     () =>
-      view.value?.state === "ready" &&
+      (view.value?.state === "ready" ||
+        (view.value?.state === "saved" && !!view.value.workspace)) &&
       !outcome.value &&
       !pending.value &&
       !approval.value,
@@ -94,11 +95,20 @@ export function useNativeSMBFirstSave(
 
   async function review() {
     const ready = view.value;
-    if (!canReview.value || !ready) return;
+    if (
+      !canReview.value ||
+      !ready ||
+      (ready.state !== "ready" && ready.state !== "saved")
+    )
+      return;
     const op = begin("review");
     if (!op) return;
     try {
-      const reviewed = await reviewNativeSMBSetup(op.authority, op.signal);
+      const reviewed = await reviewNativeSMBSetup(
+        op.authority,
+        op.signal,
+        ready.revision,
+      );
       if (!op.live()) return;
       const remaining = reviewed.deadline - Date.now();
       if (
@@ -124,7 +134,11 @@ export function useNativeSMBFirstSave(
   }
 
   async function confirm(reviewed: Approval) {
-    if (approval.value !== reviewed || view.value?.state !== "ready") return;
+    if (
+      approval.value !== reviewed ||
+      view.value?.state !== (reviewed.revision === 1 ? "saved" : "ready")
+    )
+      return;
     if (Date.now() >= reviewed.deadline) {
       clearApproval();
       return;
@@ -139,6 +153,7 @@ export function useNativeSMBFirstSave(
         reviewed.reviewId,
         op.signal,
         reviewed.workspace,
+        reviewed.revision,
       );
       if (!op.live()) return;
       if (result.state === "conflict") {
@@ -155,13 +170,13 @@ export function useNativeSMBFirstSave(
       const fresh = await readNativeSMBSetup(op.authority, op.signal);
       if (!op.live()) return;
       if (
-        fresh?.state === "saved" &&
+        fresh?.state === result.state &&
         fresh.revision === result.revision &&
         fresh.port === result.port &&
         sameNativeSMBWorkspace(fresh.workspace, result.workspace)
       ) {
         view.value = fresh;
-        outcome.value = "confirmed";
+        outcome.value = fresh.state === "revoked" ? "revoked" : "confirmed";
       } else outcome.value = "unknown";
     } catch {
       if (op.live()) outcome.value = "unknown";
@@ -339,5 +354,48 @@ export const smbFirstWorkspaceCopy: Record<
     "Daŭra laborejo",
     "Kontoj rajtigitaj skribi",
     "Permesi skribadon al ĉi tiuj kontoj; konservi sen startigi SMB",
+  ],
+};
+
+// This action is offered only by the stopped setup-only controller.
+export const smbWorkspaceRevokeCopy: Record<
+  Locale,
+  readonly [string, string, string, string]
+> = {
+  "zh-Hans": [
+    "必须先停用 SMB，再进入此设置。撤销不会启动 SMB，也不会改动文件或账号权限。",
+    "审核撤销工作区授权",
+    "确认撤销此工作区授权",
+    "已撤销该工作区授权。不会自动改用只读或启动 SMB。",
+  ],
+  "zh-Hant": [
+    "須先停用 SMB，再進入此設定。撤銷不會啟動 SMB，也不會修改檔案或帳號權限。",
+    "審核撤銷工作區授權",
+    "確認撤銷此工作區授權",
+    "已撤銷該工作區授權。不會自動改用唯讀或啟動 SMB。",
+  ],
+  "lzh-Hant": [
+    "須先止 SMB 而後置此。撤權不啟服，亦不易檔與戶權。",
+    "審撤工作區之權",
+    "確認撤此工作區之權",
+    "此區權已撤；不自易為唯讀，亦不啟 SMB。",
+  ],
+  en: [
+    "Stop SMB before using these settings. Revoking this approval will not start SMB or change files or account permissions.",
+    "Review revocation of the workspace approval",
+    "Confirm revocation of this workspace approval",
+    "The workspace approval is revoked. SMB will not start or fall back to read-only automatically.",
+  ],
+  fr: [
+    "Arrêtez SMB avant d’utiliser ces réglages. La révocation ne démarre pas SMB et ne modifie ni les fichiers ni les droits des comptes.",
+    "Examiner la révocation de l’autorisation de l’espace",
+    "Confirmer la révocation de cette autorisation",
+    "L’autorisation de l’espace est révoquée. Aucun démarrage ni passage automatique en lecture seule.",
+  ],
+  eo: [
+    "Haltigu SMB antaŭ ol uzi ĉi tiujn agordojn. Revoko ne startigas SMB kaj ne ŝanĝas dosierojn aŭ kontajn rajtojn.",
+    "Revizii revokon de la laboreja permeso",
+    "Konfirmi revokon de tiu laboreja permeso",
+    "La laboreja permeso estas revokita. SMB nek startos nek aŭtomate ŝanĝiĝos al nurlega reĝimo.",
   ],
 };

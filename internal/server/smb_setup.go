@@ -36,6 +36,9 @@ func managedSMBSetupPathMatches(path string) bool {
 var smbSetupReviewID = regexp.MustCompile("^[0-9a-f]{48}$")
 var smbSetupDirectoryID = regexp.MustCompile("^[0-9a-f]{64}$")
 
+type nativeSMBWorkspaceRevoker interface {
+	SMBSetupRevokeWorkspace(context.Context, core.Principal, int, string, string) (core.NativeSMBSetupView, error)
+}
 type nativeSMBWorkspaceConfirmer interface {
 	SMBSetupConfirmWorkspace(context.Context, core.Principal, int, string, string) (core.NativeSMBSetupView, error)
 }
@@ -124,11 +127,26 @@ func (s *Server) serveNativeSMBSetup(w http.ResponseWriter, r *http.Request) {
 		var cmd struct {
 			Revision int `json:"revision"`
 		}
-		if !decodeWebDAVControl(raw, &cmd) || cmd.Revision != 0 {
+		if !decodeWebDAVControl(raw, &cmd) || (cmd.Revision != 0 && cmd.Revision != 1) {
 			fail(400, "smb_setup_invalid")
 			return
 		}
 		result(c.manager.SMBSetupReview(p, cmd.Revision))
+		return
+	}
+	var revoke struct {
+		Revision  int    `json:"revision"`
+		ID        string `json:"reviewId"`
+		Confirm   bool   `json:"confirm"`
+		Workspace string `json:"revokeWorkspaceWrites"`
+	}
+	if decodeWebDAVControl(raw, &revoke) {
+		manager, ok := c.manager.(nativeSMBWorkspaceRevoker)
+		if !ok || revoke.Revision != 1 || !smbSetupReviewID.MatchString(revoke.ID) || !revoke.Confirm || !smbSetupDirectoryID.MatchString(revoke.Workspace) {
+			fail(400, "smb_setup_invalid")
+			return
+		}
+		result(manager.SMBSetupRevokeWorkspace(r.Context(), p, revoke.Revision, revoke.ID, revoke.Workspace))
 		return
 	}
 	var scoped struct {

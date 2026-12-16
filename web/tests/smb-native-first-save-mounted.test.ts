@@ -374,3 +374,72 @@ test("SMB first writable setup abandons a review if the workspace or write roste
     );
   }
 });
+
+test("stopped SMB owner can explicitly withdraw a saved workspace without enabling another listener", async () => {
+  let revoked = false;
+  const stopped = { ...saved, workspace };
+  const withdrawn = { ...stopped, revision: 2, state: "revoked" };
+  const revokeReview = { route: "setup/review", body: { revision: 1 } };
+  const revokeConfirm = {
+    route: "setup/confirm",
+    body: {
+      revision: 1,
+      reviewId,
+      confirm: true,
+      revokeWorkspaceWrites: workspace.directoryId,
+    },
+  };
+  await mounted(
+    (call) => {
+      if (call.route === "setup") return json(revoked ? withdrawn : stopped);
+      if (call.route === "setup/review") {
+        assert.deepEqual(call, revokeReview);
+        return json({
+          revision: 1,
+          reviewId,
+          port: stopped.port,
+          expires: new Date(Date.now() + 30_000).toISOString(),
+          workspace,
+        });
+      }
+      assert.deepEqual(call, revokeConfirm);
+      revoked = true;
+      return json(withdrawn);
+    },
+    async ({ node, click, calls, host }) => {
+      await click("first-read");
+      const words = () =>
+        host
+          .nodes()
+          .map((row) => row.text ?? "")
+          .join(" ");
+      assert.match(words(), /Stop SMB before using these settings/);
+      assert.ok(!node("first-confirm"));
+      await click("first-review");
+      assert.match(node("first-confirm")?.text ?? "", /Confirm revocation/);
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "revoked");
+      assert.match(
+        words(),
+        /will not start or fall back to read-only automatically/,
+      );
+      assert.ok(!node("first-review") && !node("first-confirm"));
+      assert.deepEqual(calls, [get, revokeReview, revokeConfirm, get]);
+    },
+  );
+});
+
+test("a saved read-only SMB choice is not a workspace withdrawal target", async () => {
+  await mounted(
+    (request) => {
+      assert.deepEqual(request, get);
+      return json(saved);
+    },
+    async ({ node, click, calls }) => {
+      await click("first-read");
+      assert.ok(node("first-saved"));
+      assert.ok(!node("first-review") && !node("first-confirm"));
+      assert.deepEqual(calls, [get]);
+    },
+  );
+});

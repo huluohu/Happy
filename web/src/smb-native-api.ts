@@ -222,6 +222,7 @@ export type NativeSMBWorkspaceReview = {
 export type NativeSMBSetupView = (
   | { state: "ready"; revision: 0; port: number }
   | { state: "saved"; revision: 1; port: number }
+  | { state: "revoked"; revision: 2; port: number }
   | { state: "blocked"; revision: 0 | 1; port: number }
 ) & { workspace?: NativeSMBWorkspaceReview };
 
@@ -301,6 +302,8 @@ function decodeNativeSMBSetup(data: unknown): NativeSMBSetupView {
     return { state, revision, port, ...binding };
   if (state === "saved" && revision === 1)
     return { state, revision, port, ...binding };
+  if (workspace && state === "revoked" && revision === 2)
+    return { state, revision, port, workspace };
   if (!workspace && state === "blocked" && (revision === 0 || revision === 1))
     return { state, revision, port };
   throw unusable();
@@ -325,19 +328,21 @@ export async function readNativeSMBSetup(
 export async function reviewNativeSMBSetup(
   identity: Authority,
   lifetime: AbortSignal,
+  expectedRevision: 0 | 1 = 0,
 ) {
   const { data } = await requestSMB(
     identity,
     lifetime,
     "smb-local/setup/review",
-    { revision: 0 },
+    { revision: expectedRevision },
   );
   const { revision, reviewId, port, expires, workspace } = setupWithWorkspace(
     data,
     ["revision", "reviewId", "port", "expires"],
   );
   if (
-    revision !== 0 ||
+    revision !== expectedRevision ||
+    (revision === 1 && workspace === undefined) ||
     typeof reviewId !== "string" ||
     !setupReviewID.test(reviewId) ||
     typeof expires !== "string" ||
@@ -348,6 +353,7 @@ export async function reviewNativeSMBSetup(
   if (!Number.isFinite(deadline)) throw unusable();
   return {
     reviewId,
+    revision: expectedRevision,
     port: setupPort(port),
     deadline,
     workspace: setupWorkspace(workspace),
@@ -358,17 +364,23 @@ export async function confirmNativeSMBSetup(
   reviewId: string,
   lifetime: AbortSignal,
   workspace?: NativeSMBWorkspaceReview,
+  revision: 0 | 1 = 0,
 ) {
-  if (!setupReviewID.test(reviewId)) throw unusable();
+  if (!setupReviewID.test(reviewId) || (revision === 1 && !workspace))
+    throw unusable();
   const { code, data } = await requestSMB(
     identity,
     lifetime,
     "smb-local/setup/confirm",
     {
-      revision: 0,
+      revision,
       reviewId,
       confirm: true,
-      ...(workspace ? { confirmWorkspaceWrites: workspace.directoryId } : {}),
+      ...(workspace
+        ? revision === 1
+          ? { revokeWorkspaceWrites: workspace.directoryId }
+          : { confirmWorkspaceWrites: workspace.directoryId }
+        : {}),
     },
   );
   if (code === 409) {
@@ -378,7 +390,7 @@ export async function confirmNativeSMBSetup(
     throw unusable();
   }
   const saved = decodeNativeSMBSetup(data);
-  if (saved.state !== "saved") throw unusable();
+  if (saved.state !== (revision === 1 ? "revoked" : "saved")) throw unusable();
   return saved;
 }
 

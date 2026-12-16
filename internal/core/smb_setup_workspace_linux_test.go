@@ -200,4 +200,60 @@ func TestNativeSMBExplicitWritableOwnerSaveOnOwnedMounts(t *testing.T) {
 			t.Fatal("new identity epoch inherited earlier write approval")
 		}
 	}
+
+	// The same installation is now in setup-only mode. Restoring this
+	// synthetic gateway fixture does not revive the previously closed lease.
+	s.Workspace.Root.Close()
+	lease.Close()
+	g.mu.Lock()
+	g.state.Identity = &book
+	g.mu.Unlock()
+	originalOwner := login(user, "owned-setup-revoke")
+	anotherSession := login(user, "owned-setup-another-revoke")
+	if _, err := m.SMBSetupReview(other, 1); err == nil {
+		t.Fatal("another owner received the saved workspace's revoke review")
+	}
+	rv, err := m.SMBSetupReview(originalOwner, 1)
+	if err != nil || rv.Revision != 1 || rv.Workspace == nil || rv.Workspace.DirectoryID != r.Workspace.DirectoryID {
+		t.Fatal("withdrawal did not review the exact saved scope", err)
+	}
+	if _, err := m.SMBSetupConfirmWorkspace(t.Context(), originalOwner, 0, rv.ReviewID, rv.Workspace.DirectoryID); err == nil {
+		t.Fatal("a revoke review could be used as first-save approval")
+	}
+	if _, err := m.SMBSetupRevokeWorkspace(t.Context(), anotherSession, 1, rv.ReviewID, rv.Workspace.DirectoryID); err == nil {
+		t.Fatal("another same-owner session accepted an outstanding revoke plan")
+	}
+	activePath := filepath.Join(app, nativeSMBSetupFile)
+	active, err := os.ReadFile(activePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.SMBSetupRevokeWorkspace(t.Context(), originalOwner, 1, rv.ReviewID, rv.Workspace.DirectoryID)
+	if err != nil || v.State != "revoked" || v.Revision != 2 {
+		t.Fatal("exact stopped workspace was not durably revoked", err)
+	}
+	if v, err := m.SMBSetupView(anotherSession); err != nil || v.State != "revoked" || v.Revision != 2 {
+		t.Fatal("revocation could not be read back by the original owner", err)
+	}
+	if v, err := m.SMBSetupView(other); err != nil || v.State != "blocked" || v.Workspace != nil {
+		t.Fatal("another owner could read the withdrawn scope")
+	}
+	if _, err := m.SMBSetupRevokeWorkspace(t.Context(), originalOwner, 1, rv.ReviewID, rv.Workspace.DirectoryID); err == nil {
+		t.Fatal("revocation was replayed")
+	}
+	if _, err := os.Lstat(activePath); !os.IsNotExist(err) {
+		t.Fatal("verified rollback safety requires the active selection name to be absent", err)
+	}
+	if record, err := os.ReadFile(filepath.Join(app, smbWorkspaceRevokedFile)); err != nil || sha256.Sum256(record) != sha256.Sum256(active) {
+		t.Fatal("withdrawal changed or lost the exact archived V4 bytes", err)
+	}
+	if s, err := open(); err == nil || s != nil {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("revocation fell back to the readonly listener or reopened the workspace")
+	}
+	if got, err := os.ReadFile(profile); err != nil || sha256.Sum256(got) != sha256.Sum256(raw) {
+		t.Fatal("host profile or role ACL changed on withdrawal", err)
+	}
 }

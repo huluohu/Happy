@@ -142,12 +142,30 @@ func (m *NativeSMBSetup) view(callers ...Principal) NativeSMBSetupView {
 	if err != nil {
 		return out
 	}
+	archived := false
+	if workspace != nil {
+		archive, valid := m.readWorkspaceArchive(dir)
+		if !valid || archive != nil && disk.selection != nil {
+			return out
+		}
+		if archive != nil {
+			disk.selection, archived = archive, true
+		}
+	}
 	if disk.empty() {
 		out.State, out.Workspace = "ready", workspace
 	} else if schema := m.savedSMBSelectionSchema(disk); schema != 0 {
 		if schema == smbSavedWritableSchema {
 			owner := smbSelectionOwner(disk.selection)
 			if len(callers) != 1 || !owner.owns(callers[0]) || !m.g.savedSMBWritableOwnerLocked(owner) {
+				return out
+			}
+			if archived {
+				// Reconcile an uncertain rename without reissuing it. A
+				// successful sync on the same root makes readback durable.
+				if dir.Sync() == nil && m.current() {
+					out.State, out.Revision, out.Workspace = "revoked", 2, workspace
+				}
 				return out
 			}
 		}
@@ -196,10 +214,10 @@ func (m *NativeSMBSetup) SMBSetupReview(p Principal, rev int) (NativeSMBSetupRev
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	view := m.view(p)
-	if rev != 0 || view.State != "ready" {
+	if !(rev == 0 && view.State == "ready" || rev == 1 && view.State == "saved" && view.Workspace != nil) {
 		return NativeSMBSetupReview{}, fail("smb_setup_conflict")
 	}
-	review := NativeSMBSetupReview{ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute), Workspace: view.Workspace}
+	review := NativeSMBSetupReview{Revision: rev, ReviewID: NewID(), Port: m.port, Expires: m.g.now().UTC().Add(time.Minute), Workspace: view.Workspace}
 	m.pending = &nativeSMBSetupPending{
 		review: review, authority: p.authority, actor: p.Actor, session: p.Session,
 		identityEpoch: p.IdentityEpoch, authVersion: p.AuthVersion, identityVersion: m.g.state.Identity.Version(),
@@ -220,9 +238,7 @@ func (m *NativeSMBSetup) SMBSetupConfirmWorkspace(ctx context.Context, p Princip
 	defer m.mu.Unlock()
 	bad := func() (NativeSMBSetupView, error) { return NativeSMBSetupView{}, fail("smb_setup_conflict") }
 	r := m.pending
-	if r == nil || rev != 0 || r.review.ReviewID != id || r.authority != p.authority || r.actor != p.Actor || r.session != p.Session ||
-		r.identityEpoch != p.IdentityEpoch || r.authVersion != p.AuthVersion || r.identityVersion != m.g.state.Identity.Version() ||
-		r.configVersion != m.g.state.Version || !m.g.now().Before(r.review.Expires) {
+	if rev != 0 || !m.reviewMatches(p, r, rev, id) {
 		return bad()
 	}
 	expected := ""
@@ -253,6 +269,12 @@ func (m *NativeSMBSetup) SMBSetupConfirmWorkspace(ctx context.Context, p Princip
 	}
 	return out, nil
 }
+func (m *NativeSMBSetup) reviewMatches(p Principal, r *nativeSMBSetupPending, rev int, id string) bool {
+	return r != nil && r.review.Revision == rev && r.review.ReviewID == id && r.authority == p.authority && r.actor == p.Actor &&
+		r.session == p.Session && r.identityEpoch == p.IdentityEpoch && r.authVersion == p.AuthVersion &&
+		r.identityVersion == m.g.state.Identity.Version() && r.configVersion == m.g.state.Version && m.g.now().Before(r.review.Expires)
+}
+
 func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now func() time.Time, authorized func() bool, owners ...smbSavedOwner) error {
 	bad := fail("smb_setup_conflict")
 	unknown := fail("smb_setup_unknown")
@@ -279,6 +301,9 @@ func (m *NativeSMBSetup) publish(ctx context.Context, expires time.Time, now fun
 	if m.custody.workspace != nil {
 		scope, ok := m.workspaceAppScope()
 		if !ok || len(owners) != 1 || owners[0].AppScope != scope {
+			return bad
+		}
+		if archive, ok := m.readWorkspaceArchive(dir); !ok || archive != nil {
 			return bad
 		}
 		schema = smbSavedWritableSchema
