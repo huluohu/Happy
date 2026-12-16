@@ -116,9 +116,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     consequence:
       "若宿主机上正在使用的凭据发生变化或无法读取，整个 SMB 监听器会停止，所有共享都会断开。放回原凭据也不会自动恢复。",
     revise:
-      "若因撤销账号而停服，请在宿主机的私有启动配置中删掉该账号的凭据引用，不要恢复已撤销的凭据。",
+      "若因撤销账号而停服，请在宿主机的私有启动配置中删掉该账号的凭据引用，不要恢复已撤销的凭据。如果该账号还在 suspendedAccounts，只从名单中删掉它，保留其他账号的停用状态。若名单为空，删除该字段并将 version 改为 1。",
     checkBefore: "在宿主机运行 ",
-    checkAfter: " 检查修订后的配置；此步骤不启动服务。",
+    checkAfter:
+      " 检查修订后的配置；此步骤不启动服务。如果启动参数固定了原配置的 SHA-256，审核后为新配置另存摘要，不沿用旧值。",
     restart:
       "检查通过后，才在宿主机重启 Happy，再回到此页核对 SMB 是否恢复监听。",
     recheck: "重新检查监听状态",
@@ -134,9 +135,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     consequence:
       "若主機使用中的憑證變更或無法讀取，整個 SMB 接聽器會停止，所有共用都會中斷。放回原憑證也不會自動恢復。",
     revise:
-      "若因撤銷帳號而停用，請從主機的私有啟動設定移除該帳號的憑證參照，不要恢復已撤銷的憑證。",
+      "若因撤銷帳號而停用，請從主機的私有啟動設定移除該帳號的憑證參照，不要恢復已撤銷的憑證。若該帳號仍在 suspendedAccounts，只從清單移除它，保留其他帳號的停用狀態。若清單已空，刪除此欄位並將 version 改為 1。",
     checkBefore: "在主機執行 ",
-    checkAfter: " 檢查修訂後的設定；這個步驟不會啟動服務。",
+    checkAfter:
+      " 檢查修訂後的設定；這個步驟不會啟動服務。若啟動參數已固定原設定的 SHA-256，審核後為新設定另存摘要，不沿用舊值。",
     restart:
       "檢查通過後，才在主機重啟 Happy，再回到此頁確認 SMB 是否恢復接聽。",
     recheck: "重新檢查接聽狀態",
@@ -150,9 +152,11 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
       "此處不可按戶強斷。暫停存取不析共用之連，亦非謂已有戶斷。",
     consequence:
       "主機所用憑據有異或不可讀，則 SMB 之聽候止，諸共用皆斷。還其舊憑，亦不自復。",
-    revise: "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。",
+    revise:
+      "若因撤號而止，當於主機私置之啟動設定去其憑據之引，勿還已撤之憑。若其戶仍見於 suspendedAccounts，惟削其戶，餘戶之停用如故。若冊空，去此欄，改 version 為 1。",
     checkBefore: "於主機行 ",
-    checkAfter: " 以驗新置，此舉不啟其役。",
+    checkAfter:
+      " 以驗新置，此舉不啟其役。若啟時已定舊檔 SHA-256，核新檔而另錄其摘要，勿循舊值。",
     restart: "驗既可，乃於主機重啟 Happy，復來察 SMB 聽候。",
     recheck: "復察聽候",
     expired: "前所察之狀已逾期，請復察。",
@@ -167,10 +171,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     consequence:
       "Changing a credential in use or making it unreadable on the host disconnects every share on this listener. Restoring the credential does not restart SMB.",
     revise:
-      "If this shutdown followed a revocation, remove that account’s credential reference from the private startup profile on the host. Do not restore the revoked credential.",
+      "If this shutdown followed a revocation, remove that account’s credential reference from the private startup profile on the host. Do not restore the revoked credential. Remove only that account from suspendedAccounts if listed. Keep the other suspended accounts. If the list is empty, remove the field and set version to 1.",
     checkBefore: "Run ",
     checkAfter:
-      " on the host to validate the revised profile without starting the service.",
+      " on the host to validate the revised profile without starting the service. If startup uses a pinned digest, record a new SHA-256 for the reviewed profile; do not reuse the old one.",
     restart:
       "Restart Happy on the host only after the check passes, then return here to verify that SMB is listening again.",
     recheck: "Recheck listener status",
@@ -187,10 +191,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     consequence:
       "Si un identifiant utilisé sur l’hôte change ou devient illisible, tous les partages de ce service SMB sont déconnectés. Le rétablir ne relance pas le service.",
     revise:
-      "Si l’arrêt suit une révocation, retirez du profil de démarrage privé sur l’hôte la référence aux identifiants de ce compte. Ne rétablissez pas les identifiants révoqués.",
+      "Si l’arrêt suit une révocation, retirez du profil de démarrage privé sur l’hôte la référence aux identifiants de ce compte. Ne rétablissez pas les identifiants révoqués. Si ce compte figure dans suspendedAccounts, retirez-le seul de la liste. Laissez les autres comptes suspendus. Si la liste est vide, supprimez le champ et réglez version sur 1.",
     checkBefore: "Exécutez ",
     checkAfter:
-      " sur l’hôte pour valider le profil modifié sans démarrer le service.",
+      " sur l’hôte pour valider le profil modifié sans démarrer le service. Si le démarrage utilise une empreinte fixée, enregistrez un nouveau SHA-256 après examen du profil modifié. Ne réutilisez pas l’ancien.",
     restart:
       "Ne redémarrez Happy sur l’hôte qu’après un contrôle réussi, puis revenez ici confirmer que SMB écoute de nouveau.",
     recheck: "Vérifier à nouveau l’écoute",
@@ -207,10 +211,10 @@ export const smbNativeRecovery: Record<Locale, RecoveryCopy> = {
     consequence:
       "Se uzata akreditaĵo ĉe la gastiganto ŝanĝiĝas aŭ fariĝas nelegebla, ĉiuj kunhavigoj de ĉi tiu aŭskultilo malkonektiĝas. Remeto de la akreditaĵo ne rekomencas SMB.",
     revise:
-      "Se la ĉesigo sekvis revokon, forigu la referencon al la akreditaĵo de tiu konto el la privata startprofilo ĉe la gastiganto. Ne restarigu la revokitan akreditaĵon.",
+      "Se la ĉesigo sekvis revokon, forigu la referencon al la akreditaĵo de tiu konto el la privata startprofilo ĉe la gastiganto. Ne restarigu la revokitan akreditaĵon. Se la konto troviĝas en suspendedAccounts, forigu nur ĝin el la listo. Lasu la aliajn kontojn suspenditaj. Se la listo malplenas, forigu la kampon kaj agordu version al 1.",
     checkBefore: "Rulu ",
     checkAfter:
-      " ĉe la gastiganto por kontroli la reviziitan profilon sen startigi la servon.",
+      " ĉe la gastiganto por kontroli la reviziitan profilon sen startigi la servon. Se la lanĉo uzas fiksitan haketon, konservu novan SHA-256 por la reviziita profilo post kontrolo. Ne reuzu la malnovan.",
     restart:
       "Restartigu Happy ĉe la gastiganto nur post sukcesa kontrolo, kaj poste revenu ĉi tien por konfirmi ke SMB denove aŭskultas.",
     recheck: "Rekontroli la aŭskultadon",

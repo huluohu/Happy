@@ -285,6 +285,13 @@ test("SMB shows explicit recovery only for a confirmed stopped listener", async 
     assert.equal(controls("native-smb-recovery").length, 1);
     assert.match(content(), /disconnects every share on this listener/);
     assert.match(content(), /Do not restore the revoked credential/);
+    assert.match(content(), /Remove only that account from suspendedAccounts/);
+    assert.match(content(), /Keep the other suspended accounts/);
+    assert.match(
+      content(),
+      /If the list is empty, remove the field and set version to 1/,
+    );
+    assert.match(content(), /record a new SHA-256 for the reviewed profile/);
     assert.match(content(), /smb-profile-check/);
     assert.match(
       content(),
