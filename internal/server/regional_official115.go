@@ -5,7 +5,6 @@ import (
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
 	"net/http"
-	"time"
 )
 
 // ConfigureRegionalOfficial115 selects the actual published 115 contract.
@@ -76,15 +75,9 @@ func (s *Server) disconnectOfficial115(w http.ResponseWriter, r *http.Request, p
 			j.cancel()
 		}
 		s.storageScheduleMu.Unlock()
-		if retire {
-			wait, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			defer cancel()
-			select {
-			case <-j.done:
-			case <-wait.Done():
-				problem(w, 409, "cloud_storage_busy")
-				return
-			}
+		if retire && !awaitStorageScheduleDrain(r.Context(), j) {
+			problem(w, 409, "cloud_storage_busy")
+			return
 		}
 	}
 	write(w, 200, map[string]bool{"disconnected": true})

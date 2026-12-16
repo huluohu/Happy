@@ -26,3 +26,5 @@
 断开连接时，向 `/api/cloud-storage/alipan-open/disconnect` 提交原连接状态中的 `folder` 和 `revision`（取自 `officialAlipanReadRevision`）。旧页面缺少标识、目录或授权已变、仍在等待授权时均返回 HTTP 412，不会中断另一个页面的新授权。未收到回执时只查询 Happy 的连接状态，不要重发；若显示等待授权，请回到原授权页面完成操作，或等请求过期后重新检查。
 
 **保存到 Happy：** 旧接口 `POST /api/cloud-storage/alipan-open/import` 无法核对原授权及目标文件库，现返回 HTTP 412（`alipan_import_review_changed`）。请刷新页面，重新选择文件和目录，再确认保存。接口客户端须先以原文件 `selected`、原授权 `review`（`folder` 和 `revision`）和目标目录 `parent` 请求 `import-target`，再把原 `selected`、`review`、返回的 `target` 和对应的 `destination` 连同 `confirm: true` 提交到 `import-reviewed`。若未收到回执，使用原参数（不含 `confirm`）请求 `import-observe`，只核对本地候选文件，不要重发保存请求。
+
+**定时导入到 Happy：** 在官方个人版网盘卡片内重新确认当前授权，选择本机文件夹，再点「确认启动定时导入」。只读取已配置的官方网盘目录当前一层，每轮最多补齐 8 个可核验文件、合计 32 MiB（单文件 16 MiB），同名原件不变。立刻检查，后续两轮之间至少 5 分钟，最长到当前授权失效或 30 分钟，以较早时间为准。挂载、目录或版本已变则停下核对；断开、到期或重启后不会续期或自动开新任务。重启后先重新授权，再重新选择目录和明确启动。没收到启动回执时先读任务状态，不要重发；停止只适用于显示的那次任务。定时导入不会向阿里云盘写入文件，也不提供双向同步。

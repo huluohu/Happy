@@ -193,6 +193,9 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.OfficialAlipanProvider {
 		switch action {
+		case "schedule/status", "schedule/start", "schedule/stop":
+			s.storageScheduleRoute(w, r, p, provider)
+			return
 		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed", "import-target", "import-observe":
 		default:
 			problem(w, 404, "not_found")
@@ -532,6 +535,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			profile, ok := c.(*cloudstorage.BrowserConnection)
 			if !ok || r.Context().Err() != nil || !profile.DisconnectOfficialAlipanReviewed(p.Session, review) {
 				problem(w, http.StatusPreconditionFailed, "alipan_disconnect_review_changed")
+				return
+			}
+			if !s.drainOfficialAlipanInbound(r.Context(), p, review.Revision) {
+				problem(w, 409, "cloud_storage_busy")
 				return
 			}
 			write(w, 200, map[string]bool{"disconnected": true})

@@ -105,6 +105,8 @@ type storageScheduleStatus struct {
 	CheckUploadReceiptRevision string `json:"checkUploadReceiptRevision,omitempty"`
 	Official115Job             string `json:"official115Job,omitempty"`
 	Official115ReadRevision    string `json:"official115ReadRevision,omitempty"`
+	OfficialAlipanJob          string `json:"officialAlipanJob,omitempty"`
+	OfficialAlipanReadRevision string `json:"officialAlipanReadRevision,omitempty"`
 	StopJob                    string `json:"stopJob,omitempty"`
 	PresetLocked               bool   `json:"presetLocked,omitempty"`
 	baiduPairProof             cloudstorage.BaiduFileDigest
@@ -297,7 +299,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 405, "method")
 			return
 		}
-		if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
+		if isBaiduSchedule(provider) || officialInboundSchedule(provider) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		s.storageScheduleMu.Lock()
@@ -305,7 +307,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		var original [32]byte
 		var receiptJob *storageScheduleJob
 		if j := s.storageSchedule; j != nil && j.owner.Session == p.Session && j.provider == provider &&
-			(provider != cloudstorage.Official115Provider || sameBaiduScheduleOwner(j, p)) {
+			(!officialInboundSchedule(provider) || sameBaiduScheduleOwner(j, p)) {
 			state = j.status
 			if isBaiduSchedule(provider) {
 				state.StopJob = baiduStopJob(j, p, provider)
@@ -333,6 +335,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			c := s.regionalStorage[provider]
 			if c == nil || c.Status(p.Session).Official115ReadRevision != state.Official115ReadRevision {
 				state.Official115ReadRevision = ""
+			}
+		}
+		if provider == cloudstorage.OfficialAlipanProvider && state.OfficialAlipanJob != "" {
+			c := s.regionalStorage[provider]
+			if c == nil || c.Status(p.Session).OfficialAlipanReadRevision != state.OfficialAlipanReadRevision {
+				state.OfficialAlipanReadRevision = ""
 			}
 		}
 		// The worker discards its source at drain. Compare only the original
@@ -373,11 +381,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			return
 		}
 		var reviewed string
-		if provider == cloudstorage.Official115Provider {
+		if officialInboundSchedule(provider) {
 			var stop struct {
 				Job *string `json:"job"`
 			}
 			if !decodeFrontendTLS(w, r, &stop) {
+				return
+			}
+			if provider == cloudstorage.OfficialAlipanProvider && stop.Job == nil {
+				problem(w, 400, "invalid_input")
 				return
 			}
 			if stop.Job != nil {
@@ -459,7 +471,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			in = storageScheduleInput{SourceFolder: out.Remote, Destination: out.Local, Confirm: out.Confirm, Preset: out.Preset, ReviewedGrant: out.ReviewedGrant}
-		} else if provider == cloudstorage.Official115Provider {
+		} else if officialInboundSchedule(provider) {
 			var inbound struct {
 				SourceFolder     string           `json:"sourceFolder"`
 				Destination      cloudBatchTarget `json:"destination"`
@@ -473,6 +485,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 			read115Revision = inbound.ReadRevision
 			local115Observation = inbound.LocalObservation
+			if provider == cloudstorage.OfficialAlipanProvider && inbound.PreviousJob == nil {
+				problem(w, 400, "invalid_input")
+				return
+			}
 			if inbound.PreviousJob != nil {
 				previous115Job = *inbound.PreviousJob
 				if previous115Job != "idle" && len(previous115Job) != 48 {
@@ -508,7 +524,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		var receiptRevision string
 		var receiptAccount cloudstorage.BaiduPairReceiptAccount
-		if provider == cloudstorage.Official115Provider {
+		if officialInboundSchedule(provider) {
 			var err error
 			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
 				problem(w, http.StatusServiceUnavailable, "files_storage_unavailable")
@@ -690,15 +706,19 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 					source, e = bound.WithWriteAccount(r.Context())
 				}
 			}
-		} else if provider == cloudstorage.Official115Provider {
+		} else if officialInboundSchedule(provider) {
 			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
 				return
 			}
-			source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder, read115Revision)
+			if provider == cloudstorage.OfficialAlipanProvider {
+				source, e = c.BindOfficialAlipanScheduledRead(p.Session, in.SourceFolder, read115Revision)
+			} else {
+				source, e = c.BindOfficial115ScheduledRead(p.Session, in.SourceFolder, read115Revision)
+			}
 			if e != nil || len(local115Observation) != 64 {
-				problem(w, 409, "official115_review_changed")
+				problem(w, 409, officialInboundReviewChanged(provider))
 				return
 			}
 		} else if provider == "baidu" {
@@ -774,12 +794,12 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				if err := media.observeBaidu(s.gateway.BaiduScheduleScope(a)); err != nil {
 					return err
 				}
-			} else if provider == cloudstorage.Official115Provider {
+			} else if officialInboundSchedule(provider) {
 				if err := media.observe(s.gateway.PairedFolderMediaScope(a)); err != nil {
 					return err
 				}
 			}
-			if provider == cloudstorage.Official115Provider && !same115Observation(a, local115Observation) {
+			if officialInboundSchedule(provider) && !same115Observation(a, local115Observation) {
 				return errOfficial115Library
 			}
 			f, e := loadCloudBatchTarget(v, a, in.Destination)
@@ -794,10 +814,10 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			if errors.Is(e, errOfficial115Library) {
-				problem(w, 409, "official115_review_changed")
+				problem(w, 409, officialInboundReviewChanged(provider))
 				return
 			}
-			if provider == cloudstorage.Official115Provider && errors.Is(e, errBaiduPairMedia) {
+			if officialInboundSchedule(provider) && errors.Is(e, errBaiduPairMedia) {
 				problem(w, http.StatusServiceUnavailable, "files_storage_unavailable")
 				return
 			}
@@ -825,15 +845,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		// A complete run can appear between two inactive polls. Check the
 		// reviewed slot under the same lock as publication of the new run.
-		if provider == cloudstorage.Official115Provider && previous115Job != "" &&
-			previous115Job != official115Slot(s.storageSchedule, p) {
+		if officialInboundSchedule(provider) && previous115Job != "" &&
+			previous115Job != officialInboundSlot(s.storageSchedule, p, provider) {
 			s.storageScheduleMu.Unlock()
-			problem(w, 409, "official115_review_changed")
+			problem(w, 409, officialInboundReviewChanged(provider))
 			return
 		}
 		// Disconnect may have revoked this lease after the earlier Active
 		// check but before the worker acquired the single admission slot.
-		if (isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider) && source.Context().Err() != nil {
+		if (isBaiduSchedule(provider) || officialInboundSchedule(provider)) && source.Context().Err() != nil {
 			s.storageScheduleMu.Unlock()
 			problem(w, 409, "cloud_storage_disconnected")
 			return
@@ -876,10 +896,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		j := &storageScheduleJob{provider: provider, owner: p, source: source, target: in.Destination, localName: dest, localParent: parent, cancel: cancel, done: make(chan struct{}),
 			status: storageScheduleStatus{Active: true, State: "waiting", Source: from, Target: into, WindowEnds: windowEnds}}
-		if provider == cloudstorage.Official115Provider {
+		if officialInboundSchedule(provider) {
 			j.official115Observation = local115Observation
-			j.status.Official115Job = receiptRevision
-			j.status.Official115ReadRevision = read115Revision
+			if provider == cloudstorage.OfficialAlipanProvider {
+				j.status.OfficialAlipanJob, j.status.OfficialAlipanReadRevision = receiptRevision, read115Revision
+			} else {
+				j.status.Official115Job, j.status.Official115ReadRevision = receiptRevision, read115Revision
+			}
 		}
 		j.baiduGrantFingerprint = grantFingerprint
 		if provider == alipanPairSchedule {
@@ -892,7 +915,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			j.baiduPairReceiptAccount = receiptAccount
 			j.baiduReceiptLibrary = media.library
 		}
-		if isBaiduSchedule(provider) || provider == cloudstorage.Official115Provider {
+		if isBaiduSchedule(provider) || officialInboundSchedule(provider) {
 			j.baiduPairMedia = media
 		}
 		if isBaiduSchedule(provider) {
@@ -966,11 +989,38 @@ func (s *Server) disconnectBaiduSchedule(ctx context.Context, p core.Principal, 
 }
 
 // Caller holds storageScheduleMu. IDs identify receipts, never authority.
-func official115Slot(j *storageScheduleJob, p core.Principal) string {
-	if !sameBaiduScheduleOwner(j, p) || j.provider != cloudstorage.Official115Provider {
+func officialInboundSlot(j *storageScheduleJob, p core.Principal, provider string) string {
+	if !sameBaiduScheduleOwner(j, p) || j.provider != provider {
 		return "idle"
 	}
+	if provider == cloudstorage.OfficialAlipanProvider {
+		return j.status.OfficialAlipanJob
+	}
 	return j.status.Official115Job
+}
+
+func official115Slot(j *storageScheduleJob, p core.Principal) string {
+	return officialInboundSlot(j, p, cloudstorage.Official115Provider)
+}
+
+func officialInboundReviewChanged(provider string) string {
+	if provider == cloudstorage.OfficialAlipanProvider {
+		return "alipan_schedule_review_changed"
+	}
+	return "official115_review_changed"
+}
+
+// A late Disconnect only drains the exact old job, never another authorization.
+func (s *Server) drainOfficialAlipanInbound(ctx context.Context, p core.Principal, revision string) bool {
+	s.storageScheduleMu.Lock()
+	j := s.storageSchedule
+	matched := sameBaiduScheduleOwner(j, p) && j.provider == cloudstorage.OfficialAlipanProvider &&
+		j.status.OfficialAlipanReadRevision == revision
+	if matched {
+		j.cancel()
+	}
+	s.storageScheduleMu.Unlock()
+	return !matched || awaitStorageScheduleDrain(ctx, j)
 }
 
 func (s *Server) stopStorageSchedule(ctx context.Context, session, provider string) bool {
@@ -980,7 +1030,7 @@ func (s *Server) stopStorageSchedule(ctx context.Context, session, provider stri
 func (s *Server) stopReviewedStorageSchedule(ctx context.Context, p core.Principal, provider, reviewed string) bool {
 	s.storageScheduleMu.Lock()
 	j := s.storageSchedule
-	if reviewed != "" && (provider != cloudstorage.Official115Provider || len(reviewed) != 48 || official115Slot(j, p) != reviewed) {
+	if reviewed != "" && (!officialInboundSchedule(provider) || len(reviewed) != 48 || officialInboundSlot(j, p, provider) != reviewed) {
 		s.storageScheduleMu.Unlock()
 		return false
 	}
@@ -990,6 +1040,9 @@ func (s *Server) stopReviewedStorageSchedule(ctx context.Context, p core.Princip
 	}
 	j.cancel()
 	s.storageScheduleMu.Unlock()
+	if provider == cloudstorage.OfficialAlipanProvider {
+		return awaitStorageScheduleDrain(ctx, j)
+	}
 	select {
 	case <-j.done:
 		return true
@@ -1026,7 +1079,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			j.status.alipanProof = result.alipanProof
 			j.status.Copied, j.status.Kept, j.status.Skipped = result.Copied, result.Kept, result.Skipped
 			j.status.Uploaded, j.status.Imported = result.Uploaded, result.Imported
-			if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
+			if j.provider == "baidu" || officialInboundSchedule(j.provider) {
 				j.status.TotalCopied += result.Copied
 			}
 			j.status.TotalUploaded += result.Uploaded
@@ -1081,7 +1134,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			return
 		}
 		if errors.Is(e, cloudstorage.ErrBaiduRosterChanged) ||
-			(j.provider == cloudstorage.Official115Provider && (errors.Is(e, cloudstorage.ErrIncomplete) || errors.Is(e, cloudstorage.ErrProvider))) {
+			(officialInboundSchedule(j.provider) && (errors.Is(e, cloudstorage.ErrIncomplete) || errors.Is(e, cloudstorage.ErrProvider))) {
 			set("check-remote-roster", false, nil, &result)
 			return
 		}
@@ -1102,7 +1155,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 		}
 		// A local mutation can race a stop or owner retirement. Do not
 		// turn an uncertain write into an ordinary cancellation receipt.
-		if (j.provider == "baidu" || j.provider == cloudstorage.Official115Provider) &&
+		if (j.provider == "baidu" || officialInboundSchedule(j.provider)) &&
 			(errors.Is(e, errStorageScheduleWrite) || errors.Is(e, errBaiduPairMedia)) {
 			set("check-local", false, nil, &result)
 			return
@@ -1310,12 +1363,12 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			if !media.observed || media.observeBaidu(s.gateway.BaiduScheduleScope(a)) != nil {
 				return fb.FolderListing{}, errBaiduPairMedia
 			}
-		} else if j.provider == cloudstorage.Official115Provider {
+		} else if officialInboundSchedule(j.provider) {
 			if err := j.baiduPairMedia.verifyInbound(s.gateway.PairedFolderMediaScope(a)); err != nil {
 				return fb.FolderListing{}, err
 			}
 		}
-		if j.provider == cloudstorage.Official115Provider && !same115Observation(a, j.official115Observation) {
+		if officialInboundSchedule(j.provider) && !same115Observation(a, j.official115Observation) {
 			return fb.FolderListing{}, errBaiduPairMedia
 		}
 		return loadCloudBatchTarget(v, a, j.target)
@@ -1370,7 +1423,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			out.Kept++
 			continue
 		}
-		if present[key] != 1 || fb.ValidateName(row.Name) != nil || row.Kind != cloudstorage.KindBinary || row.Bytes < 0 || row.Bytes > 16<<20 || len(files) >= 8 || size+row.Bytes > 32<<20 {
+		if (j.provider == cloudstorage.OfficialAlipanProvider && row.Version == "") || present[key] != 1 || fb.ValidateName(row.Name) != nil || row.Kind != cloudstorage.KindBinary || row.Bytes < 0 || row.Bytes > 16<<20 || len(files) >= 8 || size+row.Bytes > 32<<20 {
 			out.Skipped++
 			continue
 		}
@@ -1387,7 +1440,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 	if len(files) == 0 {
 		return out, nil
 	}
-	if j.provider == "baidu" || j.provider == cloudstorage.Official115Provider {
+	if j.provider == "baidu" || officialInboundSchedule(j.provider) {
 		// Scoped offset pages are not a snapshot. Individual file checks
 		// cannot prove the candidate still belongs to the reviewed roster.
 		confirmed, e := readSource.List(guarded)
@@ -1413,7 +1466,16 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			if !current() {
 				return cloudstorage.ErrScope
 			}
-			item, e := v.Upload(a, fb.FolderUploadRequest{Parent: j.target.Parent, ParentRevision: j.target.Revision, Name: f.Entry.Name, Version: j.target.Version, Generation: j.target.Generation}, f.Data)
+			req := fb.FolderUploadRequest{Parent: j.target.Parent, ParentRevision: j.target.Revision, Name: f.Entry.Name, Version: j.target.Version, Generation: j.target.Generation}
+			var item fb.Item
+			var e error
+			if source, ok := readSource.(*cloudstorage.OfficialAlipanScheduledRead); ok {
+				item, e = v.UploadGuarded(a, req, f.Data, f.SHA256, func(commit func() error) error {
+					return source.Publish(guarded, commit)
+				})
+			} else {
+				item, e = v.Upload(a, req, f.Data)
+			}
 			if e != nil || item.SHA256 != f.SHA256 {
 				return errStorageScheduleWrite
 			}

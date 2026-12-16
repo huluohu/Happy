@@ -16,6 +16,15 @@ const imported=(data,status=201,redirected=false,url=origin+"/api/cloud-storage/
   ok:status>=200&&status<300,status,redirected,url,json:async()=>structuredClone({target,...data})
 });
 const source=fs.readFileSync(new URL("../internal/server/regional_assets/workspace.js",import.meta.url),"utf8");
+// The official job status GET is separate from the grant, file and receipt
+// operations tested below. Model it without altering those call ledgers.
+function idleOfficialAliSchedule(path, init) {
+  assert.equal(init.method, undefined);
+  assert.ok(init.headers["X-Happy-Session"]);
+  return {ok:true,status:200,redirected:false,url:origin+path,json:async()=>({
+    active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0
+  })};
+}
 class Element {
   constructor(tag){ this.tag=tag; this.children=[]; this.dataset={}; this.listeners={}; }
   append(child){ this.children.push(child); child.parent=this; }
@@ -53,6 +62,7 @@ for(const mode of ["download","import","empty","missing","timestamp-only","wrong
     const reply=data=>({ok:true,status:200,redirected:false,json:async()=>structuredClone(data)});
     const prefix="/api/cloud-storage/alipan-open/";
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
       if(url===prefix+"import-target"){
         const data=JSON.parse(init.body);
@@ -179,6 +189,7 @@ for(const mode of ["list","download","connected","other-folder","pending","autho
     const disconnected={available:true,connected:false,folder:"approved"};
     const connected={...disconnected,connected:true,authorized:true,officialAlipanReadRevision:revision};
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
       if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
@@ -307,6 +318,7 @@ for(const mode of ["stable","refused","bad-state","duplicate","wrong-folder","co
   const pane=()=>root.all().find(n=>n.id==="provider-alipan-open");
   const button=(label,index=0)=>pane().all().filter(n=>n.textContent===label&&n.tag==="button")[index];
   const fetch=async(url,init)=>{
+    if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
    if(url==="/api/state")return {...reply({sessionStamp:"owned"}),url:origin+url};
    if(url===prefix+"import-target"&&mode==="detached")calls.push("stale-chooser");
    if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
@@ -411,6 +423,7 @@ for(const mode of ["ack","invalid-folder","missing-grant","lost","still-connecte
   const paused=new Promise(done=>{started=done;});
   const pause=()=>new Promise(done=>{release=done;started();});
   const fetch=async(url,init)=>{
+    if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
    if(url==="/api/state")return reply({sessionStamp:"owned"});
    if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3},version:2,generation:1,children:[]});
    if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
@@ -523,6 +536,7 @@ for(const mode of ["authorized-elsewhere","current","unreadable","pending","othe
   const url="https://openapi.alipan.com/oauth/authorize?state="+"a".repeat(43);
   const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)};
   const fetch=async(path,init)=>{
+    if(path==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(path,init);
    if(path==="/api/state")return reply({sessionStamp:"owned"});
    if(!path.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=path.slice(prefix.length);
@@ -577,6 +591,7 @@ for(const mode of ["authorized","expired","still-pending","other-folder","displa
   const url="https://openapi.alipan.com/oauth/authorize?state="+"a".repeat(43);
   const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new Element(tag)};
   const fetch=async(path,init)=>{
+    if(path==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(path,init);
    if(path==="/api/state")return reply({sessionStamp:"owned"});
    if(!path.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
    const op=path.slice(prefix.length);
@@ -640,6 +655,7 @@ for(const mode of ["confirmed-first","reverse","refresh","lost","unknown-before-
     let release,started,committed=0;
     const waiting=new Promise(done=>{started=done;});
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       if(url==="/api/state")return reply({sessionStamp:"owned-session"});
       if(url===prefix+"import-target")return localView(reply,{current:{id:"root",name:"root",parent:"",revision:3+committed},version:2+committed,generation:1,children:[]});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
@@ -738,6 +754,7 @@ for(const mode of ["found","missing","retry","wrong-target","redirect","bad-item
     const waiting=new Promise(done=>{started=done;});
     const reply=v=>({ok:true,status:200,redirected:false,json:async()=>structuredClone(v)});
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       if(url==="/api/state")return reply({sessionStamp:"owned"});
       if(!url.startsWith(prefix))return reply({available:false,active:false,state:"idle"});
       const op=url.slice(prefix.length);
@@ -829,6 +846,7 @@ for(const mode of ["original","renewed","new-pending","legacy","malformed","lost
     const pending={...idle,awaiting:true};
     let bad=true,reads=0;
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       const reply=(value,status=200)=>({ok:status===200,status,redirected:false,url:origin+url,json:async()=>structuredClone(value)});
       if(url==="/api/state")return reply({sessionStamp:"local"});
       if(!url.startsWith(prefix))return reply({available:false});
@@ -899,6 +917,7 @@ for(const mode of ["ok","lost","malformed","wrong-url","redirect","accepted","re
   let release,paused=false,leave;
   const pause=new Promise(done=>{release=done;});
   const fetch=async(url,init)=>{
+    if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
    const reply=(value,status=200)=>({url:origin+url,status,ok:status>=200&&status<300,redirected:false,json:async()=>structuredClone(value)});
    calls.push([url,init]);
    if(mode==="left-before"&&url==="/api/state")leave?.();
@@ -983,6 +1002,7 @@ for(const mode of ["current","renewed","between-replacement","expired","pending"
     const row={name:"approved.txt",id:"blob",kind:"binary",bytes:4,version:"ali-v1."+"a".repeat(64)};
     let now=auth,lists=0,reads=0,replacementQueries=0;
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       const reply=value=>({ok:true,status:200,url:origin+url,redirected:false,json:async()=>structuredClone(value)});
       if(url==="/api/state")return reply({sessionStamp:"owned"});
       if(!url.startsWith(prefix))return reply({available:false});
@@ -1056,6 +1076,7 @@ for(const mode of ["list-renewed","download-renewed","list-pending","download-pe
     let observed=old,reads=0,stopped=0;
     const calls=[];
     const fetch=async(url,init)=>{
+      if(url==="/api/cloud-storage/alipan-open/schedule/status")return idleOfficialAliSchedule(url,init);
       const reply=(value,status=200,resultURL=origin+url)=>({ok:status===200,status,url:resultURL,redirected:false,json:async()=>structuredClone(value)});
       if(url==="/api/state")return reply({sessionStamp:"owned"});
       if(!url.startsWith(prefix))return reply({available:false});
@@ -1131,5 +1152,113 @@ for(const mode of ["list-renewed","download-renewed","list-pending","download-pe
     assert.deepEqual(calls,[...expected,"status","list","status"]);
     assert.ok(foundReplacement());
     assert.equal(reads,mode.startsWith("list-")?1:2);
+  });
+}
+
+
+// The shipped official UI never creates a background job from load, polling,
+// reconnection or local folder review alone.
+class ScheduleElement extends Element {
+  querySelector(q) {
+    const key=q.slice(6,-1).replace(/-([a-z])/g,(_,x)=>x.toUpperCase());
+    return this.all().find(node=>Object.hasOwn(node.dataset,key))??null;
+  }
+}
+for(const mode of ["start","cold","no-grant","replacement","wrong-library","lost-start","stale-job","stop","stop-busy"]){
+  test("official Alipan inbound schedule "+mode,async()=>{
+    const body=new ScheduleElement("body"),root=new ScheduleElement("main"),notice=new ScheduleElement("p");
+    body.append(root);body.append(notice);
+    const prefix="/api/cloud-storage/alipan-open/", folder="owned-folder", job="e".repeat(48), observation="b".repeat(64);
+    const local={current:{id:"root",name:"library",parent:"",revision:5},version:3,generation:2,children:[]};
+    const child={id:"d-"+"f".repeat(32),name:"owned child",parent:"root",revision:1};
+    const idle={active:false,state:"idle",rounds:0,copied:0,kept:0,skipped:0,uploaded:0,imported:0,totalUploaded:0,totalImported:0};
+    const waiting={...idle,active:true,state:"waiting",source:folder,destination:local.current.name,
+      windowEnds:"2030-04-01T12:00:00Z",officialAlipanReadRevision:revision,officialAlipanJob:job};
+    let state=mode==="cold"?{available:true,connected:false,folder}:{available:true,connected:true,authorized:true,folder,
+      ...(mode==="no-grant"?{}:{officialAlipanReadRevision:revision})};
+    let receipt=idle;
+    const writes=[];
+    const reply=(url,data,status=200)=>({ok:status===200,status,redirected:false,url:origin+url,
+      json:async()=>structuredClone(data)});
+    const doc={body,hidden:false,getElementById:id=>id==="workspace"?root:notice,createElement:tag=>new ScheduleElement(tag)};
+    const fetch=async(url,init)=>{
+      if(url==="/api/state")return reply(url,{sessionStamp:"owned-session"});
+      if(url.startsWith("/api/files/folders?parent=")){
+        const sub=url.endsWith(child.id);
+        return {...reply(url,sub?{...local,current:child}:{...local,children:mode==="wrong-library"?[child]:[]}),
+          headers:{get:key=>key==="X-Happy-Folder-Observation"?(sub?"c".repeat(64):observation):null}};
+      }
+      if(!url.startsWith(prefix))return reply(url,{available:false});
+      const action=url.slice(prefix.length);
+      if(action==="status")return reply(url,state);
+      if(action==="schedule/status")return reply(url,receipt);
+      if(action==="schedule/start"){
+        writes.push([action,JSON.parse(init.body)]);
+        if(mode==="lost-start")throw Error("owned response loss");
+        if(mode==="stale-job")return reply(url,{code:"alipan_schedule_review_changed"},409);
+        receipt=waiting;
+        return reply(url,receipt);
+      }
+      if(action==="schedule/stop"){
+        writes.push([action,JSON.parse(init.body)]);
+        if(mode==="stop-busy")return reply(url,{code:"cloud_storage_busy"},409);
+        receipt={...waiting,active:false,state:"stopped"};
+        return reply(url,{stopped:true});
+      }
+      throw Error("unexpected background "+action);
+    };
+    await vm.runInNewContext(source,{fetch,queueMicrotask,URL,crypto:webcrypto,document:doc,
+      window:{location:{origin},setInterval(){}}},{contextCodeGeneration:{strings:false,wasm:false}});
+    await new Promise(resolve=>setImmediate(resolve));
+    const pane=root.all().find(n=>n.id==="provider-alipan-open");
+    const panel=pane.all().find(n=>n.dataset.scheduleDirection==="inbound");
+    const pick=panel.querySelector("[data-schedule-choose]");
+    assert.deepEqual(writes,[]);
+    if(mode==="cold"||mode==="no-grant"){
+      assert.ok(pick?.hidden);
+      assert.equal(panel.querySelector("[data-schedule-start]"),null);
+      return;
+    }
+    assert.ok(pick?.isConnected&&!pick.hidden);
+    await pick.click();
+    assert.deepEqual(writes,[]);
+    if(mode==="wrong-library"){
+      await panel.all().find(n=>n.textContent===child.name).click();
+      assert.equal(panel.querySelector("[data-schedule-start]"),null);
+      assert.deepEqual(writes,[]);
+      return;
+    }
+    const start=panel.querySelector("[data-schedule-start]");
+    assert.ok(start?.isConnected);
+    if(mode==="replacement")state={...state,officialAlipanReadRevision:"d".repeat(64)};
+    await start.click();
+    await start.click();
+    if(mode==="replacement"){
+      assert.deepEqual(writes,[]);
+      assert.equal(notice.textContent,"alipanOpenScheduleReviewChanged");
+      return;
+    }
+    assert.deepEqual(writes,[["schedule/start",{confirm:true,sourceFolder:folder,readRevision:revision,
+      previousJob:"idle",localObservation:observation,destination:{parent:"root",parentRevision:5,version:3,generation:2}}]]);
+    if(mode==="lost-start"||mode==="stale-job"){
+      assert.equal(notice.textContent,mode==="lost-start"?"alipanOpenScheduleStartUnknown":"alipanOpenScheduleReviewChanged");
+      return;
+    }
+    if(mode==="stop"||mode==="stop-busy"){
+      const stop=panel.querySelector("[data-schedule-stop]");
+      assert.ok(stop?.isConnected&&!stop.hidden);
+      await stop.click();
+      assert.deepEqual(writes.at(-1),["schedule/stop",{job}]);
+      if(mode==="stop-busy"){
+        assert.equal(notice.textContent,"baiduStopUnconfirmed");
+        assert.equal(stop.hidden,true);
+        await stop.click();
+        assert.equal(writes.length,2);
+        receipt={...waiting,active:false,state:"stopped"};
+        await panel.querySelector("[data-schedule-refresh]").click();
+        assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"stopped");
+        assert.equal(writes.length,2);
+      }
+    }
   });
 }

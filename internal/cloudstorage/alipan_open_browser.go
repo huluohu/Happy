@@ -115,7 +115,7 @@ func (c *BrowserConnection) runOfficialAlipanReader(caller, parent context.Conte
 	bounded, cancel := context.WithTimeout(parent, deadline.Sub(c.clock()))
 	defer cancel()
 	read := context.WithValue(bounded, officialAlipanReadGuardKey{}, func() bool {
-		return lease.ctx.Err() == nil && c.clock().Before(deadline)
+		return officialAlipanReadAllowed(parent) && lease.ctx.Err() == nil && c.clock().Before(deadline)
 	})
 	var err error
 	if officialAlipanReadAllowed(read) {
@@ -123,6 +123,9 @@ func (c *BrowserConnection) runOfficialAlipanReader(caller, parent context.Conte
 	}
 	if callerErr := caller.Err(); callerErr != nil {
 		return callerErr
+	}
+	if !officialAlipanReadAllowed(caller) {
+		return ErrScope
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -136,7 +139,7 @@ func (c *BrowserConnection) runOfficialAlipanReader(caller, parent context.Conte
 		c.clear()
 		return ErrScope
 	}
-	if !officialAlipanReadAllowed(read) {
+	if read.Err() != nil {
 		return ErrScope
 	}
 	return err

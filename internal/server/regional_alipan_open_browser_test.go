@@ -318,7 +318,34 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 			}
 		}
 	}
-	for _, r := range []string{"write/preview", "pair/preview", "schedule/status"} {
+	// The real panel can start only after a fresh local folder selection.
+	scope := `#provider-alipan-open [data-schedule-direction="inbound"]`
+	destination, ok := js(`(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();
+		const headers={"X-Happy-Session":sessionStamp,"Content-Type":"application/json"};
+		const root=await(await fetch("/api/files/folders?parent=root",{headers})).json();
+		const res=await fetch("/api/files/folders/create",{method:"POST",headers,body:JSON.stringify({
+			parent:"root",parentRevision:root.current.revision,version:root.version,generation:root.generation,name:"owned timed Alipan"})});
+		return res.status===201?(await res.json()).id:"";})()`).(string)
+	if !ok || !folderIDWire.MatchString(destination) {
+		t.Fatal("schedule destination", destination)
+	}
+	choose := fmt.Sprintf(`document.querySelector(%q)`, scope+" [data-schedule-choose]")
+	wait("official Alipan timed import choice", func() bool { return js(`!!(`+choose+`)&&!(`+choose+`).hidden`) == true })
+	beforeSchedule := f.bytes.Load()
+	js(`(` + choose + `).click()`)
+	click("owned timed Alipan")
+	click("确认启动定时导入")
+	receipt := fmt.Sprintf(`document.querySelector(%q)`, scope+" [data-schedule-receipt]")
+	wait("explicit official Alipan timed import receipt", func() bool {
+		return js(`(()=>{const r=`+receipt+`;return r?.dataset.state==="complete"&&r.dataset.totalCopied==="1"})()`) == true
+	})
+	fresh, _ := js(ownedBaiduScheduleSnapshotJS(destination)).(map[string]any)
+	if fresh[alipanOpenFile] != alipanOpenBody || f.bytes.Load() != beforeSchedule+1 {
+		t.Fatal("browser timed import did not publish the exact approved file once", fresh)
+	}
+	click("停止定时导入")
+	wait("reviewed official Alipan stop", func() bool { return js(`(`+receipt+`)?.dataset.state==="stopped"`) == true })
+	for _, r := range []string{"write/preview", "pair/preview", "upload-schedule/status"} {
 		if code := route(r, `{}`); code != float64(404) {
 			t.Fatal("out-of-scope mutation route", r, code)
 		}
@@ -328,7 +355,7 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 	if got := route("download", selected); got != float64(409) || f.calls.Load() != start {
 		t.Fatal("disconnected Alipan contacted provider", got)
 	}
-	t.Log("official Alipan UI via actual Chromium and owned HTTPS: account/scope/pagination, exact download and import, duplicate denied, no provider requests after disconnect")
+	t.Log("official Alipan UI via actual Chromium and owned HTTPS: account/scope/pagination, exact download, explicit timed and manual import, duplicate denied, no provider requests after disconnect")
 }
 
 // Both management and file transfer use owned TLS peers. No external account.
