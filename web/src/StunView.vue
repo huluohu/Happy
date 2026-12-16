@@ -57,8 +57,8 @@ const busy = ref(false),
   selected = ref<Spec | null>(null),
   tried = ref(false),
   result = ref<Job | null>(null),
-  verifiedTerminals = ref(new Map<string, Job>());
-const verifiedTerminalLimit = 128;
+  verifiedReceipts = ref(new Map<string, Job>());
+const verifiedReceiptLimit = 128;
 const configs = computed(() =>
   props.state.services.filter((s) => s.kind === "stun"),
 );
@@ -132,7 +132,7 @@ watch(
   { flush: "sync" },
 );
 const observedJobs = computed(() => {
-  const rows = props.state.jobs.map(withVerifiedTerminal);
+  const rows = props.state.jobs.map(withVerifiedReceipt);
   const early = earlyTerminal.value;
   if (early && !rows.some((j) => j.id === early.id)) rows.push(early);
   return rows;
@@ -391,10 +391,10 @@ const comparison = computed(() => {
   const gap = comparisonGaps.get(s.name);
   const end = gap?.at(-1),
     start = gap?.at(-2);
-  const last = end && freshGap(end) && verifiedTerminals.value.get(end.key);
+  const last = end && freshGap(end) && verifiedReceipts.value.get(end.key);
   if (last && last.service === s.name) {
     const prior =
-      start && freshGap(start) && verifiedTerminals.value.get(start.key);
+      start && freshGap(start) && verifiedReceipts.value.get(start.key);
     if (prior) return stunComparison(s, props.state.version, [prior, last]);
   }
   // A delayed history can omit a failed probe or a success whose short
@@ -402,11 +402,12 @@ const comparison = computed(() => {
   // Exclude only the exact success we are already appending as the latest.
   const latest = last || earlyTerminal.value;
   const missing = new Set<string>();
-  for (const [key, row] of verifiedTerminals.value)
+  for (const [key, row] of verifiedReceipts.value)
     if (
       row.service === s.name &&
       row.version === props.state.version &&
       (row.status === "failed" ||
+        interruptedReceipt(row) ||
         (row.status === "succeeded" && (!latest || !sameBinding(row, latest))))
     )
       missing.add(key);
@@ -533,7 +534,7 @@ function accept(j: Job) {
     bindingKey(j) &&
     !props.state.jobs.some((row) => row.id === j.id)
   ) {
-    rememberVerifiedTerminal(j);
+    rememberVerifiedReceipt(j);
     earlyTerminal.value = j;
     if (
       owner.value &&
@@ -782,23 +783,44 @@ function sameBinding(a: Job, b: Job) {
   const key = bindingKey(a);
   return !!key && key === bindingKey(b);
 }
-function rememberVerifiedTerminal(job: Job) {
+function interruptedReceipt(job: Job) {
+  return (
+    job.status === "unknown" &&
+    job.code === "interrupted" &&
+    job.stun === undefined &&
+    /^[0-9a-f]{48}$/.test(job.id) &&
+    /^[0-9a-f]{48}$/.test(job.planId) &&
+    /^[0-9a-f]{64}$/.test(job.digest) &&
+    Number.isSafeInteger(job.version) &&
+    job.version >= 0
+  );
+}
+function rememberVerifiedReceipt(job: Job) {
   const key = bindingKey(job);
   if (!key) return;
-  const receipts = verifiedTerminals.value;
+  const receipts = verifiedReceipts.value;
+  // An interrupted receipt proves it is no longer running, not its result.
+  // Do not downgrade an exact succeeded or failed receipt already observed.
+  if (interruptedReceipt(job)) {
+    const prior = receipts.get(key);
+    if (prior && prior.status !== "unknown") return;
+    if (job.service) dropGap(job.service);
+  }
   receipts.delete(key);
   receipts.set(key, job);
-  if (receipts.size > verifiedTerminalLimit) {
+  if (receipts.size > verifiedReceiptLimit) {
     const oldest = receipts.keys().next().value;
     if (oldest) receipts.delete(oldest);
   }
 }
-function withVerifiedTerminal(job: Job) {
+function withVerifiedReceipt(job: Job) {
   // The explicit receipt can be fresher than the dashboard's cached state.
-  // Never override a terminal history row or attribute a receipt elsewhere.
+  // Interrupted evidence suppresses only stale running controls. It cannot
+  // replace durable unknown or terminal history or settle an approval.
   if (job.status !== "running" && job.status !== "unknown") return job;
-  const receipt = verifiedTerminals.value.get(bindingKey(job));
+  const receipt = verifiedReceipts.value.get(bindingKey(job));
   return receipt &&
+    (receipt.status !== "unknown" || job.status === "running") &&
     receipt.digest === job.digest &&
     receipt.version === job.version
     ? receipt
@@ -824,7 +846,12 @@ async function check(job?: Job, stillRequested?: () => boolean) {
     /^[0-9a-f]{48}$/.test(job.planId) &&
     /^[0-9a-f]{64}$/.test(job.digest) &&
     Number.isSafeInteger(job.version)
-      ? { key: bindingKey(job), digest: job.digest, version: job.version }
+      ? {
+          key: bindingKey(job),
+          digest: job.digest,
+          version: job.version,
+          status: job.status,
+        }
       : null;
   const token = resultGate.begin(
     props.state.version,
@@ -871,25 +898,33 @@ async function check(job?: Job, stillRequested?: () => boolean) {
         (!matchesProbe(plan, j) || (original && !matchesProbe(plan, original)))
       )
         throw new Error("outcome_unknown");
+      const supersedes = (status: Job["status"]) =>
+        j.status === "succeeded" ||
+        j.status === "failed" ||
+        (status === "running" &&
+          owner.value &&
+          !!session &&
+          !!ownerStamp &&
+          interruptedReceipt(j));
       if (original) {
         approval.verifyUnknown(original, j);
         if (
           (original.status === "running" || original.status === "unknown") &&
-          (j.status === "succeeded" || j.status === "failed") &&
+          supersedes(original.status) &&
           sameBinding(original, j) &&
           original.digest === j.digest &&
           original.version === j.version
         )
-          rememberVerifiedTerminal(j);
+          rememberVerifiedReceipt(j);
       } else if (
         issued?.key &&
         owner.value &&
         issued.key === bindingKey(j) &&
         issued.digest === j.digest &&
         issued.version === j.version &&
-        (j.status === "succeeded" || j.status === "failed")
+        supersedes(issued.status)
       ) {
-        rememberVerifiedTerminal(j);
+        rememberVerifiedReceipt(j);
       }
       accept(j);
     }
@@ -944,7 +979,7 @@ watch(
       sameBinding(j, latest) &&
       latest.digest === j.digest &&
       latest.version === j.version &&
-      !verifiedTerminals.value.has(bindingKey(j)) &&
+      !verifiedReceipts.value.has(bindingKey(j)) &&
       !props.state.jobs.some(
         (row) => row.id === j.id || row.planId === j.planId,
       )
@@ -1108,11 +1143,11 @@ watch(
   () => {
     stopPolling(approval.jobId);
     // Presentation/configuration updates and partial history reads cannot
-    // withdraw exact terminal evidence within the same authenticated scope.
+    // withdraw exact observation evidence within the same authenticated scope.
     submittedHere = undefined;
     recentBinding.value = "";
     earlyRun.value = null;
-    verifiedTerminals.value.clear();
+    verifiedReceipts.value.clear();
     earlyTerminal.value = null;
     historyService.value = "";
     historyPage.value = 1;
