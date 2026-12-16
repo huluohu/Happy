@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-# Only callers with a successful same-run core-race dependency use this mode.
+# Hosted mode runs only the non-core races here. Its workflow must also run
+# the exact core inventory in the same run and require both results before
+# reporting success, whether the two legs run sequentially or in parallel.
 if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != --hosted-core-complete ]; }; then
   printf '%s\n' 'Usage: sh scripts/check.sh [--hosted-core-complete]' >&2
   exit 2

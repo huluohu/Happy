@@ -14,18 +14,12 @@ jobs:
     uses: ./.github/workflows/core-race.yml
     permissions:
       contents: read
-  checks:
-    needs: core-race
-    if: ${{ always() && !cancelled() }}
+  quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     env:
       GOTOOLCHAIN: local
     steps:
-      - name: Require all same-run core race lanes
-        env:
-          CORE_RACE_RESULT: ${{ needs.core-race.result }}
-        run: test "$CORE_RACE_RESULT" = success
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6; verified 2026-10-29
         with:
           persist-credentials: false
@@ -100,6 +94,24 @@ jobs:
           sh scripts/go.sh run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           -shellcheck= -pyflakes=
           -ignore '^unexpected key "queue" for "concurrency" section\.'
+
+  # Keep the existing check name and require both same-run jobs to pass.
+  checks:
+    needs: [core-race, quality]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require all same-run core race and quality checks
+        env:
+          CORE_RACE_RESULT: ${{ needs.core-race.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+        run: |
+          if [ "$CORE_RACE_RESULT" != success ] || [ "$QUALITY_RESULT" != success ]; then
+            printf 'CI requires both lanes: core-race=%s quality=%s\n' "$CORE_RACE_RESULT" "$QUALITY_RESULT" >&2
+            exit 1
+          fi
 
   docker-preview:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
