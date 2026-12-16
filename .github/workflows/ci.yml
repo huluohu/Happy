@@ -160,7 +160,7 @@ jobs:
           test ! -L /tmp
           test "$(stat -c "%u:%a" /tmp)" = "0:1777"
           root=$(mktemp -d /tmp/happy-frp-tcp.XXXXXXXX)
-          trap 'rm -rf -- "$root"' EXIT
+          trap 'GOTOOLCHAIN=local GOMODCACHE="$root/go-mod" go clean -modcache; rm -rf -- "$root"' EXIT
           test "$(stat -c "%u:%a" "$root")" = "$(id -u):700"
           export TMPDIR="$root/tmp" GOMODCACHE="$root/go-mod" GOCACHE="$root/go-build"
           mkdir -m 0700 "$TMPDIR"

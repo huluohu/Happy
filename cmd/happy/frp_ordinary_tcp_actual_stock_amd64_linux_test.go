@@ -4,13 +4,18 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,9 +166,7 @@ func TestOrdinaryTCPActualStockOwnedHostStopsOnlyA(t *testing.T) {
 	relay, aPublic, bPublic, aBackend, bBackend := listener(), listener(), listener(), listener(), listener()
 	control, aRelay, bRelay := port(relay), port(aPublic), port(bPublic)
 	aTarget, bTarget := port(aBackend), port(bBackend)
-	for _, l := range []*net.TCPListener{relay, aPublic, bPublic} {
-		_ = l.Close()
-	}
+	_ = relay.Close()
 	for _, l := range []*net.TCPListener{aBackend, bBackend} {
 		go func() {
 			for {
@@ -284,30 +287,106 @@ transport.tls.force = true
 	}
 	defer m.close()
 	m.observe = observeOrdinaryTCPRefusal
+	// Use the real owner HTTPS routes attached to these exact stock workers.
+	const apiPath = "/api/frp-peer/ordinary-tcp"
+	tlsHTTP := httptest.NewUnstartedServer(nil)
+	defer tlsHTTP.Close()
+	managementAddr := tlsHTTP.Listener.Addr().(*net.TCPAddr)
+	if !managementAddr.IP.Equal(net.ParseIP("127.0.0.1")) {
+		t.Fatal("owned HTTPS fixture requires IPv4 loopback")
+	}
+	origin := "https://" + managementAddr.String()
+	router := newNamedHTTPAttestedServerAt(t, origin)
+	router.ConfigureOrdinaryFRPTCP(m)
+	tlsHTTP.Config.Handler = router
+	tlsHTTP.StartTLS()
+	client := tlsHTTP.Client()
+	client.Timeout = 5 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("owned HTTPS fixture refuses redirects")
+	}
+	client.Jar, err = cookiejar.New(nil)
+	if err != nil {
+		t.Fatal("owned HTTPS fixture cookie setup failed")
+	}
+	call := func(method, path string, request any, want int, out any) {
+		t.Helper()
+		var raw []byte
+		var err error
+		if request != nil {
+			raw, err = json.Marshal(request)
+			if err != nil {
+				t.Fatal("owned HTTPS request encoding failed")
+			}
+		}
+		r, err := http.NewRequestWithContext(ctx, method, origin+path, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal("owned HTTPS request creation failed")
+		}
+		if method == http.MethodPost {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatal("owned HTTPS request failed", method, path)
+		}
+		defer res.Body.Close()
+		if res.TLS == nil || res.StatusCode != want {
+			t.Fatalf("owned HTTPS %s %s: expected %d, got %d", method, path, want, res.StatusCode)
+		}
+		if out == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 8192))
+		} else if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(out) != nil {
+			t.Fatal("owned HTTPS response decode failed", method, path)
+		}
+	}
+	call(http.MethodGet, apiPath, nil, http.StatusForbidden, nil)
+	call(http.MethodGet, "/api/auth/mode", nil, http.StatusOK, nil)
+	call(http.MethodPost, "/api/login", map[string]string{"username": "fixture-owner", "password": "synthetic named relay fixture password"}, http.StatusOK, nil)
+	var stamps struct{ OwnerStamp, SessionStamp string }
+	call(http.MethodGet, "/api/state", nil, http.StatusOK, &stamps)
+	if stamps.OwnerStamp == "" || stamps.SessionStamp == "" {
+		t.Fatal("owned HTTPS fixture lacks the enrolled owner's current authority")
+	}
+	client.Transport = hostNamedStampTransport{client.Transport, stamps.OwnerStamp, stamps.SessionStamp}
 	view := func(id string) server.OrdinaryTCPView {
 		t.Helper()
-		for _, row := range m.Views() {
+		var rows []server.OrdinaryTCPView
+		call(http.MethodGet, apiPath, nil, http.StatusOK, &rows)
+		for _, row := range rows {
 			if row.ID == id {
+				if row.StoppedFromRevision != "" || row.ActionPlan != "" || row.RelayPortObservation != "" {
+					t.Fatal("read-only status borrowed a mutation receipt")
+				}
 				return row
 			}
 		}
-		t.Fatal("missing owned service", id)
+		t.Fatal("owned HTTPS response lacks selected service", id)
 		return server.OrdinaryTCPView{}
 	}
 	prepare := func(id, action string) server.OrdinaryTCPCommand {
 		t.Helper()
 		r := view(id)
-		c := server.OrdinaryTCPCommand{ID: id, Revision: r.Revision, Action: action, Actor: "owner-fixture", Session: "session-fixture"}
-		plan, err := m.Review(ctx, c)
-		if err != nil {
-			t.Fatal("review", err)
+		c := server.OrdinaryTCPCommand{ID: id, Revision: r.Revision, Action: action}
+		var plan server.OrdinaryTCPReview
+		call(http.MethodPost, apiPath+"/preview", c, http.StatusOK, &plan)
+		if plan.ID != r.ID || plan.Revision != r.Revision || plan.Action != action || plan.Plan == "" {
+			t.Fatal("owner review is not bound to the selected service")
 		}
 		c.Plan, c.Confirm = plan.Plan, true
 		return c
 	}
+	// The test HTTPS listener and authenticated control connection must already
+	// be allocated before making these distinct fixture ports available to stock frps.
+	_ = aPublic.Close()
+	_ = bPublic.Close()
 	for _, svc := range p.Services {
-		if _, err := m.Change(ctx, prepare(svc.ID, "start")); err != nil {
-			t.Fatal(err)
+		c := prepare(svc.ID, "start")
+		var started server.OrdinaryTCPView
+		call(http.MethodPost, apiPath, c, http.StatusOK, &started)
+		if started.ID != c.ID || started.State != "starting" || started.Revision == c.Revision || started.ActionPlan != c.Plan {
+			t.Fatal("owner start receipt is not bound to the selected worker")
 		}
 	}
 	address := func(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
@@ -358,9 +437,19 @@ transport.tls.force = true
 	a, b := fresh("alpha", aRelay, "old-a-before-stop"), fresh("beta", bRelay, "old-b-before-stop")
 	previousB := view("beta")
 	c := prepare("alpha", "stop")
-	receipt, err := m.Change(ctx, c)
-	if err != nil || receipt.State != "stopped" || receipt.ID != c.ID || receipt.ActionPlan != c.Plan || receipt.StoppedFromRevision != c.Revision {
-		t.Fatal("exact A process exit missing", receipt, err)
+	wrong := c
+	wrong.ID, wrong.Revision = previousB.ID, previousB.Revision
+	call(http.MethodPost, apiPath, wrong, http.StatusConflict, nil)
+	if err := exchange(b, "same-old-b-after-wrong-plan"); err != nil {
+		t.Fatal("wrong-service plan affected B", err)
+	}
+	var receipt server.OrdinaryTCPView
+	call(http.MethodPost, apiPath, c, http.StatusOK, &receipt)
+	if receipt.State != "stopped" || receipt.ID != c.ID || receipt.ActionPlan != c.Plan || receipt.StoppedFromRevision != c.Revision || receipt.Revision == c.Revision {
+		t.Fatal("exact A process exit missing")
+	}
+	if after := view("alpha"); after.State != "stopped" || after.Revision != receipt.Revision {
+		t.Fatal("subsequent HTTPS status did not read back A's stopped generation")
 	}
 	_ = a.SetReadDeadline(time.Now().Add(900 * time.Millisecond))
 	var byteRead [1]byte
@@ -387,7 +476,8 @@ transport.tls.force = true
 	if view("beta") != previousB || stockRelay.Process.Signal(syscall.Signal(0)) != nil {
 		t.Fatal("B or the original relay restarted")
 	}
-	if _, err := m.Change(ctx, c); !errors.Is(err, errOrdinaryTCPConflict) {
-		t.Fatal("replay of exact consumed stop plan was accepted", err)
+	call(http.MethodPost, apiPath, c, http.StatusConflict, nil)
+	if err := exchange(b, "same-old-b-after-replay"); err != nil {
+		t.Fatal("replay affected the original B stream", err)
 	}
 }
