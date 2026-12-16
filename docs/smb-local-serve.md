@@ -158,14 +158,19 @@ happy smb-profile-check --profile="$SMB_PROFILE" \
 请备好此前单独审核并保存的原配置摘要 `REVIEWED_SHA256`。摘要不固定外部凭据，
 须另行核对实际账号。不得在命令中临时从待核对的文件生成审批摘要。
 
-在主机 Bash 执行下列命令并输入要新增停用的 SMB 账号原名（不是密码）：
+以下步骤只适用于手动启动的 Linux 版，不适用于托管的 `happy.service`。
+在同一 Bash 终端将 `HAPPY_BIN` 设为已核对的程序绝对路径（非软链接），例如在已核对的便携包目录中设置
+`HAPPY_BIN="$PWD/happy"`。生成副本、核对和重启均用这一份程序，不依赖 PATH 中的旧版。
+
+执行下列命令并输入要新增停用的 SMB 账号原名（不是密码）：
 
 ```bash
 (
+  [[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] &&
   unset -v happy_smb_target &&
   IFS= read -r happy_smb_target &&
   builtin printf '%s\n' "$happy_smb_target" |
-    happy smb-profile-stage-suspension --profile="$SMB_PROFILE" \
+    "$HAPPY_BIN" smb-profile-stage-suspension --profile="$SMB_PROFILE" \
       --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
       --reviewed-profile-sha256="$REVIEWED_SHA256" \
       --candidate=next.candidate.json --confirm-offline-candidate
@@ -185,10 +190,11 @@ happy smb-profile-check --profile="$SMB_PROFILE" \
 
 ```bash
 (
+  [[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] &&
   unset -v happy_smb_target &&
   IFS= read -r happy_smb_target &&
   builtin printf '%s\n' "$happy_smb_target" |
-    happy smb-profile-check --require-dedicated-account-transports \
+    "$HAPPY_BIN" smb-profile-check --require-dedicated-account-transports \
       --require-suspended-account-stdin --profile="$SMB_PROFILE" \
       --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
 )

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setExpectedSession } from "../src/api.ts";
 import { flush, harness } from "./auth-static-harness.ts";
 
@@ -1080,10 +1084,67 @@ test("SMB explains dedicated account transport before confirmation and after los
   await click("receipt");
   assert.match(content(), /all sessions for this account had ended/);
   assert.match(impact(), /receipt covers only the selected account/);
+  if (process.platform === "linux") {
+    // Use the actual rendered Bash snippet with a reviewed portable binary
+    // outside PATH. The two offline calls must use the same chosen program.
+    const dir = mkdtempSync(join(tmpdir(), "happy-smb-persist-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "reviewed happy");
+    const other = join(dir, "happy");
+    const link = join(dir, "linked");
+    symlinkSync(bin, link);
+    writeFileSync(other, "#!/bin/bash\necho unexpected\nexit 3\n", {
+      mode: 0o700,
+    });
+    writeFileSync(
+      bin,
+      [
+        "#!/bin/bash",
+        "IFS= read -r target && [[ $target == alice ]] || exit 4",
+        '[[ "$*" != *alice* ]] || exit 5',
+        'echo "$1"',
+        'if [[ $1 == smb-profile-stage-suspension ]]; then exit "$STAGE"; fi',
+        "[[ $1 == smb-profile-check && $4 == --profile=/app/next.candidate.json ]]",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const command = row("suspension-command")!.text!;
+    const run = (binary: string, stage = "0") =>
+      spawnSync("bash", ["--noprofile", "--norc", "-c", command], {
+        encoding: "utf8",
+        input: "alice\n",
+        env: {
+          PATH: dir + ":/usr/bin:/bin",
+          HAPPY_BIN: binary,
+          SMB_ACTIVE_PROFILE: "/app/current.json",
+          SMB_ACTIVE_SHA256: "b".repeat(64),
+          SMB_NEW_CANDIDATE: "next.candidate.json",
+          HAPPY_APP_DATA: "/data",
+          HAPPY_HTTPS_LISTEN: "127.0.0.1:8443",
+          STAGE: stage,
+        },
+      });
+    const ok = run(bin);
+    assert.equal(
+      ok.stdout,
+      "smb-profile-stage-suspension\nsmb-profile-check\n",
+    );
+    assert.equal(ok.status, 0, ok.stderr);
+    const failed = run(bin, "2");
+    assert.notEqual(failed.status, 0);
+    assert.equal(failed.stdout, "smb-profile-stage-suspension\n");
+    for (const invalid of ["", "happy", dir, link, join(dir, "missing")]) {
+      const result = run(invalid);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, "");
+    }
+  }
   for (const locale of ["zh-Hans", "zh-Hant", "lzh-Hant", "fr", "eo", "en"]) {
     view.props.locale = locale;
     await flush();
     assert.ok(row("suspension-help"));
+    assert.match(row("suspension-binary")!.text!, /HAPPY_BIN/);
+    assert.match(row("suspension-binary")!.text!, /happy\.service/);
     assert.match(content(), /suspendedAccounts/);
     assert.match(content(), /suspended_account_verified=true/);
     const command = row("suspension-command")!.text ?? "";

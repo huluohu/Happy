@@ -195,8 +195,9 @@ const selectedProfile = computed(() =>
     : '"$SMB_PROFILE"',
 );
 // The operator verifies the file. Never select a different build through PATH.
-const reviewedBinary =
-  '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]] && "$HAPPY_BIN"';
+const reviewedBinaryCheck =
+  '[[ "$HAPPY_BIN" == /* && -f "$HAPPY_BIN" && -x "$HAPPY_BIN" && ! -L "$HAPPY_BIN" ]]';
+const reviewedBinary = reviewedBinaryCheck + ' && "$HAPPY_BIN"';
 // Saved before shutdown. Take the operator's reviewed digest as input;
 // never substitute a hash of whatever file happens to be present at launch.
 const offlinePin = computed(
@@ -736,15 +737,17 @@ function lastCheck(name: string) {
 // Send the same privately entered account to both commands, never via argv.
 const suspensionCandidate = "${SMB_ACTIVE_PROFILE%/*}/$SMB_NEW_CANDIDATE";
 const suspensionCommand = String.raw`(
+  ${reviewedBinaryCheck} &&
   unset -v happy_smb_target &&
   IFS= read -r happy_smb_target &&
   builtin printf '%s\n' "$happy_smb_target" |
-    happy smb-profile-stage-suspension --profile="$SMB_ACTIVE_PROFILE" \
+    "$HAPPY_BIN" smb-profile-stage-suspension --profile="$SMB_ACTIVE_PROFILE" \
       --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN" \
       --reviewed-profile-sha256="$SMB_ACTIVE_SHA256" \
       --candidate="$SMB_NEW_CANDIDATE" --confirm-offline-candidate &&
+  ${reviewedBinaryCheck} &&
   builtin printf '%s\n' "$happy_smb_target" |
-    happy smb-profile-check --require-dedicated-account-transports \
+    "$HAPPY_BIN" smb-profile-check --require-dedicated-account-transports \
       --require-suspended-account-stdin --profile="${suspensionCandidate}" \
       --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"
 )`;
@@ -1442,6 +1445,9 @@ async function act(mode: "review" | "confirm" | "receipt") {
         data-testid="native-smb-suspension-help"
       >
         <summary>{{ smbSuspensionHelp[locale][0] }}</summary>
+        <p data-testid="native-smb-suspension-binary">
+          {{ smbBinaryHelp[locale] }}
+        </p>
         <p>{{ smbSuspensionHelp[locale][1] }}</p>
         <pre
           class="technical-wrap"
