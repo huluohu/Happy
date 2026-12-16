@@ -25,6 +25,53 @@ The record is **not** approval. Deliver the independently approved
 `bundleSHA256` and `helperSHA256` by a trusted channel separate from
 the archive, never by reading a receipt supplied alongside it.
 
+### Check one GitHub Release bundle
+
+A Release checksum list covers all downloads. When you download one Linux
+systemd bundle, select and check just its row; do not treat errors for
+undownloaded files as evidence about this bundle. In the download directory,
+set `VERSION` to the exact Release tag (for example, `v1.2.3`), `ARCH` to
+`amd64` or `arm64`, and `TRUSTED_RELEASE_CHECKSUMS_SHA256` to the independently
+verified digest of `SHA256SUMS.release` for that tag. The Release description
+lists this digest, but reading it alongside the download does not verify the
+publisher or authorize an installation.
+
+```bash
+(
+  set -eu
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]]
+  [[ "$TRUSTED_RELEASE_CHECKSUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+  BUNDLE_NAME="happy-native-$VERSION-linux-$ARCH.tar.gz"
+  test -f "$BUNDLE_NAME" && test ! -L "$BUNDLE_NAME" || exit 1
+  printf '%s  SHA256SUMS.release\n' "$TRUSTED_RELEASE_CHECKSUMS_SHA256" |
+    sha256sum --check --strict - >&2
+  BUNDLE_SHA256=$(
+    awk -v name="$BUNDLE_NAME" '
+      $2 == name {
+        count++
+        if (length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " name)
+          pin = $1
+      }
+      END {
+        if (count != 1 || !length(pin)) exit 1
+        print pin
+      }
+    ' SHA256SUMS.release
+  )
+  printf '%s  %s\n' "$BUNDLE_SHA256" "$BUNDLE_NAME" | sha256sum --check --strict - >&2
+  printf 'BUNDLE_SHA256=%s\n' "$BUNDLE_SHA256"
+)
+```
+
+Require success and a printed `BUNDLE_SHA256`; use the matching archive's
+absolute path as `BUNDLE`. The published checksum list supplies only the
+outer archive digest. Obtain `HELPER_SHA256` separately from the approved
+review of that exact archive, source commit/tree and architecture. An
+automatic Actions preview's `approved: false` review and the hash inside the
+download are not substitutes. If the independent helper approval is missing
+or either digest differs, stop rather than extracting or running the helper.
+
 On the receiving Linux machine, use a trusted checkout of the matching
 source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
 Select the approved `amd64` or `arm64` row for that machine. Provide an
