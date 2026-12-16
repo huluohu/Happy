@@ -8,6 +8,10 @@ require (
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/fclairamb/ftpserverlib v0.33.2 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
+	github.com/go-filesystems/hostcopy v0.1.0 // indirect
+	github.com/go-filesystems/inflight v0.6.0 // indirect
+	github.com/go-filesystems/interface v0.6.0 // indirect
+	github.com/go-filesystems/smb v0.22.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/webauthn v0.18.2 // indirect
 	github.com/go-webauthn/x v0.3.1 // indirect
@@ -25,6 +29,7 @@ require (
 	github.com/miekg/dns v1.1.73 // indirect
 	github.com/petar-dambovaliev/aho-corasick v0.0.0-20250424160509-463d218d4745 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
+	github.com/quic-go/quic-go v0.64.1 // indirect
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e // indirect
 	github.com/spf13/afero v1.15.0 // indirect
 	github.com/tidwall/gjson v1.18.0 // indirect
