@@ -34,7 +34,8 @@ class VerifyLaunch(unittest.TestCase):
         setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
-                patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+                patch("grp.getgrgid") as group, patch("subprocess.run") as process, \
+                patch.dict(setup.__globals__, owner_before_approval=lambda *_: None):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
@@ -387,6 +388,7 @@ class VerifyLaunch(unittest.TestCase):
                         prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
         main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
         setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        self.enterContext(patch.dict(setup.__globals__, owner_before_approval=lambda *_: None))
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process, \
@@ -710,6 +712,7 @@ class VerifyLaunch(unittest.TestCase):
                         prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
         main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
         setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        self.enterContext(patch.dict(setup.__globals__, owner_before_approval=lambda *_: None))
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process:
@@ -806,6 +809,7 @@ class VerifyLaunch(unittest.TestCase):
                         prefix + "USERNAME": "happy_fnos", prefix + "GROUPNAME": "happy_fnos"})
         main = runpy.run_path(str(target / "libexec/happy-fnos-lifecycle.py"))["main"]
         setup = runpy.run_path(str(target / "libexec/configure-launch.py"))["setup"]
+        self.enterContext(patch.dict(setup.__globals__, owner_before_approval=lambda *_: None))
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process:

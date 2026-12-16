@@ -1179,7 +1179,7 @@ def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest, offer_
             raise ValueError(uncertain) from None
 
 
-def check_enrollment(stack, edges, state, cfg, draft, binary, inputs):
+def check_enrollment(stack, edges, state, cfg, draft, binary, inputs, *, approving=False):
     """Observe an enrolled state before launch approval, never authorize it."""
     roots = draft["review"]["roots"]
     uid, gid = p.actor()
@@ -1207,14 +1207,18 @@ def check_enrollment(stack, edges, state, cfg, draft, binary, inputs):
     program = roots["target"]["path"] + "/bin/happy"
 
     def unchanged():
-        p.need(stopped_in_app(edges, state) and os.listdir(cfg) == ["happy"]
+        config_names = set(os.listdir(cfg))
+        # During approval the original lock can contain a matching review or a
+        # private staged grant. Neither supplies authority to initialize an owner.
+        untouched = APPROVAL not in config_names if approving else config_names == {"happy"}
+        p.need(stopped_in_app(edges, state) and untouched
                and not {"access-token", "state.json.identity-pending"}.intersection(os.listdir(data)), message)
         for path, original in ((app_path, app), (roots["etc"]["path"], cfg),
                                (program, binary), (inputs[1], lock)):
             current = p.held_path(stack, p.components(path), uid, edges, regular=original in (binary, lock))
             p.need(os.path.samestat(os.fstat(original), os.fstat(current))
                    and p.fd_mount_id(original) == p.fd_mount_id(current), message)
-        p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft, message)
+        p.need(proposal(*inputs, preparing=not approving, new_approval=True, require_exec=True) == draft, message)
         lifecycle["recheck_mounts"](p, mounts)
         p.unchanged(edges)
 
@@ -1236,6 +1240,18 @@ def check_enrollment(stack, edges, state, cfg, draft, binary, inputs):
             raise ValueError(message) from None
     unchanged()
     return dict(action="check-enrollment", stopped=True, enabled=False, ownerState="enrolled_login_not_checked")
+
+
+def owner_before_approval(edges, state, cfg, draft, binary, inputs):
+    # write_new stages a file in cfg before the last check. Keep the held
+    # identity and mount, but allow its directory timestamp to be reobserved.
+    current = os.fstat(cfg)
+    with ExitStack() as held:
+        observed = [edge for edge in edges if not os.path.samestat(current, os.fstat(edge[2]))]
+        try:
+            check_enrollment(held, observed, state, cfg, draft, binary, inputs, approving=True)
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            raise ValueError("owner enrollment unconfirmed; complete or verify enrollment before approval") from None
 
 
 def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid, gid):
@@ -1346,7 +1362,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             original = approval_mounts(stack, edges, draft["review"]["roots"], p.actor()[0], True)
         if action == "approve":
             p.need(confirm(draft), "approval cancelled")
-            p.need(proposal(files, lock, pin, require_exec=True) == draft, "reviewed inputs changed; review again")
+            # Hold the inspected executable only after the operator has confirmed,
+            # rather than freezing its directory edges across a terminal prompt.
+            p.need(proposal(files, lock, pin, require_exec=True, verification=(stack, edges, launch)) == draft,
+                   "reviewed inputs changed; review again")
         review = draft["review"]
         uid, gid = p.actor()
         p.need((uid, gid) == (review["uid"], review["gid"]), "actor changed")
@@ -1469,6 +1488,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             existing = os.listdir(fd)
             creating_review = REVIEW not in existing
             p.need(APPROVAL not in existing, "existing approval will not be replaced")
+
+            def check_owner():
+                if action == "approve":
+                    owner_before_approval(edges, state, fd, draft, launch["binary"], (files, lock, pin))
+
+            check_owner()
             if creating_review:
                 write_new(fd, REVIEW, encode(review))
             # An interrupted first write is resumable only if the private
@@ -1511,8 +1536,14 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                     p.need(stopped_in_app(edges, state), "package status changed")
                     p.unchanged([edge for edge in edges + seen if not os.path.samestat(st, os.fstat(edge[2]))])
 
-                write_new(fd, APPROVAL, encode(approved), before_publish=lambda *_: check_library())
+                def before_approval(*_):
+                    check_owner()
+                    check_library()
+
+                write_new(fd, APPROVAL, encode(approved), before_publish=before_approval)
                 final_approval_check = check_library
+            elif action == "approve":
+                write_new(fd, APPROVAL, encode(approved), before_publish=lambda *_: check_owner())
             else:
                 write_new(fd, APPROVAL, encode(approved))
         if action in ("verify", "check-ready", "check-owner-status"):

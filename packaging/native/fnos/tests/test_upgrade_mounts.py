@@ -83,7 +83,7 @@ class UpgradeMounts(unittest.TestCase):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
-            with patch.dict(ns, confirm=lambda _: True):
+            with patch.dict(ns, confirm=lambda _: True, owner_before_approval=lambda *_: None):
                 setup("approve", *args)
                 old = setup("revoke", *args)
             check = ("check-upgrade", *args, old["archive"], old["reviewSHA256"])

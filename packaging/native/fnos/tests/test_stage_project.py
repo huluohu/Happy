@@ -1018,7 +1018,7 @@ class Project(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main("start")
             launch.assert_not_called()
-            with patch.dict(setup.__globals__, confirm=lambda _: True):
+            with patch.dict(setup.__globals__, confirm=lambda _: True, owner_before_approval=lambda *_: None):
                 setup("revoke", *args)
                 approved = setup("approve", *args)
                 self.assertEqual(approved["mediaRegistrationSHA256"], sha(data))
@@ -1818,11 +1818,38 @@ class Project(unittest.TestCase):
                 os.close(fd)
             return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
 
+        command = runpy.run_path(str(lib / "configure-launch.py"))
+        loader = runpy.run_path
+
+        def read_command(path, *args, **kwargs):
+            return command if path == str(lib / "configure-launch.py") else loader(path, *args, **kwargs)
+
+        def approve(success=False):
+            argv = ["preflight", "setup", "approve", "--files", str(files),
+                    "--lock", str(lock), "--lock-sha256", pin]
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", side_effect=read_command), \
+                 patch.dict(command["setup"].__globals__, confirm=lambda proposal: True), \
+                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                if success:
+                    entry()
+                    self.assertTrue(json.loads(out.getvalue())["enabled"])
+                else:
+                    with self.assertRaises(SystemExit) as result:
+                        entry()
+                    self.assertEqual(result.exception.code, 1)
+                    self.assertIn("owner enrollment unconfirmed", err.getvalue())
+                    self.assertFalse(out.getvalue())
+                self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
+
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=inspect) as proc:
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(lifecycle("install_callback"), 0)
+            approve()
+            self.assertEqual(list(cfg.iterdir()), [])
+            self.assertFalse(data.exists())
+            self.assertEqual(lifecycle("status"), 3)
             data.mkdir(mode=0o700)
             (cfg / "happy").mkdir(mode=0o700)
             invoke()
@@ -1879,6 +1906,34 @@ class Project(unittest.TestCase):
             invoke()
             self.assertEqual(proc.call_count, 9)
             self.assertEqual((cfg / "launch-approval.json").read_bytes(), b"private-fixture")
+            (cfg / "launch-approval.json").unlink()
+            proc.side_effect = inspect
+            with patch.dict(report, enrolledFence=False):
+                approve()
+            self.assertEqual(set(cfg.iterdir()), {cfg / "happy"})
+            observations = 0
+
+            def owner_disappears_after_review(*args, **kwargs):
+                nonlocal observations
+                observations += 1
+                result = inspect(*args, **kwargs)
+                if observations == 2:
+                    self.assertTrue((cfg / "launch-review.json").exists())
+                    marker.unlink()
+                return result
+
+            proc.side_effect = owner_disappears_after_review
+            approve()
+            self.assertEqual(observations, 2)
+            self.assertTrue((cfg / "launch-review.json").exists())
+            self.assertFalse((cfg / "launch-approval.json").exists())
+            self.assertEqual(lifecycle("status"), 3)
+            write(marker, b"private-fixture")
+            proc.side_effect = inspect
+            approve(True)
+            self.assertTrue((cfg / "launch-approval.json").is_file())
+            self.assertEqual(set(data.iterdir()), {record, marker})
+            self.assertEqual(lifecycle("status"), 3)
 
     def test_stopped_install_policy_uses_the_installed_setup_entry(self):
         import contextlib
@@ -2243,7 +2298,7 @@ class Project(unittest.TestCase):
             calls = 0
             saved = self.root / ("saved-" + source.name)
             before = source.stat()
-            with patch.dict(setup.__globals__, proposal=interrupted, confirm=lambda _: True):
+            with patch.dict(setup.__globals__, proposal=interrupted, confirm=lambda _: True, owner_before_approval=lambda *_: None):
                 with self.assertRaisesRegex(ValueError, "package status changed"):
                     setup("approve", *args)
                 self.assertEqual(calls, 3)
@@ -2261,7 +2316,7 @@ class Project(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "approval cancelled"):
                     setup("approve", *args)
             self.assertEqual(set(cfg.iterdir()), {review})
-            with patch.dict(setup.__globals__, confirm=lambda _: True):
+            with patch.dict(setup.__globals__, confirm=lambda _: True, owner_before_approval=lambda *_: None):
                 receipt = setup("approve", *args)
                 self.assertTrue(receipt["enabled"])
                 self.assertEqual(receipt, setup("verify", *args))
@@ -2340,7 +2395,7 @@ class Project(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     setup("approve", *args)
             self.assertEqual(list(cfg.iterdir()), [])
-            with patch.dict(setup.__globals__, confirm=lambda proposal: True):
+            with patch.dict(setup.__globals__, confirm=lambda proposal: True, owner_before_approval=lambda *_: None):
                 receipt = setup("approve", *args)
                 self.assertTrue(receipt["enabled"])
                 self.assertEqual(receipt, setup("verify", *args))
@@ -2390,7 +2445,7 @@ class Project(unittest.TestCase):
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
             accept = lambda draft: True
-            with patch.dict(setup.__globals__, confirm=accept):
+            with patch.dict(setup.__globals__, confirm=accept, owner_before_approval=lambda *_: None):
                 setup("approve", *args)
             self.assertEqual(main("upgrade_init"), 1)
             self.assertEqual(main("upgrade_callback"), 1)
@@ -2506,7 +2561,8 @@ class Project(unittest.TestCase):
                     setup("revoke", *args)
                 replacement = self.root / "replacement"
                 replacement.mkdir(mode=0o700)
-                with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=str(replacement)):
+                with patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=str(replacement)), \
+                     patch.dict(setup.__globals__, owner_before_approval=lambda *_: None):
                     new = setup("approve", str(replacement), *args[1:])
                     self.assertEqual(new["review"]["roots"]["files"]["path"], str(replacement))
                 self.assertEqual(original, {path.name: path.read_bytes() for path in archive.iterdir()})
@@ -2541,7 +2597,7 @@ class Project(unittest.TestCase):
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
             accept = lambda draft: True
-            with patch.dict(setup.__globals__, confirm=accept):
+            with patch.dict(setup.__globals__, confirm=accept, owner_before_approval=lambda *_: None):
                 setup("approve", *args)
             with patch.dict(setup.__globals__, confirm=accept):
                 old = setup("revoke", *args)

@@ -605,7 +605,7 @@ class FinishRevocation(unittest.TestCase):
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process, \
-                patch.dict(setup.__globals__, confirm=lambda _: True):
+                patch.dict(setup.__globals__, confirm=lambda _: True, owner_before_approval=lambda *_: None):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
@@ -711,10 +711,10 @@ class FinishRevocation(unittest.TestCase):
             saved = cfg / "withdrawn-review.json"
             write = ns["write_new"]
 
-            def interrupted(fd, name, data):
+            def interrupted(fd, name, data, **options):
                 if name == grant.name:
                     raise InterruptedError
-                write(fd, name, data)
+                write(fd, name, data, **options)
 
             with patch.dict(ns, write_new=interrupted), self.assertRaises(InterruptedError):
                 setup("approve", *args)

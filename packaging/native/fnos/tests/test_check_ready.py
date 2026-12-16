@@ -116,7 +116,7 @@ class CheckReady(unittest.TestCase):
         args = (str(files), str(lock), fixture["sha"](lock.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
                 patch("grp.getgrgid") as group, patch("subprocess.run") as process, \
-                patch.dict(setup.__globals__, confirm=lambda _: True):
+                patch.dict(setup.__globals__, confirm=lambda _: True, owner_before_approval=lambda *_: None):
             user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
             user.return_value.pw_gid = os.getgid()
             self.assertEqual(main("install_callback"), 0)
