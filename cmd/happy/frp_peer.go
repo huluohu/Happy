@@ -31,6 +31,7 @@ type frpPeer struct {
 	role, mode, binary, digest, credentials string
 	ip                                      netip.Addr
 	control, relay, target, visitor, stun   int
+	relayPorts                              []int
 	standardLink                            bool
 	statusDir, probeSHA, service            string
 	namedTLSHost                            string
@@ -48,7 +49,7 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 			return p, errFRPPeerUsage
 		}
 		switch k {
-		case "--role", "--binary", "--sha256", "--control-ip", "--control-port", "--relay-port", "--target-port", "--credentials", "--mode", "--visitor-port", "--link-health", "--stun-port", "--status-dir", "--probe-sha256":
+		case "--role", "--binary", "--sha256", "--control-ip", "--control-port", "--relay-port", "--relay-ports", "--target-port", "--credentials", "--mode", "--visitor-port", "--link-health", "--stun-port", "--status-dir", "--probe-sha256":
 			pairs[k] = v
 		default:
 			return p, errFRPPeerUsage
@@ -87,6 +88,10 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 		(p.mode == "xtcp-local" && p.ip.String() != "127.0.0.1") {
 		return p, errFRPPeerUsage
 	}
+	multiple := pairs["--relay-ports"]
+	if multiple != "" && (p.role != "relay" || p.mode != "tcp" || p.ip.String() != "127.0.0.1" || len(multiple) > 47) {
+		return p, errFRPPeerUsage
+	}
 	used := make(map[int]bool, 3)
 	for _, pair := range []struct {
 		name     string
@@ -94,7 +99,7 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 		required bool
 	}{
 		{"--control-port", &p.control, true},
-		{"--relay-port", &p.relay, p.mode == "tcp"},
+		{"--relay-port", &p.relay, p.mode == "tcp" && multiple == ""},
 		{"--target-port", &p.target, p.role == "connector"},
 		{"--visitor-port", &p.visitor, p.role == "visitor"},
 		{"--stun-port", &p.stun, p.mode == "xtcp-local" && p.role != "relay"},
@@ -112,6 +117,20 @@ func parseFRPPeer(args []string) (frpPeer, error) {
 		}
 		used[n] = true
 		*pair.output = n
+	}
+	if multiple != "" {
+		ports := strings.Split(multiple, ",")
+		if len(ports) < 2 || len(ports) > 8 {
+			return p, errFRPPeerUsage
+		}
+		for _, raw := range ports {
+			n, e := strconv.Atoi(raw)
+			if e != nil || n < 1024 || n > 65535 || strconv.Itoa(n) != raw || used[n] {
+				return p, errFRPPeerUsage
+			}
+			used[n] = true
+			p.relayPorts = append(p.relayPorts, n)
+		}
 	}
 	return p, nil
 }
@@ -151,13 +170,21 @@ func frpPeerShared(p frpPeer) string {
 
 func renderFRPPeer(p frpPeer) string {
 	if p.role == "relay" {
+		ports := p.relayPorts
+		if len(ports) == 0 {
+			ports = []int{p.relay}
+		}
+		allowed := make([]string, 0, len(ports))
+		for _, port := range ports {
+			allowed = append(allowed, fmt.Sprintf("{ single = %d }", port))
+		}
 		return fmt.Sprintf(`bindAddr = "%s"
 bindPort = %d
 proxyBindAddr = "127.0.0.1"
-allowPorts = [{ single = %d }]
+allowPorts = [%s]
 maxPortsPerClient = 1
 transport.tls.force = true
-`, p.ip, p.control, p.relay) + frpPeerShared(p)
+`, p.ip, p.control, strings.Join(allowed, ", ")) + frpPeerShared(p)
 	}
 	name := p.service
 	if name == "" {
@@ -259,7 +286,7 @@ func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, inst
 		return errFRPPeerMaterial
 	}
 	if service != "" {
-		ordinary := managed && peer.mode == "tcp" && peer.role == "connector" && peer.ip.String() == "127.0.0.1" && len(service) == 30 && strings.HasPrefix(service, "happy-tcp-") && strings.Trim(service[10:], "0123456789abcdef") == ""
+		ordinary := managed && peer.mode == "tcp" && peer.role == "connector" && peer.ip.String() == "127.0.0.1" && validOrdinaryFRPProxyName(service)
 		if installed == "" || peer.role == "relay" || (peer.mode != "stcp" && !ordinary) || !validFRPServiceName(service) {
 			return errFRPPeerMaterial
 		}
@@ -320,6 +347,14 @@ func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, inst
 		clear(data)
 	}
 	config := renderFRPPeer(peer)
+	if len(peer.relayPorts) != 0 {
+		addr, path, stop, e := openOrdinaryFRPAdmission(peer.control, peer.relayPorts)
+		if e != nil {
+			return errors.New("frp_peer_ordinary_admission_unavailable")
+		}
+		defer stop()
+		config += renderOrdinaryFRPAdmission(addr, path)
+	}
 	if peer.privateVisitor() {
 		var addr, path string
 		if peer.role == "relay" {
@@ -365,7 +400,9 @@ func runFRPPeerLifecycle(ctx context.Context, args []string, out io.Writer, inst
 		return errors.New("frp_peer_start_failed")
 	}
 	msg := fmt.Sprintf("FRP %s process started", peer.role)
-	if peer.mode == "tcp" {
+	if len(peer.relayPorts) != 0 {
+		msg += "; verify a request through each selected relay loopback port"
+	} else if peer.mode == "tcp" {
 		msg += fmt.Sprintf("; verify a request through the relay loopback port %d", peer.relay)
 	} else if peer.role == "visitor" {
 		msg += fmt.Sprintf("; verify a request through the visitor loopback port %d", peer.visitor)

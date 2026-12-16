@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -97,17 +98,23 @@ func openPinnedPrivateFRPAdmission(control int, xtcp bool, pinnedSecret string) 
 }
 
 func openPrivateFRPAdmissionWithServices(control int, xtcp bool, pinnedSecret string, grants frpNamedGrants) (addr, path string, stop func(), err error) {
+	return openLoopbackFRPAdmission([]int{control}, "stcp", func(path string) http.HandlerFunc {
+		return privateFRPAdmissionWithServices(path, xtcp, pinnedSecret, grants)
+	})
+}
+
+func openLoopbackFRPAdmission(occupied []int, namespace string, handler func(string) http.HandlerFunc) (addr, path string, stop func(), err error) {
 	for i := 0; i < 4; i++ {
 		lis, e := net.Listen("tcp4", "127.0.0.1:0")
 		if e != nil {
 			return "", "", nil, e
 		}
-		if lis.Addr().(*net.TCPAddr).Port == control {
+		if slices.Contains(occupied, lis.Addr().(*net.TCPAddr).Port) {
 			lis.Close()
 			continue
 		}
-		path = "/stcp-" + rand.Text()
-		srv := &http.Server{Handler: privateFRPAdmissionWithServices(path, xtcp, pinnedSecret, grants), ReadTimeout: 2 * time.Second,
+		path = "/" + namespace + "-" + rand.Text()
+		srv := &http.Server{Handler: handler(path), ReadTimeout: 2 * time.Second,
 			ReadHeaderTimeout: time.Second, WriteTimeout: 2 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096}
 		done := make(chan struct{})
 		go func() { defer close(done); _ = srv.Serve(lis) }()

@@ -44,9 +44,20 @@ python3 scripts/test-frp-separate-peers.py /path/to/happy /path/to/frps /path/to
 
 ## 普通 TCP：独立停止同一中继上的某项服务
 
-此入口适用于原生 Linux。Happy 管理 HTTPS 与 stock frps 都在本机回环地址，中继、凭据和目标服务事先由本机管理员配置；不会启用公网。给中继的 `allowPorts` 只列出计划中的各服务入口，设置 `maxPortsPerClient = 1`，继续开启 mTLS。具体服务用不同的本机中继端口，但共享一个中继控制端口。不要重复使用由其他程序管理的入口。
+此入口适用于原生 Linux。Happy 管理 HTTPS、stock frps、目标服务都在本机回环地址，不会启用公网。各服务使用不同的本机中继端口，共享一个中继控制端口。不要重复使用由其他程序管理的入口。
 
-准备 0600 的本机配置文件（每项 ID 和端口须唯一）：
+先在这台机器上准备经核对的官方 FRP v0.72.0 `frps` 和中继自己的私有凭据目录。中继证书须含 IPv4 地址 SAN `127.0.0.1`，用途仅为 serverAuth；各连接端使用独立的 clientAuth 证书和私钥。沿用上文的专用 CA 和同组 token。由本机管理员明确启动只供这一组 Happy 配对使用的中继：
+
+```sh
+happy frp-peer --role=relay --mode=tcp \
+  --binary=/path/to/verified/frps --sha256="$VERIFIED_FRPS_SHA256" \
+  --control-ip=127.0.0.1 --control-port=17441 \
+  --relay-ports=17442,17443 --credentials=/private/frp/relay
+```
+
+`--relay-ports` 只接受 2 至 8 个唯一端口，并且只适用于回环普通 TCP 中继，不能与 `--relay-port` 同用。它让中继只接纳 Happy 普通 TCP 连接端在列出端口注册，业务地址固定为 `127.0.0.1`，保留 mTLS 和每个客户端一个端口的限制。它不是按单个证书分配端口的策略，也不会接管已有 frps。单端口和其他模式仍用原入口。“中继进程已启动”并不等于配对已接通；在下面选择并明确启动客户端后，请逐项请求实际目标来验收。
+
+准备 0600 的本机配置文件（控制端口和各中继端口须与上述中继完全一致，各项 ID 和端口须唯一）：
 
 ```json
 {

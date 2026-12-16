@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -214,6 +215,78 @@ func TestFRPXTCPAdmissionAllowsOnlyNamedPrivatePair(t *testing.T) {
 			if !strings.Contains(legacy.Body.String(), `"reject":true`) {
 				t.Fatal("legacy STCP gate unexpectedly widened")
 			}
+		}
+	}
+}
+
+func TestFRPPeerOrdinaryLoopbackRelayExactPorts(t *testing.T) {
+	base := []string{"--role=relay", "--binary=/owned/frps", "--sha256=" + strings.Repeat("1", 64), "--control-ip=127.0.0.1", "--control-port=17441", "--credentials=/owned/private"}
+	with := func(extra ...string) []string { return append(append([]string(nil), base...), extra...) }
+	peer, err := parseFRPPeer(with("--relay-ports=17442,17443"))
+	if err != nil {
+		t.Fatal("the public relay CLI rejected two explicit loopback ports", err)
+	}
+	cfg := renderFRPPeer(peer)
+	for _, rule := range []string{
+		`bindAddr = "127.0.0.1"`, `proxyBindAddr = "127.0.0.1"`,
+		`allowPorts = [{ single = 17442 }, { single = 17443 }]`,
+		`maxPortsPerClient = 1`, `transport.tls.force = true`,
+		`transport.tls.trustedCaFile = "ca.pem"`,
+	} {
+		if !strings.Contains(cfg, rule) {
+			t.Fatal("missing exact grouped relay rule", rule)
+		}
+	}
+	for _, list := range []string{"17442", "17442,17442", "17441,17443", "17442,0", "017442,17443", "17442, 17443", "17442,", "17442,65536", "17442,17443,17444,17445,17446,17447,17448,17449,17450"} {
+		if _, err := parseFRPPeer(with("--relay-ports=" + list)); err == nil {
+			t.Fatal("accepted noncanonical or nonexclusive relay ports", list)
+		}
+	}
+	for _, extra := range [][]string{
+		{"--relay-ports=17442,17443", "--relay-port=17444"},
+		{"--relay-ports=17442,17443", "--mode=stcp"},
+		{"--relay-ports=17442,17443", "--target-port=17444"},
+	} {
+		if _, err := parseFRPPeer(with(extra...)); err == nil {
+			t.Fatal("accepted unsupported grouped relay duties", extra)
+		}
+	}
+	for _, other := range []struct {
+		index int
+		flag  string
+	}{
+		{0, "--role=connector"}, {3, "--control-ip=192.168.10.3"}, {3, "--control-ip=127.0.0.2"},
+	} {
+		args := with("--relay-ports=17442,17443")
+		args[other.index] = other.flag
+		if _, err := parseFRPPeer(args); err == nil {
+			t.Fatal("accepted grouped relay outside the exact owned loopback listener")
+		}
+	}
+}
+
+func TestFRPPeerOrdinaryRelayAdmitsOnlyPreparedTCPPorts(t *testing.T) {
+	const path = "/owned-ordinary-test"
+	handler := ordinaryFRPAdmissionHandler(path, []int{17442, 17443})
+	for _, check := range []struct {
+		name, kind string
+		port       int
+		allow      bool
+	}{
+		{"happy-tcp-" + strings.Repeat("a", 20), "tcp", 17442, true},
+		{"happy-tcp-" + strings.Repeat("b", 20), "tcp", 17443, true},
+		{"happy-tcp-" + strings.Repeat("c", 20), "tcp", 17444, false},
+		{"happy-tcp-" + strings.Repeat("a", 20), "udp", 17442, false},
+		{"happy-tcp-" + strings.Repeat("a", 20), "stcp", 17442, false},
+		{"unprepared", "tcp", 17442, false},
+	} {
+		body := fmt.Sprintf(`{"version":"0.1.0","op":"NewProxy","content":{"proxy_name":%q,"proxy_type":%q,"remote_port":%d}}`, check.name, check.kind, check.port)
+		req := httptest.NewRequest(http.MethodPost, path+"?op=NewProxy&version=0.1.0", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"reject":false`) != check.allow {
+			t.Fatal("wrong named TCP authorization", check.name, check.kind, check.port)
 		}
 	}
 }

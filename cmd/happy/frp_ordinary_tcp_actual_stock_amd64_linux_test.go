@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -147,7 +148,19 @@ func TestOrdinaryTCPActualStockOwnedHostStopsOnlyA(t *testing.T) {
 	t.Run("pinned_pair_material_withdrawal", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, true, true) })
 }
 
+func TestOrdinaryTCPPublicLoopbackRelayCLI(t *testing.T) {
+	if os.Getenv("HAPPY_OWNED_ORDINARY_TCP_LOOPBACK") != "1" {
+		t.Skip("explicit isolated stock ordinary TCP loopback approval required")
+	}
+	runOrdinaryTCPActualOwnerHostWithRelay(t, true, false, true)
+}
+
 func runOrdinaryTCPActualOwnerHost(t *testing.T, editing, pinned bool) {
+	t.Helper()
+	runOrdinaryTCPActualOwnerHostWithRelay(t, editing, pinned, false)
+}
+
+func runOrdinaryTCPActualOwnerHostWithRelay(t *testing.T, editing, pinned, publicCLI bool) {
 	t.Helper()
 	frpc, frps := os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPC"), os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPS")
 	pinnedNamedHostBinary(t, frpc, hostFRPCSHA)
@@ -217,33 +230,59 @@ func runOrdinaryTCPActualOwnerHost(t *testing.T, editing, pinned bool) {
 		return dest
 	}
 	relayDir := putMaterial("relay", creds[0])
-	config := fmt.Sprintf(`bindAddr = "127.0.0.1"
+	var relayTrace ownedOrdinaryStockTrace
+	var relayPID atomic.Int64
+	relayExited := make(chan struct{})
+	if publicCLI {
+		relayCtx, stop := context.WithCancel(ctx)
+		defer func() {
+			stop()
+			<-relayExited
+		}()
+		args := []string{
+			"--role=relay", "--mode=tcp", "--binary=" + frps, "--sha256=" + hostFRPSSHA,
+			"--control-ip=127.0.0.1", fmt.Sprintf("--control-port=%d", control),
+			fmt.Sprintf("--relay-ports=%d,%d", aRelay, bRelay), "--credentials=" + relayDir,
+			"--link-health=standard",
+		}
+		go func() {
+			defer close(relayExited)
+			// The observer only records the actual stock child PID to prove
+			// listener ownership; no binary, port, or custody check is skipped.
+			if err := runFRPPeerObserved(relayCtx, args, io.Discard, "", "", "", frpNamedGrants{}, func(_ context.Context, pid int) {
+				relayPID.Store(int64(pid))
+			}); err != nil && relayCtx.Err() == nil {
+				t.Error("owned loopback relay CLI exited", ownedOrdinaryLauncherFailure(err))
+			}
+		}()
+	} else {
+		config := fmt.Sprintf(`bindAddr = "127.0.0.1"
 bindPort = %d
 proxyBindAddr = "127.0.0.1"
 allowPorts = [{single=%d}, {single=%d}]
 maxPortsPerClient = 1
 transport.tls.force = true
 `, control, aRelay, bRelay) + frpPeerShared(frpPeer{standardLink: true})
-	if err := os.WriteFile(filepath.Join(relayDir, "frps.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(filepath.Join(relayDir, "frps.toml"), []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stockRelay := exec.CommandContext(ctx, frps, "-c", "frps.toml")
+		stockRelay.Dir = relayDir
+		stockRelay.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+		stockRelay.Stdout, stockRelay.Stderr = &relayTrace, &relayTrace
+		if err := stockRelay.Start(); err != nil {
+			t.Fatal("owned relay process_start_failed")
+		}
+		relayPID.Store(int64(stockRelay.Process.Pid))
+		go func() {
+			_ = stockRelay.Wait()
+			close(relayExited)
+		}()
+		defer func() {
+			_ = stockRelay.Process.Kill()
+			<-relayExited
+		}()
 	}
-	stockRelay := exec.CommandContext(ctx, frps, "-c", "frps.toml")
-	stockRelay.Dir = relayDir
-	stockRelay.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
-	var relayTrace ownedOrdinaryStockTrace
-	stockRelay.Stdout, stockRelay.Stderr = &relayTrace, &relayTrace
-	if err := stockRelay.Start(); err != nil {
-		t.Fatal("owned relay process_start_failed")
-	}
-	relayExited := make(chan struct{})
-	go func() {
-		_ = stockRelay.Wait()
-		close(relayExited)
-	}()
-	defer func() {
-		_ = stockRelay.Process.Kill()
-		<-relayExited
-	}()
 	// A listening socket must belong to the exact test child. A stale process
 	// on the released fixture port cannot satisfy this precondition. Do not
 	// spend the connector's short traffic window on stock login backoff.
@@ -254,7 +293,7 @@ transport.tls.force = true
 			t.Fatal("owned relay exited before its listener", relayTrace.summary())
 		default:
 		}
-		if managedFRPReadiness(ctx, stockRelay.Process.Pid, control, "") == "listener-bound" {
+		if pid := int(relayPID.Load()); pid > 0 && managedFRPReadiness(ctx, pid, control, "") == "listener-bound" {
 			ready = true
 			break
 		}
@@ -633,7 +672,7 @@ transport.tls.force = true
 		t.Fatal(e)
 	}
 	_ = fresh("beta", bRelay, "new-b-after-stop").Close()
-	if view("beta") != previousB || stockRelay.Process.Signal(syscall.Signal(0)) != nil {
+	if view("beta") != previousB || syscall.Kill(int(relayPID.Load()), 0) != nil {
 		t.Fatal("B or the original relay restarted")
 	}
 	call(http.MethodPost, apiPath, c, http.StatusConflict, nil)
