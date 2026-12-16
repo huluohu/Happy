@@ -71,23 +71,18 @@ func runReference115CreateWithGrant(ctx context.Context, j reference115AttemptJo
 	return verifyReference115CreateWithGrant(ctx, peer, a)
 }
 
-func reconcileReference115Create(ctx context.Context, j reference115AttemptJournal, peer reference115WritePeer, folder, name string) Reference115WriteResult {
+func reconcileReference115Create(ctx context.Context, j reference115AttemptJournal, peer reference115WritePeer, folder, name string) (Reference115WriteResult, error) {
 	out := Reference115WriteResult{Name: name, State: "unknown"}
 	if j == nil || !j.current() || peer == nil || ctx.Err() != nil {
-		return out
+		return out, nil
 	}
 	attempt, e := j.find(folder, name)
 	if e != nil || !j.current() || !attempt.valid() {
-		return out
+		return out, nil
 	}
 	// Reconciliation has no mutation path. A missing result remains unknown
 	// and does not invalidate the persistent reservation.
-	return verifyReference115Create(ctx, peer, attempt)
-}
-
-func verifyReference115Create(ctx context.Context, peer reference115WritePeer, a reference115Attempt) Reference115WriteResult {
-	out, _ := verifyReference115CreateWithGrant(ctx, peer, a)
-	return out
+	return verifyReference115CreateWithGrant(ctx, peer, attempt)
 }
 
 func verifyReference115CreateWithGrant(ctx context.Context, peer reference115WritePeer, a reference115Attempt) (Reference115WriteResult, error) {

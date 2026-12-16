@@ -116,8 +116,11 @@ func (c *Reference115) Check115Upload(ctx context.Context, owner, name string) (
 		if !ok {
 			return ErrScope
 		}
-		out = reconcileReference115Create(call, c.journal, reference115WriteHTTP{r: read, active: c.writerCurrent}, c.folder, name)
-		return nil
+		// Retire only this exact lease when its Bearer metadata read expires.
+		// A failed ticket/download or missing original receipt stays unknown.
+		var e error
+		out, e = reconcileReference115Create(call, c.journal, reference115WriteHTTP{r: read, active: c.writerCurrent}, c.folder, name)
+		return e
 	})
 	return
 }

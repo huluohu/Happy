@@ -89,8 +89,8 @@ func TestReference115WriteCallbackAndDirectoryIdentityAreDifferent(t *testing.T)
 	}
 	read := func(want string, bytes int) {
 		t.Helper()
-		r := reconcileReference115Create(t.Context(), j, p, a.Folder, a.Name)
-		if r.State != want || p.readCount != bytes || p.stageCount != 1 || p.publishCount != 0 {
+		r, err := reconcileReference115Create(t.Context(), j, p, a.Folder, a.Name)
+		if err != nil || r.State != want || p.readCount != bytes || p.stageCount != 1 || p.publishCount != 0 {
 			t.Fatal("wrong reconciliation", r, p)
 		}
 	}
@@ -120,8 +120,8 @@ func TestReference115OriginalJournalChangesBeforePublication(t *testing.T) {
 	if r.State != "unknown" || j.record != a || p.stageCount != 1 || p.publishCount != 0 || p.listCount != 0 || p.readCount != 0 {
 		t.Fatal("lost authority after transfer permitted publication or reconciliation", r, p)
 	}
-	r = reconcileReference115Create(t.Context(), j, p, a.Folder, a.Name)
-	if r.State != "unknown" || p.listCount != 0 {
+	r, err := reconcileReference115Create(t.Context(), j, p, a.Folder, a.Name)
+	if err != nil || r.State != "unknown" || p.listCount != 0 {
 		t.Fatal("substituted journal allowed provider result request", r)
 	}
 	j.blocked = false

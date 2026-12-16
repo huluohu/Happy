@@ -23,8 +23,10 @@ class Element {
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const result=(data,status=200)=>({status,ok:status===200,redirected:false,json:async()=>data});
-for(const mode of ["expired","changed-session","status-failed","other-410","unavailable","superseded","new-file","disconnected","success"]) {
-  test("115 reference upload preview: "+mode,async()=>{
+const previewModes=["expired","changed-session","status-failed","other-410","unavailable","superseded","new-file","disconnected","success"];
+for(const operation of ["preview","check"]) for(const mode of previewModes) {
+  test("115 reference upload "+operation+": "+mode,async()=>{
+    const check=operation==="check", route="write/"+operation;
     const body=new Element("body"), root=new Element("main"), feedback=new Element("p");
     body.append(root); body.append(feedback);
     const prefix="/api/cloud-storage/115-reference/";
@@ -44,7 +46,7 @@ for(const mode of ["expired","changed-session","status-failed","other-410","unav
       if(action==="pair-schedule/status")return result({active:false,state:"idle"});
       if(action==="pair-preset")return result({preset:null});
       if(action==="disconnect"){changed=true;return result({});}
-      if(action==="write/preview"){
+      if(action===route){
         assert.equal(init.method,"POST");
         assert.equal(JSON.parse(init.body).name,"sample.txt");
         return new Promise(resolve=>{finish=resolve;ready();});
@@ -60,30 +62,34 @@ for(const mode of ["expired","changed-session","status-failed","other-410","unav
     const field=suffix=>pane.all().find(n=>Object.hasOwn(n.attrs,"data-reference115-"+suffix));
     const button=key=>pane.all().find(n=>n.tag==="button"&&n.textContent===key);
     calls.length=0;
-    await field("open").click();
-    const input=field("upload");
-    input.files=[new File(["abc"],"sample.txt")];
-    const preview=field("preview");
-    const pending=preview.click();
+    await field(check?"check":"open").click();
+    const input=field(check?"check-name":"upload");
+    if(check)input.value="sample.txt";
+    else input.files=[new File(["abc"],"sample.txt")];
+    const submit=field(check?"check-submit":"preview");
+    const pending=submit.click();
     await waiting;
-    if(mode==="superseded")await field("check").click();
-    if(mode==="new-file")input.files=[new File(["replacement"],"other.txt")];
+    if(mode==="superseded")await field(check?"open":"check").click();
+    if(mode==="new-file"){
+      if(check)input.value="other.txt";
+      else input.files=[new File(["replacement"],"other.txt")];
+    }
     if(mode==="disconnected")await button("disconnect").click();
     await tick();
     const before=[...calls], notice=feedback.textContent;
     changed=true;
-    if(mode==="success")finish(result({review:"a".repeat(43),folder:state.folder}));
+    if(mode==="success")finish(result(check?{name:"sample.txt",state:"verified"}:{review:"a".repeat(43),folder:state.folder}));
     else finish(result({code:mode==="other-410"?"unrelated":"cloud_storage_grant_expired"},mode==="unavailable"?503:410));
     await pending;
     await tick();
     if(["superseded","new-file","disconnected"].includes(mode)){
       assert.deepEqual(calls,before);
       assert.equal(feedback.textContent,notice);
-      if(mode==="superseded")assert.ok(field("check-name"));
+      if(mode==="superseded")assert.ok(field(check?"upload":"check-name"));
       if(mode==="new-file")assert.ok(input.isConnected);
       if(mode==="disconnected")assert.ok(button("reference115Consent"));
     } else if(["expired","changed-session","status-failed"].includes(mode)){
-      assert.deepEqual(calls,["write/preview","status"]);
+      assert.deepEqual(calls,[route,"status"]);
       assert.equal(input.isConnected,false);
       assert.equal(field("open"),undefined);
       assert.equal(field("confirm"),undefined);
@@ -94,12 +100,12 @@ for(const mode of ["expired","changed-session","status-failed","other-410","unav
         assert.ok(button("baiduSetupReload"));
         assert.equal(button("reference115Consent"),undefined);
       }
-      await preview.click();
-      assert.deepEqual(calls,["write/preview","status"]);
+      await submit.click();
+      assert.deepEqual(calls,[route,"status"]);
     }else{
-      assert.deepEqual(calls,["write/preview"]);
+      assert.deepEqual(calls,[route]);
       assert.ok(field("open"));
-      assert.ok(mode==="success"?field("confirm"):field("result"));
+      assert.ok(mode==="success"?field(check?"result":"confirm"):field("result"));
     }
   });
 }

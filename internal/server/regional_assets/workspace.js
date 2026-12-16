@@ -95,7 +95,7 @@
           }
         }catch{ /* Never infer a revocation from a generic conflict. */ }
       }
-      if(provider==="115-reference" && action==="write/preview" && r.status===410 && !r.redirected){
+      if(provider==="115-reference" && (action==="write/preview"||action==="write/check") && r.status===410 && !r.redirected){
         try { failure.referenceExpired=(await r.json())?.code==="cloud_storage_grant_expired"; } catch { /* Not a confirmed expiry. */ }
       }
       if(provider==="baidu"&&action==="verify-files"&&r.status===412&&!r.redirected){
@@ -3894,6 +3894,27 @@
             const line=add(panel,"p",t(key)+(result.name?" · "+result.name:""));
             line.setAttribute("role","status");line.setAttribute("data-"+(quarkWrite?"quark-owned":ref115?"reference115":"alipan")+"-result",result.state);
           };
+          const readReference115Expiry=async()=>{
+            clearCurrentView();
+            pairScheduleView({});
+            const page=pageGeneration;
+            context.textContent=t("reference115Expired");
+            let now;
+            try {
+              const reply=await req(provider,"status");
+              if(reply.status===200&&!reply.redirected)now=await reply.json();
+            }catch{ /* Do not assume the current grant on a failed read. */ }
+            if(page!==pageGeneration)return;
+            if(now?.available===true&&now.connected===false&&!now.authorized&&
+               now.folder===s.folder&&now.referenceOrigin===s.referenceOrigin){
+              await paint(null,now);
+              if(pageGeneration===page+1)report(t("reference115Expired"));
+            }else{
+              const retry=button(actions,t("baiduSetupReload"),()=>{
+                if(page===pageGeneration&&retry.isConnected)return paint();
+              });
+            }
+          };
           const uploadAt=(container, selection="", expected=s.folder)=>mark(button(container,t(selection?"alipanUploadChild":quarkWrite?"quarkOwnedWriteOpen":ref115?"reference115Upload":"alipanUpload"),()=>{
             const generation=pageGeneration, turn=++importLoad;
             const current=()=>generation===pageGeneration&&turn===importLoad;
@@ -3930,25 +3951,7 @@
                   receipt(importPanel,{state:"not-started",name:file.name});
                   return;
                 }
-                clearCurrentView();
-                pairScheduleView({});
-                const page=pageGeneration;
-                context.textContent=t("reference115Expired");
-                let now;
-                try {
-                  const reply=await req(provider,"status");
-                  if(reply.status===200&&!reply.redirected)now=await reply.json();
-                }catch{ /* Do not assume the current grant on a failed read. */ }
-                if(page!==pageGeneration)return;
-                if(now?.available===true&&now.connected===false&&!now.authorized&&
-                   now.folder===s.folder&&now.referenceOrigin===s.referenceOrigin){
-                  await paint(null,now);
-                  if(pageGeneration===page+1)report(t("reference115Expired"));
-                }else{
-                  const retry=button(actions,t("baiduSetupReload"),()=>{
-                    if(page===pageGeneration&&retry.isConnected)return paint();
-                  });
-                }
+                await readReference115Expiry();
               }
               finally {new Uint8Array(data).fill(0);}
             }),"preview");
@@ -3994,8 +3997,18 @@
             input.type="text";input.maxLength=255;mark(input,"check-name");
             input.setAttribute("aria-label",checkLabel);
             mark(button(importPanel,t("checking"),async()=>{
-              const reply=await(await req(provider,"write/check",{name:input.value,...(selection?{selection}:{})})).json();
-              if(generation===pageGeneration&&turn===importLoad)receipt(importPanel,reply,true);
+              const name=input.value;
+              const reviewed=()=>generation===pageGeneration&&turn===importLoad&&input.isConnected&&input.value===name;
+              if(ref115&&!reviewed())return;
+              try{
+                const reply=await(await req(provider,"write/check",{name,...(selection?{selection}:{})})).json();
+                if(ref115?reviewed():generation===pageGeneration&&turn===importLoad)receipt(importPanel,reply,true);
+              }catch(error){
+                if(!ref115)throw error;
+                if(!reviewed())return;
+                if(error?.referenceExpired)await readReference115Expiry();
+                else receipt(importPanel,{name,state:"unknown"},true);
+              }
             }),"check-submit");
           }),selection?"child-check":"check");
           if(uploadEnabled || quarkWrite) uploadAt(actions);
