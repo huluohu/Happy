@@ -10,6 +10,7 @@ import runpy
 import stat
 import sys
 import tarfile
+from types import SimpleNamespace
 import zlib
 
 check = runpy.run_path(str(Path(__file__).with_name("verify-platform-cohort.py")))
@@ -61,7 +62,7 @@ class Regular(tarfile.TarInfo):
         return info
 
 
-def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None):
+def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, source=None):
     need(arch in ("amd64", "arm64") and check["H"].fullmatch(archive_pin)
          and check["H"].fullmatch(helper_pin) and archive_pin != helper_pin, "two separate pins required")
     need(hashlib.file_digest(stream, "sha256").hexdigest() == archive_pin, "different archive")
@@ -81,6 +82,8 @@ def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None):
              and doc["os"] == "linux" and doc["arch"] == arch
              and check["REV"].fullmatch(doc["sourceCommit"]) and check["REV"].fullmatch(doc["sourceTree"]),
              "expected matching native Linux ABI1 manifest")
+        if source is not None:
+            need((doc["sourceCommit"], doc["sourceTree"]) == source, "release source differs")
         product, = (item["sha256"] for item in doc["files"] if item["path"] == "happy")
         row = check["linux_programs"](outer, doc, {"architecture": arch}, product)
         need(row["helperSHA256"] == helper_pin, "different helper")
@@ -231,6 +234,75 @@ def review_install(args):
                            "host preflight and separate approval before installation.")
 
 
+
+def receive_release(args):
+    """Check one downloaded Release; neither its metadata nor this action approves installation."""
+    need(sys.platform == "linux" and re.fullmatch(
+        r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", args.version)
+        and args.version != "v0.0.0" and len(args.version) <= 11, "unsupported Release tag")
+    pin = check["H"]
+    need(all(pin.fullmatch(p) and p != "0"*64 for p in
+             (args.release_checksums_sha256, args.helper_sha256)), "separate trusted pins required")
+    root = args.release_directory
+    name = f"happy-native-{args.version}-linux-{args.arch}.tar.gz"
+
+    with ExitStack() as stack:
+        observed = {}
+
+        def pinned_file(name, limit, sha):
+            path = root/name
+            fd = held(stack, path, False)
+            token = identity(fd)
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                raw = stream.read(limit+1)
+            need(0 < len(raw) <= limit and hashlib.sha256(raw).hexdigest() == sha
+                 and identity(fd) == token, "Release metadata changed")
+            observed[path] = (fd, token)
+            return raw
+
+        checksums = pinned_file("SHA256SUMS.release", 64 << 10, args.release_checksums_sha256)
+        need(checksums.endswith(b"\n"), "incomplete Release checksums")
+        entries = {}
+        for line in checksums[:-1].split(b"\n"):
+            match = re.fullmatch(rb"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,254})", line)
+            need(match is not None, "invalid Release checksum row")
+            digest, asset = (x.decode("ascii") for x in match.groups())
+            need(asset not in entries, "duplicate Release checksum row")
+            entries[asset] = digest
+        doc = check["obj"](pinned_file("release.json", 4 << 20, entries["release.json"]))
+        source = (doc["sourceCommit"], doc["sourceTree"])
+        need(doc["version"] == args.version and doc["mode"] == "release"
+             and all(check["REV"].fullmatch(x) for x in source), "not the selected formal Release")
+        review = doc["linuxInstallerHelpers"]
+        need(set(review) == {"format", "approved", "sourceCommit", "sourceTree", "artifacts"}
+             and review["format"] == "happy-native-review-v1" and review["approved"] is False
+             and (review["sourceCommit"], review["sourceTree"]) == source
+             and isinstance(review["artifacts"], list) and len(review["artifacts"]) == 2,
+             "invalid unapproved helper evidence")
+        helpers = {}
+        for arch, row in zip(("amd64", "arm64"), review["artifacts"]):
+            bundle = f"happy-native-{args.version}-linux-{arch}.tar.gz"
+            helper_pin = row["helperSHA256"]
+            archive_pin = row["bundleSHA256"]
+            need(set(row) == {"arch", "bundle", "bundleSHA256", "helperSHA256"}
+                 and (row["arch"], row["bundle"]) == (arch, bundle)
+                 and archive_pin == entries[bundle] == doc["files"][bundle]
+                 and pin.fullmatch(helper_pin) and helper_pin not in ("0"*64, archive_pin, *helpers.values()),
+                 "Linux helper evidence differs")
+            helpers[arch] = helper_pin
+        need(helpers[args.arch] == args.helper_sha256, "helper differs from independent approval")
+
+        def unchanged():
+            with ExitStack() as again:
+                for path, (fd, token) in observed.items():
+                    need(identity(fd) == token == identity(held(again, path, False)),
+                         "Release metadata changed")
+
+        approved = SimpleNamespace(arch=args.arch, bundle=root/name, directory=args.directory,
+                                  bundle_sha256=entries[name], helper_sha256=args.helper_sha256, source=source)
+        return receive(approved, review_guard=unchanged)
+
+
 def receive(args, *, review_guard=None):
     need(sys.platform == "linux" and hasattr(os, "O_TMPFILE"), "unsupported host")
     with ExitStack() as stack:
@@ -243,7 +315,8 @@ def receive(args, *, review_guard=None):
         before, target = identity(source), identity(dest)
         need(not os.listdir(dest), "destination occupied")
         with os.fdopen(os.dup(source), "rb") as stream:
-            raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256)
+            extra = {"source": args.source} if hasattr(args, "source") else {}
+            raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256, **extra)
 
         def recheck():
             if review_guard is not None:
@@ -293,6 +366,21 @@ class Once(argparse.Action):
 
 
 def parse(argv):
+    if argv and argv[0] == "from-release":
+        parser = argparse.ArgumentParser(prog="receive-native-helper.py from-release", allow_abbrev=False,
+            description="Stage one ABI1 helper from independently approved local GitHub Release downloads.",
+            epilog="No network, signature, service, installation or upgrade authority. No downloaded code runs.")
+        parser.add_argument("--version", required=True, action=Once, help="exact formal Release tag")
+        parser.add_argument("--arch", required=True, choices=("amd64", "arm64"), action=Once)
+        parser.add_argument("--release-directory", required=True, type=Path, action=Once,
+                            help="absolute directory with selected archive, release.json and SHA256SUMS.release")
+        parser.add_argument("--release-checksums-sha256", required=True, action=Once,
+                            help="trusted SHA-256 of the whole SHA256SUMS.release from another channel")
+        parser.add_argument("--helper-sha256", required=True, action=Once,
+                            help="helper SHA-256 independently approved for this Release and architecture")
+        parser.add_argument("--directory", required=True, type=Path, action=Once,
+                            help="absolute existing empty owned 0700 destination")
+        return parser.parse_args(argv[1:])
     if argv and argv[0] in ("from-pair", "review-install"):
         review = argv[0] == "review-install"
         pair = runpy.run_path(str(Path(__file__).with_name("verify-native-linux-pair.py")))
@@ -325,7 +413,7 @@ def parse(argv):
         epilog="Use an exclusive private Linux directory supporting O_TMPFILE and procfs. "
                "Both SHA-256 values must come from independently trusted records, not the received archive. "
                "This does not replace the controller's full bundle verification or authorize install.")
-    parser.epilog += " For a pair see from-pair --help; for read-only argv see review-install --help."
+    parser.epilog += " See from-release --help, from-pair --help, or review-install --help."
     parser.add_argument("--arch", required=True, choices=("amd64", "arm64"), action=Once)
     parser.add_argument("--bundle", required=True, type=Path, action=Once)
     parser.add_argument("--bundle-sha256", required=True, action=Once)
@@ -340,7 +428,12 @@ def main(argv=None):
     review = bool(options) and options[0] == "review-install"
     try:
         args = parse(options)
-        result = review_install(args) if review else receive(args)
+        if review:
+            result = review_install(args)
+        elif options and options[0] == "from-release":
+            result = receive_release(args)
+        else:
+            result = receive(args)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, IndexError,

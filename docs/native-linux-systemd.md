@@ -27,47 +27,17 @@ the archive, never by reading a receipt supplied alongside it.
 
 ### Check one GitHub Release bundle
 
-A Release checksum list covers all downloads. When you download one Linux
-systemd bundle, select and check just its row; do not treat errors for
-undownloaded files as evidence about this bundle. In the download directory,
-set `VERSION` to the exact Release tag (for example, `v1.2.3`), `ARCH` to
-`amd64` or `arm64`, and `TRUSTED_RELEASE_CHECKSUMS_SHA256` to the independently
-verified digest of `SHA256SUMS.release` for that tag. The Release description
-lists this digest, but reading it alongside the download does not verify the
-publisher or authorize an installation.
+Download just the selected `happy-native-VERSION-linux-ARCH.tar.gz`,
+`SHA256SUMS.release`, and `release.json` to the same absolute
+`RELEASE_DIRECTORY`. Set `VERSION` to the exact tag (for example,
+`v1.2.3`) and `ARCH` to `amd64` or `arm64`. Obtain two separate inputs
+from trusted channels, not from these downloads:
 
-```bash
-(
-  set -eu
-  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-  [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]]
-  [[ "$TRUSTED_RELEASE_CHECKSUMS_SHA256" =~ ^[0-9a-f]{64}$ ]]
-  BUNDLE_NAME="happy-native-$VERSION-linux-$ARCH.tar.gz"
-  test -f "$BUNDLE_NAME" && test ! -L "$BUNDLE_NAME" || exit 1
-  printf '%s  SHA256SUMS.release\n' "$TRUSTED_RELEASE_CHECKSUMS_SHA256" |
-    sha256sum --check --strict - >&2
-  BUNDLE_SHA256=$(
-    awk -v name="$BUNDLE_NAME" '
-      $2 == name {
-        count++
-        if (length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " name)
-          pin = $1
-      }
-      END {
-        if (count != 1 || !length(pin)) exit 1
-        print pin
-      }
-    ' SHA256SUMS.release
-  )
-  printf '%s  %s\n' "$BUNDLE_SHA256" "$BUNDLE_NAME" | sha256sum --check --strict - >&2
-  printf 'BUNDLE_SHA256=%s\n' "$BUNDLE_SHA256"
-)
-```
-
-Require success and a printed `BUNDLE_SHA256`; use the matching archive's
-absolute path as `BUNDLE`. The published checksum list supplies only the
-outer archive digest. Obtain `HELPER_SHA256` separately from the approved
-review of that exact archive, source commit/tree and architecture.
+- `TRUSTED_RELEASE_CHECKSUMS_SHA256`: the independently verified digest of
+  the complete `SHA256SUMS.release` for that tag. A digest posted alongside
+  the download does not by itself authenticate the publisher.
+- `HELPER_SHA256`: the independently approved installer helper digest
+  for the exact Release and architecture.
 
 The sealed `release.json` lists build evidence in
 `linuxInstallerHelpers.artifacts`. First verify `release.json` against its row
@@ -80,9 +50,23 @@ missing or a digest differs, stop rather than extracting or running the helper.
 
 On the receiving Linux machine, use a trusted checkout of the matching
 source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
-Select the approved `amd64` or `arm64` row for that machine. Provide an
-absolute path to the matching archive and an existing empty, exclusive
-0700 directory owned by the current user. No Go toolchain is needed here.
+Set `PRIVATE_DIR` to an absolute path to an existing empty, exclusive 0700
+directory owned by the current user. No Go toolchain or other architecture's
+archive is needed.
+
+```sh
+python3 -IBS scripts/receive-native-helper.py from-release --version "$VERSION" --arch "$ARCH" \
+  --release-directory "$RELEASE_DIRECTORY" --directory "$PRIVATE_DIR" \
+  --release-checksums-sha256 "$TRUSTED_RELEASE_CHECKSUMS_SHA256" --helper-sha256 "$HELPER_SHA256"
+```
+
+Continue only with exit 0 and `status: helper_staged_not_executed`. Set
+`BUNDLE_SHA256` to the receipt's `bundleSHA256` and `BUNDLE` to the absolute
+path of the selected archive in `RELEASE_DIRECTORY`. This receipt does not
+authorize installation or establish support for upgrading from an older build.
+
+For a private handoff with separately approved archive and helper digests,
+the direct command remains available:
 
 ```sh
 python3 -IB scripts/receive-native-helper.py --arch "$ARCH" \

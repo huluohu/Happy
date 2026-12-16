@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -175,6 +177,89 @@ class Receive(unittest.TestCase):
         with patch.dict(cli.__globals__, read_helper=replace):
             self.run_cli(args, 1)
         self.assertFalse(list(self.dest.iterdir()))
+
+
+    def release_assets(self, arch="amd64", fault=None):
+        data, self.helper = bundle(arch)
+        tag = "v1.2.3"
+        rows = []
+        for candidate in ("amd64", "arm64"):
+            archive, helper = (data, self.helper) if candidate == arch else bundle(candidate)
+            name = f"happy-native-{tag}-linux-{candidate}.tar.gz"
+            rows.append(dict(arch=candidate, bundle=name,
+                             bundleSHA256=sha(archive), helperSHA256=sha(helper)))
+            if candidate == arch:
+                self.path = self.root / name
+                self.path.write_bytes(archive)
+        files = {x["bundle"]:x["bundleSHA256"] for x in rows}
+        commit, tree = "a"*40, "b"*40
+        if fault == "source":
+            commit = "c"*40  # Both sealed records agree, the held archive does not.
+        review = dict(format="happy-native-review-v1", approved=fault == "approval",
+                      sourceCommit=commit, sourceTree=tree, artifacts=rows)
+        doc = dict(version=tag, mode="release" if fault != "preview" else "dry-run",
+                   sourceCommit=commit, sourceTree=tree, files=files, linuxInstallerHelpers=review)
+        metadata = self.root / "release.json"
+        metadata.write_text(json.dumps(doc))
+        pins = dict(files, **{"release.json":sha(metadata.read_bytes())})
+        sums = self.root / "SHA256SUMS.release"
+        sums.write_text("".join(f"{pins[name]}  {name}\n" for name in sorted(pins)))
+        if fault == "duplicate":
+            with sums.open("a") as fd:
+                fd.write(f"{pins[self.path.name]}  {self.path.name}\n")
+        sum_pin = sha(sums.read_bytes())
+        if fault == "archive":
+            self.path.write_bytes(data+b"different")
+        if fault == "manifest":
+            metadata.write_text(metadata.read_text()+" ")
+        if fault == "checksum":
+            sums.write_text(sums.read_text()+"\n")
+        if fault == "alias":
+            original = self.root / "saved-metadata"
+            metadata.rename(original)
+            metadata.symlink_to(original)
+        args = ["from-release", "--version", tag if fault != "version" else "v1.2.4",
+                "--arch", arch if fault != "architecture" else ("amd64" if arch == "arm64" else "arm64"),
+                "--release-directory", str(self.root), "--directory", str(self.dest),
+                "--release-checksums-sha256", sum_pin,
+                "--helper-sha256", sha(self.helper) if fault != "helper" else "e"*64]
+        return args[:-2] if fault == "unapproved" else args
+
+    def release_command(self, args):
+        script = Path(__file__).with_name("receive-native-helper.py")
+        return subprocess.run([sys.executable, "-IBS", str(script), *args], capture_output=True, text=True)
+
+    def test_formal_release_cli_stages_only_selected_approved_helper_without_overwrite(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                args = self.release_assets(arch)
+                first = self.release_command(args)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                row = json.loads(first.stdout)
+                self.assertEqual(row["status"], "helper_staged_not_executed")
+                self.assertEqual(row["bundleSHA256"], sha(self.path.read_bytes()))
+                self.assertEqual(row["helperSHA256"], sha(self.helper))
+                target = self.dest / "happy-native"
+                original = target.stat()
+                self.assertEqual(target.read_bytes(), self.helper)
+                self.assertEqual(original.st_mode & 0o777, 0o500)
+                self.assertEqual(list(self.dest.iterdir()), [target])
+                self.assertEqual(self.release_command(args).returncode, 1)
+                self.assertTrue(os.path.samestat(original, target.stat()))
+                target.unlink()
+                self.path.unlink()
+
+    def test_formal_release_cli_refuses_unapproved_or_changed_inputs(self):
+        for fault in ("approval", "unapproved", "preview", "version", "architecture", "source",
+                      "checksum", "manifest", "archive", "duplicate", "helper", "alias"):
+            with self.subTest(fault=fault):
+                args = self.release_assets(fault=fault)
+                result = self.release_command(args)
+                self.assertEqual(result.returncode, 2 if fault == "unapproved" else 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(list(self.dest.iterdir()))
+                if fault == "alias":
+                    (self.root/"release.json").unlink()
 
 
 if __name__ == "__main__":
