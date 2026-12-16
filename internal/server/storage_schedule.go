@@ -1478,6 +1478,18 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, cloudstorage.ErrIncomplete
 		}
 	}
+	if j.provider == cloudstorage.QuarkOwnedProvider {
+		// This isolated adapter already checked each individual download.
+		// Compare the full digest-qualified direct roster once more before
+		// publishing any file; an earlier file may move during a later read.
+		confirmed, e := readSource.List(guarded)
+		if e != nil {
+			return out, e
+		}
+		if !sameOwnedQuarkInboundRoster(rows, confirmed) {
+			return out, cloudstorage.ErrQuarkScheduleRoster
+		}
+	}
 	if !current() {
 		return out, cloudstorage.ErrScope
 	}
@@ -1541,4 +1553,23 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		return out, errStorageScheduleWrite
 	}
 	return out, e
+}
+
+// This compares only the adapter's independently verified candidates, not
+// account contents or a provider snapshot. Upstream order is not identity.
+func sameOwnedQuarkInboundRoster(initial, observed []cloudstorage.Entry) bool {
+	if len(initial) != len(observed) {
+		return false
+	}
+	still := make(map[cloudstorage.Entry]struct{}, len(initial))
+	for _, item := range initial {
+		still[item] = struct{}{}
+	}
+	for _, item := range observed {
+		if _, ok := still[item]; !ok {
+			return false
+		}
+		delete(still, item)
+	}
+	return len(still) == 0
 }
