@@ -58,6 +58,22 @@ OpenSSL。把下面变量换为已核准的本地文件路径与对应摘要，�
 40 位小写提交号，并在选中的命令加上 `--feed-commit "$FEED_COMMIT"`。它只可与明确的版本标签同用，
 不是 Happy 源码的提交号，也不代替下面的公钥和索引签名核对。
 
+准备或更换软件源前，建议先保存同一台设备的两项原始输出到工作站：
+`DEVICE_RELEASE` 是 `/etc/openwrt_release` 的内容，`DEVICE_ARCH` 在 25.12
+取 `/etc/apk/arch` 的内容，在 24.10 取 `opkg print-architecture` 的标准输出。
+可用以下命令只读核对所选源（`SERIES` 为 `25.12` 或 `24.10`，其他变量与下例相同）：
+
+```sh
+python3 -IBS prepare-feed-client.py --series "$SERIES" --arch "$arch" --channel "$channel" \
+  --device-facts "$DEVICE_RELEASE" "$DEVICE_ARCH"
+```
+
+如使用固定提交 URL，这条核对命令也要使用同一个 `--feed-commit`。
+看到 `device-feed-inputs-match no-install-authority` 只代表提供的固件系列、参考目标和包架构
+与所选源相符，工具不会验证这两份本地记录的出处、下载或验签索引，也不判断能否安装或升级。
+在下列暂存命令中加同一对 `--device-facts "$DEVICE_RELEASE" "$DEVICE_ARCH"`，
+可在读取公钥前拒绝不匹配的选择，不生成目录。未提供这对记录则不会核对设备信息。
+
 ```sh
 work=$(mktemp -d) || exit 1
 arch=x86_64   # 或 aarch64_generic

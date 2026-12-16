@@ -23,7 +23,35 @@ def approved(pair):
     return data
 
 
-def files(args):
+def check_device(args):
+    # These are operator-supplied observations, not authority or a probe of
+    # the live router. Never source openwrt_release as shell input.
+    mismatch = "device firmware or package architecture does not match the feed"
+    try:
+        release, architectures = (read_input(path, 4096).decode("ascii") for path in args.device_facts)
+    except (OSError, ValueError):
+        raise ValueError("could not read bounded device observations") from None
+    fields = {}
+    for line in release.splitlines():
+        match = re.fullmatch(r"(DISTRIB_[A-Z]+)='([ -&(-~]*)'", line)
+        require(match is not None and match[1] not in fields, mismatch)
+        fields[match[1]] = match[2]
+    target = {"x86_64": "x86/64", "aarch64_generic": "armsr/armv8"}[args.arch]
+    require(fields.get("DISTRIB_ID") == "OpenWrt" and fields.get("DISTRIB_TARGET") == target
+            and fields.get("DISTRIB_ARCH") == args.arch and re.fullmatch(
+                re.escape(args.series)+r"\.(?:0|[1-9][0-9]{0,3})", fields.get("DISTRIB_RELEASE", "")), mismatch)
+    if args.series == "25.12":
+        require(architectures == args.arch+"\n", mismatch)
+    else:
+        seen = {}
+        for line in architectures.splitlines():
+            match = re.fullmatch(r"arch ([a-z0-9_]+) ([1-9][0-9]{0,5})", line)
+            require(match is not None and match[1] not in seen, mismatch)
+            seen[match[1]] = match[2]
+        require(set(seen) - {"all", "noarch"} == {args.arch}, mismatch)
+
+
+def feed_base(args):
     channel = args.channel
     require(channel == "stable" or (feed["VERSION"].fullmatch(channel) and len(channel) <= 11
                                      and max(map(int, channel[1:].split("."))) in range(1, 10000)),
@@ -33,7 +61,10 @@ def files(args):
         require(channel != "stable" and re.fullmatch(r"[0-9a-f]{40}", args.feed_commit)
                 and args.feed_commit != "0"*40, "--feed-commit requires a full lowercase feed SHA and explicit version")
         ref = args.feed_commit
-    base = f"https://raw.githubusercontent.com/huluohu/Happy/{ref}/{channel}/{args.series}/{args.arch}"
+    return f"https://raw.githubusercontent.com/huluohu/Happy/{ref}/{channel}/{args.series}/{args.arch}"
+
+
+def files(args, base):
     if args.series == "25.12":
         require(args.apk and args.index and not args.ipk, "25.12 requires only --apk and --index")
         apk, index = approved(args.apk), approved(args.index)
@@ -76,10 +107,21 @@ def main():
     parser.add_argument("--feed-commit", action=once, help="full feed Git commit, only with a versioned --channel")
     for role in ("apk", "index", "ipk"):
         parser.add_argument("--"+role, action=once, nargs=2, metavar=("PUBLIC_KEY", "APPROVED_SHA256"))
-    parser.add_argument("--output", action=once, type=Path, required=True)
+    parser.add_argument("--device-facts", action=once, type=Path, nargs=2,
+                        metavar=("OPENWRT_RELEASE", "PACKAGE_ARCH_OBSERVATION"))
+    parser.add_argument("--output", action=once, type=Path,
+                        help="stage client files; omit with --device-facts for a read-only match")
     args = parser.parse_args()
     try:
-        stage(args.output, files(args))
+        base = feed_base(args)
+        require(args.output is not None or (args.device_facts and not (args.apk or args.index or args.ipk)),
+                "supply --output to stage files, or --device-facts without key arguments")
+        if args.device_facts:
+            check_device(args)
+        if args.output is None:
+            print("device-feed-inputs-match no-install-authority")
+        else:
+            stage(args.output, files(args, base))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 
