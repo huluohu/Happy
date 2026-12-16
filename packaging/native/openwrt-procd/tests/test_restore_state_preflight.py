@@ -327,6 +327,18 @@ stat() { command stat "$@" | sed 's/^[0-9]*:[0-9]*:/0:0:/'; }
 timeout() { [ "$QA_ACTIVATION" != registered ] && echo '{}'; }
 sleep() { :; }
 """)
+                if strict:
+                    fixture_reader = root/"ipk-reader-fixture.sh"
+                    approved_uci = hashlib.sha256(prepared.stdout).hexdigest()
+                    approved_reader = hashlib.sha256((SCRIPT.parent/"files/openwrt-split-uci.uc").read_bytes()).hexdigest()
+                    put("ipk-reader-fixture.sh", f"""
+[ "$1" = - ] && [ "$HAPPY_OPENWRT_REQUIRE_ENABLED" = plan ] || exit 21
+[ "$HAPPY_OPENWRT_ENDPOINT" = 17007:https ] || exit 22
+[ "$(sha256sum <&3 | cut -d ' ' -f 1)" = {approved_uci} ] || exit 23
+[ "$(sha256sum | cut -d ' ' -f 1)" = {approved_reader} ] || exit 24
+printf '%s\\n' 'split {APP} {FILES}'
+""".encode())
+                    simulated = simulated.replace(b"/usr/bin/ucode -", f"/bin/sh {fixture_reader} -".encode())
                 source = source.replace(pin, hashlib.sha256(simulated).hexdigest())
                 if fault == "bad-checker":
                     simulated += b"# changed\n"
@@ -341,7 +353,8 @@ sleep() { :; }
                 put("etc/openwrt_release", release.encode())
                 records = ("opkg",) if fault == "missing-row" else ("opkg", "happy")
                 put("usr/lib/opkg/status", "".join(
-                    f"Package: {pkg}\nVersion: {version}\nStatus: install ok installed\nArchitecture: {abi}\n\n"
+                    f"Package: {pkg}\nVersion: {'1.2.4-r0' if pkg == 'happy' and fault == 'wrong-version' else version}"
+                    f"\nStatus: install ok installed\nArchitecture: {abi}\n\n"
                     for pkg in records).encode())
                 (root/"var/lock").mkdir(parents=True)
                 init = put("etc/init.d/happy", b"not executable", 0o755)
@@ -353,7 +366,14 @@ sleep() { :; }
                     manifest = ""
                 if fault == "wrong-init":
                     init = "0"*64
-                args = ["--first-ipk", target, version, args[-1], init, reader, manifest, APP, FILES]
+                if strict:
+                    args = ["--verify-disabled-restore-ipk", target, version, args[-1], init, reader, manifest,
+                            APP, FILES, "17007", approved_uci]
+                    if fault in ("ipk-config-merge", "ipk-init-merge"):
+                        key = "etc/config/happy-opkg" if fault == "ipk-config-merge" else "etc/init.d/happy-opkg"
+                        put(key, b"unresolved operator fixture")
+                else:
+                    args = ["--first-ipk", target, version, args[-1], init, reader, manifest, APP, FILES]
                 if fault == "short":
                     args.pop()
                 source = source.replace("apk() {", "apk() { return 77;")
@@ -388,6 +408,8 @@ sleep() { :; }
                     unresolved.parent.chmod(0o700)
                 else:
                     self.assertEqual(unresolved.read_bytes(), b"unresolved operator fixture")
+            if fault in ("ipk-config-merge", "ipk-init-merge"):
+                self.assertEqual((root/key).read_bytes(), b"unresolved operator fixture")
             if strict:
                 expected = b"opaque fixture index"
                 if index_bytes is not None:
@@ -634,6 +656,24 @@ sleep() { :; }
                     self.assertEqual(r.returncode, 1, r.stdout)
                     self.assertEqual(r.stdout, "")
                     self.assertIn("mount identities changed", r.stderr)
+
+    def test_ipk_disabled_restore_binds_installed_package_config_and_both_mounts(self):
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                got = self.invoke(recover=True, strict=True, ipk=True, elf="exact", arch=arch)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertIn("Approved disabled HTTPS settings and ELF match.", got.stdout)
+                self.assertIn("split-recovery", got.stdout)
+            for fault in ("wrong-version", "wrong-target", "other-os", "bad-checker", "wrong-init",
+                          "ipk-config-merge", "ipk-init-merge", "other-copy", "late-ipk",
+                          "files-remount-on-hash", "files-uuid-on-hash"):
+                with self.subTest(arch=arch, fault=fault):
+                    got = self.invoke(fault, recover=True, strict=True, ipk=True, elf="exact", arch=arch)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""), (got.stdout, got.stderr))
+            for role in ("app", "files"):
+                with self.subTest(arch=arch, remount=role):
+                    got = self.invoke(recover=True, strict=True, ipk=True, elf="exact", arch=arch, remount=role)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""), (got.stdout, got.stderr))
 
     def test_explicit_ipk_first_owner_requires_package_and_two_empty_roots(self):
         for arch in ("x86_64", "aarch64"):

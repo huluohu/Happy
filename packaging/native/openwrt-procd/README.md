@@ -1042,6 +1042,21 @@ sh ./check-installed-ipk.sh "$TARGET" "$OLD_PACKAGE_VERSION" \
 不要改用其他布局或将默认六参数检查当作配置核验。此处不检查实际挂载、TLS 材料或
 应用状态格式。启动前仍须核准目标版本的状态兼容性，并使用对应的存储与 HTTPS 检查。
 
+**双盘（24.10.8）**：如果还需同时核对原应用盘、用户文件盘及恢复的登记，在停服、取消自启后使用
+同版可信目录中的两个检查器。以下六项包参数来自独立验过的目标 IPK（包括从受信源取得并验证的原发布 ELF），
+其余为批准的原 UUID、端口和停用副本摘要：
+
+```sh
+sh ./check-first-install.sh --verify-disabled-restore-ipk "$TARGET" "$PACKAGE_VERSION" \
+  "$APPROVED_ELF_SHA256" "$APPROVED_INSTALLED_INIT_SHA256" "$APPROVED_READER_SHA256" \
+  "$APPROVED_INSTALLED_MANIFEST_SHA256" "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" \
+  "$PORT" "$DISABLED_SHA256"
+```
+
+此模式核对已装 IPK、停用 UCI、独立的原 ext4 挂载和既有文件库登记的元数据。遇到
+`happy-opkg` 冲突、包版本或程序不一致、两盘缺失、挂载变化等情况时保持停用。不会写盘、执行包管理器、
+启动或回滚；不判断旧程序能否读取新状态数据，也不确认文件内容完整。
+
 ## 生成候选
 
 从同一干净的 Git 检出构建。安装项目 `.node-version` 指定的 Node、`scripts/web_build_sbom.py` 固定的 npm 和

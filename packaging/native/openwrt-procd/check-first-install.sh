@@ -282,16 +282,26 @@ ipk_check() (
 	code=$(dd if=./check-installed-ipk.sh bs=16385 count=1 2>/dev/null && echo .) || exit 1
 	code=${code%.}
 	hash=$(printf %s "$code" | sha256sum) || exit 1
-	[ "${hash%% *}" = 7a4a601fa168492587c474c23c9d17330db170c5ca8bca5c6a75a89a18f597bb ] &&
-		sh -c "$code" ipk "$ipk" "$ver" "$elf" "$init" "$reader" "$manifest" >/dev/null
+	[ "${hash%% *}" = 7a4a601fa168492587c474c23c9d17330db170c5ca8bca5c6a75a89a18f597bb ] || exit 1
+	if [ -n "$pin" ]; then
+		set -- --disabled-https "$pin" "$port" "$1" "$2"
+	else
+		set --
+	fi
+	sh -c "$code" ipk "$ipk" "$ver" "$elf" "$init" "$reader" "$manifest" "$@" >/dev/null
 )
 
-elf= pin= ipk=
+elf= pin= ipk= port= approved_restore=no
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
-elif [ "${1:-}" = --first-ipk ]; then
-	[ "$#" = 9 ] || refuse 'expected eight IPK arguments'
+elif [ "${1:-}" = --first-ipk ] || [ "${1:-}" = --verify-disabled-restore-ipk ]; then
+	if [ "$1" = --verify-disabled-restore-ipk ]; then
+		[ "$#" = 11 ] || refuse 'expected package approvals, APP_UUID FILES_UUID PORT UCI_SHA256'
+		approved_restore=yes check_mode=split-recovery port=${10} pin=${11}
+	else
+		[ "$#" = 9 ] || refuse 'expected eight IPK arguments'
+	fi
 	ipk=$2 ver=$3 init=$5 reader=$6 manifest=$7
 	case "$ipk" in
 		linux-amd64) abi=x86_64; em='\0076' ;;
@@ -301,12 +311,14 @@ elif [ "${1:-}" = --first-ipk ]; then
 	set -- "$8" "$9" "$4"
 elif [ "${1:-}" = --verify-disabled-restore ]; then
 	[ "$#" = 6 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256'
-	check_mode=split-recovery
-	port=$4 pin=$5 elf=$6
+	approved_restore=yes check_mode=split-recovery port=$4 pin=$5 elf=$6
+	set -- "$2" "$3" "$elf"
+fi
+if [ "$approved_restore" = yes ]; then
 	case "$port" in ''|0*|*[!0-9]*) refuse 'invalid port';; esac
+	case "$pin" in *[!0-9a-f]*) refuse 'invalid restore digest';; esac
 	[ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] &&
 		[ "${#pin}" = 64 ] || refuse 'invalid restore approvals'
-	set -- "$2" "$3" "$elf"
 fi
 if [ "$#" = 3 ] && { [ "$check_mode" = first-install ] || [ -n "$pin" ]; }; then
 	elf=$3
@@ -317,7 +329,7 @@ fi
 [ "$(id -u)" = 0 ] || refuse 'administrator required'
 command -v stat >/dev/null || refuse 'install coreutils-stat'
 if [ -n "$ipk" ]; then
-	ipk_check || refuse 'IPK check failed'
+	ipk_check "$@" || refuse 'IPK check failed'
 else
 	release=$(read_stock_release) || refuse 'invalid stock release metadata'
 	compiled_arch=$(apk --network=no --print-arch) || refuse 'cannot read APK arch'
@@ -340,7 +352,7 @@ timeout -k 1 1 /bin/sh -c : >/dev/null 2>&1 || refuse 'working coreutils-timeout
 [ "$(stat -c '%u:%g:%a' /usr/sbin/happy)" = 0:0:755 ] || refuse 'invalid installed Happy binary ownership'
 [ -z "$elf" ] || elf_before=$(elf_stamp "$elf") || refuse 'installed Happy differs from approved ELF or target'
 if [ "$check_mode" = split-recovery ]; then
-	[ -z "$pin" ] || check_restore_apk_merges || exit 1
+	[ -z "$pin" ] || [ -n "$ipk" ] || check_restore_apk_merges || exit 1
 	uci_id=$(receipt "$1" "$2") || refuse 'restored UCI does not match approval'
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
@@ -400,7 +412,7 @@ mounts_ok() {
 mounts_ok
 if [ -n "$elf" ]; then
 	[ "$(elf_stamp "$elf")" = "$elf_before" ] || refuse 'installed Happy ELF changed during preflight'
-	[ -z "$ipk" ] || ipk_check || refuse 'IPK recheck failed'
+	[ -z "$ipk" ] || ipk_check "$@" || refuse 'IPK recheck failed'
 	blocks_ok "$@"
 fi
 if [ "$check_mode" = split-recovery ]; then
@@ -410,7 +422,7 @@ if [ "$check_mode" = split-recovery ]; then
 	roots
 	mounts_ok
 	if [ -n "$pin" ]; then
-		check_restore_apk_merges || exit 1
+		[ -n "$ipk" ] || check_restore_apk_merges || exit 1
 		printf 'Approved disabled HTTPS settings and ELF match.\n'
 	fi
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
