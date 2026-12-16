@@ -149,6 +149,72 @@ async function render(
     }),
   );
 }
+test("a stopped STUN profile reopens passively and its saved status does not deny an earlier loopback Binding", async (t) => {
+  const paths: string[] = [];
+  const host = harness(async (path) => {
+    paths.push(path);
+    throw Error(
+      "saved configuration and historical receipts must not start a probe",
+    );
+  });
+  const fixture = {
+    ...job,
+    id: "c".repeat(48),
+    planId: "d".repeat(48),
+    digest: "e".repeat(64),
+    version: 4,
+    service: config.name,
+  };
+  const interrupted = {
+    ...fixture,
+    id: "a".repeat(48),
+    planId: "b".repeat(48),
+    digest: "f".repeat(64),
+    status: "unknown",
+    code: "interrupted",
+    stun: undefined,
+  };
+  const reopened = {
+    version: 5,
+    identityVersion: 1,
+    canWrite: true,
+    writeBlocked: false,
+    sessionStamp: "1".repeat(64),
+    ownerStamp: "2".repeat(64),
+    services: [{ ...config, enabled: false }],
+    jobs: [fixture, interrupted],
+  };
+  const mounted = host.mount("StunView.vue", {
+    locale: "en",
+    active: true,
+    blocked: false,
+    recovery: null,
+    state: reopened,
+  });
+  t.after(() => mounted.app.unmount());
+  await flush();
+  const text = () =>
+    host
+      .nodes()
+      .map((n) => n.text ?? "")
+      .join(" ");
+  assert.ok(text().includes("Configuration disabled"));
+  assert.ok(text().includes("127.0.0.1:23456"));
+  assert.equal(host.id("stun-probe-" + config.name).props.disabled, true);
+  assert.ok(!host.nodes().some((n) => n.props["data-stun-cancel"]));
+  mounted.props.state = {
+    ...reopened,
+    version: 6,
+    services: [config],
+  };
+  await flush();
+  assert.ok(text().includes("127.0.0.1:23456"));
+  assert.doesNotMatch(text(), /Configured · server not contacted/);
+  assert.match(text(), /Configuration saved · manual checks only/);
+  assert.equal(host.id("stun-probe-" + config.name).props.disabled, false);
+  assert.deepEqual(paths, []);
+});
+
 test("actual STUN editor uses passive defaults, native controls and six locale boundaries; scoped viewers have reads only", async () => {
   for (const locale of preferences.locales) {
     const html = await render(locale, true);

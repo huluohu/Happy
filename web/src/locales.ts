@@ -1808,12 +1808,12 @@ const rows = {
     "Ŝalti agordon (sen kontakto)",
   ],
   stun_configured: [
-    "已配置 · 未联系服务器",
-    "已設定 · 未聯絡伺服器",
-    "已設 · 未發報",
-    "Configured · server not contacted",
-    "Configuré · serveur non contacté",
-    "Agordita · servilo ne kontaktita",
+    "配置已保存 · 仅手动检查",
+    "設定已儲存 · 僅手動檢查",
+    "設定已存 · 惟手驗",
+    "Configuration saved · manual checks only",
+    "Configuration enregistrée · vérifications manuelles uniquement",
+    "Agordo konservita · nur manaj kontroloj",
   ],
   stunDisabled: [
     "配置已禁用",
