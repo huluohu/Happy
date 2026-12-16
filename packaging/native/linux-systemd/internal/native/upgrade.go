@@ -218,6 +218,20 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 		mediaRefused(e)
 		return out, e
 	}
+	// Matching the registration alone does not prove the still-stopped
+	// application tree is the one copied and verified before manager reload.
+	finalInventory, e := c.InventoryData()
+	if e == nil {
+		e = ctx.Err()
+	}
+	if e != nil {
+		out.Code = "upgrade_stopped_inventory_unverified"
+		return out, errors.Join(errors.New(out.Code), e)
+	}
+	if !sameInventory(finalInventory, inv) {
+		out.Code = "upgrade_stopped_inventory_changed"
+		return out, errors.New(out.Code)
+	}
 	tx.SelectedRelease = tx.NewRelease
 	receipt.Release = tx.NewRelease
 	receipt.UnitSHA256 = tx.NewUnitSHA256
