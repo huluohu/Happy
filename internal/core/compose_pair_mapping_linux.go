@@ -142,7 +142,7 @@ func (g *Gateway) ManageComposePairMapping(p Principal, in ComposeMappingCommand
 	}
 	g.state.Schema, g.state.FrontendPairRenewal = next.Schema, row
 	n.sites[n.pairApex].config.Mapping, n.pairMappingInfo = path, info
-	n.control.mapping.Store(pairMappingPending)
+	n.control.mapping.Store(nil)
 	out.Renewal = g.pairRenewalStatusLocked()
 	return out, nil
 }

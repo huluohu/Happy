@@ -100,10 +100,15 @@ type frontendRenewalControl struct {
 	done      chan struct{}
 	uncertain bool
 	phase     atomic.Uint32
-	mapping   atomic.Uint32
+	mapping   atomic.Pointer[frontendPairMappingObservation]
 	handoff   atomic.Pointer[frontendRemoteObservation]
 	remoteMu  sync.Mutex
 	revoked   atomic.Bool
+}
+
+type frontendPairMappingObservation struct {
+	leaf  [32]byte
+	phase string
 }
 
 type frontendRemoteObservation struct {
@@ -151,13 +156,6 @@ func (n *nativeSharedTLS) pairControlBinding(remote *[32]byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-const (
-	pairMappingPending uint32 = iota
-	pairMappingCurrent
-	pairMappingRefused
-	pairMappingUncertain
-)
-
 func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous string) {
 	s := n.sites[n.pairApex]
 	if s.config.Mapping == "" {
@@ -168,15 +166,20 @@ func (n *nativeSharedTLS) publishPairMapping(ctx context.Context, previous strin
 		return e == nil && n.pairMappingInfo != nil && os.SameFile(info, n.pairMappingInfo) &&
 			info.IsDir() && info.Mode().Perm() == 0700 && n.paired.unchanged(ctx)
 	}
+	// This worker also owns leaf activation. Bind the mapping receipt to
+	// this leaf, because a status read may see the next leaf before mapping.
+	s.tls.mu.RLock()
+	leaf := s.tls.leaf
+	s.tls.mu.RUnlock()
 	err := publishNativeACMEPair(ctx, s.config.Mapping, s.config.TLSInput, s.config.Host, previous, s.tls, allowed)
+	phase := "refused"
 	switch {
 	case err == nil:
-		n.control.mapping.Store(pairMappingCurrent)
+		phase = "current"
 	case err.Error() == "frontend_acme_mapping_durability_unknown":
-		n.control.mapping.Store(pairMappingUncertain)
-	default:
-		n.control.mapping.Store(pairMappingRefused)
+		phase = "unknown"
 	}
+	n.control.mapping.Store(&frontendPairMappingObservation{leaf: leaf, phase: phase})
 }
 
 // A managed Compose activation belongs to the private application-data
@@ -311,8 +314,9 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 	}
 	leaf := n.sites[n.pairApex].tls
 	leaf.mu.RLock()
-	s.ActiveLeafSHA256 = hex.EncodeToString(leaf.leaf[:])
+	activeLeaf := leaf.leaf
 	leaf.mu.RUnlock()
+	s.ActiveLeafSHA256 = hex.EncodeToString(activeLeaf[:])
 	switch {
 	case c.uncertain || g.state.WriteBlocked || n.ctx.Err() != nil:
 		s.Phase = "unknown"
@@ -336,15 +340,9 @@ func (g *Gateway) pairRenewalStatusLocked() *FrontendPairRenewalStatus {
 		case !s.Enabled:
 			s.MappingPhase = "paused"
 		default:
-			switch c.mapping.Load() {
-			case pairMappingCurrent:
-				s.MappingPhase = "current"
-			case pairMappingRefused:
-				s.MappingPhase = "refused"
-			case pairMappingUncertain:
-				s.MappingPhase = "unknown"
-			default:
-				s.MappingPhase = "pending"
+			s.MappingPhase = "pending"
+			if seen := c.mapping.Load(); seen != nil && seen.leaf == activeLeaf {
+				s.MappingPhase = seen.phase
 			}
 		}
 	}
