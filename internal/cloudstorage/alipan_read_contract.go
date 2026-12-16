@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"slices"
 	"strings"
 	"time"
 )
@@ -200,10 +199,29 @@ func (c *alipanReadContract) List(ctx context.Context) (Catalog, error) {
 		return Catalog{}, err
 	}
 	after, err := c.scan(ctx)
-	if err != nil || ctx.Err() != nil || !slices.Equal(before.Entries, after.Entries) {
+	if err != nil || ctx.Err() != nil || !sameOfficialAlipanRoster(before.Entries, after.Entries) {
 		return Catalog{}, ErrIncomplete
 	}
 	return after, nil
+}
+
+// Each scan already rejects repeated IDs and out-of-directory rows. The
+// provider's page order is not a revision: compare all reviewed Entry fields
+// by ID, but retain the second successful scan's order for callers.
+func sameOfficialAlipanRoster(before, after []Entry) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	byID := make(map[string]Entry, len(before))
+	for _, row := range before {
+		byID[row.ID] = row
+	}
+	for _, row := range after {
+		if original, ok := byID[row.ID]; !ok || original != row {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *alipanReadContract) scan(ctx context.Context) (Catalog, error) {

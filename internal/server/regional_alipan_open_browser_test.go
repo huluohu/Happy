@@ -51,6 +51,7 @@ type ownedAlipanOpen struct {
 	bodyBarrier                                                                        atomic.Pointer[alipanReadBarrier]
 	reviewed                                                                           string
 	links                                                                              atomic.Int32
+	rosterMode, rosterReads                                                            atomic.Int32
 	replaced                                                                           atomic.Bool
 	calls, bytes, exchanges                                                            atomic.Int32
 	wrongAccount, wrongScope, badPage, badBody, badOrigin, missingHash, movedAfterBody atomic.Bool
@@ -177,11 +178,30 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 				fail()
 				return
 			}
+			child := map[string]any{"drive_id": alipanOpenDrive, "file_id": "owned-child", "parent_file_id": alipanOpenFolder, "type": "folder", "name": "second-page-anchor"}
+			mode := f.rosterMode.Load()
 			switch in["marker"] {
 			case nil:
-				response(map[string]any{"items": []any{map[string]any{"drive_id": alipanOpenDrive, "file_id": "owned-child", "parent_file_id": alipanOpenFolder, "type": "folder", "name": "second-page-anchor"}}, "next_marker": "owned-next"})
+				if mode != 0 && f.rosterReads.Add(1)%2 == 0 {
+					row := file()
+					if mode == 2 {
+						row["updated_at"] = "2026-12-07T00:00:00.000Z"
+					}
+					response(map[string]any{"items": []any{row}, "next_marker": "owned-reversed"})
+					return
+				}
+				response(map[string]any{"items": []any{child}, "next_marker": "owned-next"})
 			case "owned-next":
 				response(map[string]any{"items": []any{file()}, "next_marker": ""})
+			case "owned-reversed":
+				if mode == 4 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if mode == 3 {
+					child = file()
+				}
+				response(map[string]any{"items": []any{child}, "next_marker": ""})
 			default:
 				fail()
 			}
@@ -391,6 +411,8 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 		t.Fatal("expected identical listing with different authorization")
 	}
 
+	// Each complete read is valid, but a different row may lead its first page.
+	f.rosterMode.Store(1)
 	t.Run("list-pins-original-authorization", func(t *testing.T) {
 		list := func(folders, revisions []string, want int) []byte {
 			t.Helper()
@@ -432,8 +454,8 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 		}
 		var cat cloudstorage.Catalog
 		if json.Unmarshal(list([]string{alipanOpenFolder}, []string{fresh}, http.StatusOK), &cat) != nil ||
-			cat.Coverage != cloudstorage.AuthorizedSubset || len(cat.Entries) != 2 || (cat.Entries[0] != row && cat.Entries[1] != row) || f.calls.Load() <= before {
-			t.Fatal("current approved roster did not return the unchanged two pages")
+			cat.Coverage != cloudstorage.AuthorizedSubset || len(cat.Entries) != 2 || cat.Entries[0] != row || cat.Entries[1].ID != "owned-child" || f.rosterReads.Load() != 2 || f.calls.Load() <= before {
+			t.Fatal("current approved roster did not return both pages in the second scan's order")
 		}
 	})
 	wire := func(revision string) map[string]any {
@@ -485,6 +507,16 @@ func TestOfficialAlipanPinnedDownloadHTTPS(t *testing.T) {
 	if !check(request(fresh), 200) || string(call("download", row, 200)) != alipanOpenBody || f.bytes.Load() != 2 {
 		t.Fatal("fresh or legacy body")
 	}
+	links, reads := f.links.Load(), f.bytes.Load()
+	for i, name := range []string{"changed-version", "duplicate-id", "second-page-failed"} {
+		t.Run(name, func(t *testing.T) {
+			f.rosterMode.Store(int32(i + 2))
+			if !check(request(fresh), 409) || f.links.Load() != links || f.bytes.Load() != reads {
+				t.Fatal("unverified roster reached signed link or byte host")
+			}
+		})
+	}
+	f.rosterMode.Store(1)
 	barrier := &alipanReadBarrier{make(chan struct{}), make(chan struct{})}
 	defer close(barrier.resume)
 	f.bodyBarrier.Store(barrier)

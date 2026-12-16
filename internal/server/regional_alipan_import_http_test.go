@@ -72,6 +72,9 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := configureOwnedAlipanOpen(t, s)
+	// Real reauthorization and import must survive a harmless reorder between
+	// the two complete pages, without relaxing the reviewed bytes or target.
+	f.rosterMode.Store(1)
 	h.Config.Handler = s
 	h.StartTLS()
 	client := h.Client()
