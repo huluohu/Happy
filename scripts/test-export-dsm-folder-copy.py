@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import pwd
 import runpy
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +20,7 @@ dsm = runpy.run_path(str(TOOL))
 native = runpy.run_path(str(HERE/"test-stage-native-folder-copy.py"))
 bridge = runpy.run_path(str(HERE/"export-dsm-folder-copy.py"))
 sha = dsm["sha"]
+run_cli = subprocess.run
 
 
 def ident(path):
@@ -101,6 +104,67 @@ class Export(unittest.TestCase):
         self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"])
         manifest = self.stage.emit()
         self.stage.receive(manifest, True)
+
+    def original_v1_receipt(self):
+        legacy = {k:v for k,v in self.rec.items() if k != "members"}
+        legacy["format"] = "happy-dsm-stopped-pair-v1"
+        raw = dsm["canonical"](legacy)
+        (self.src/"receipt.json").write_bytes(raw)
+        self.args.update(receipt_sha256=sha(raw), confirm="export-private-media-v1")
+
+    def v1_cli(self, ok=False, **changes):
+        argv = [part for k,v in {**self.args, **changes}.items() for part in ("--"+k.replace("_","-"), v)]
+        if changes.get("emit_pending_review"):
+            self.assertEqual(argv.pop(), "1")
+        # Only substitute the absent DSM account name in this synthetic setup.
+        bootstrap = """
+import os, pwd, runpy, sys
+pwd.getpwnam = lambda account: pwd.getpwuid(os.getuid())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = run_cli([sys.executable, "-IBS", "-c", bootstrap,
+                                 str(HERE/"export-dsm-folder-copy.py"), *argv], env={},
+                                capture_output=True, timeout=12)
+        self.assertEqual(result.returncode, 0 if ok else 1, (result.stdout, result.stderr))
+        for hidden in (self.copy.original, self.copy.binding["owner"], str(self.src)):
+            self.assertNotIn(hidden.encode(), result.stdout+result.stderr)
+        return json.loads(result.stdout)
+
+    def test_export_original_v1_media_to_existing_receiver(self):
+        self.distinct()
+        self.original_v1_receipt()
+        original = self.snapshot(self.src)
+        result = self.v1_cli(True)
+        self.assertEqual(result["status"], "offline_media_exported")
+        self.assertEqual(result["sourceReceiptSHA256"], self.args["receipt_sha256"])
+        target = self.dest/"offline-media"
+        self.assertEqual({p.name for p in target.iterdir()}, {dsm["REG"], "media.tgz"})
+        self.assertEqual((target/dsm["REG"]).read_bytes(), self.copy.registration.read_bytes())
+        self.assertEqual(result["mediaSHA256"], sha((target/"media.tgz").read_bytes()))
+        self.stage.args.update(copy=str(target), media_sha256=result["mediaSHA256"])
+        self.stage.receive(self.stage.emit(), True)
+        self.v1_cli()  # No overwrite or retry into the existing destination.
+        self.assertEqual(self.snapshot(self.src), original)
+
+    def test_v1_export_never_crosses_receipt_approval_or_corrupted_archive(self):
+        self.distinct()
+        self.v1_cli(confirm="export-private-media-v1")  # V2 is not V1.
+        self.original_v1_receipt()
+        self.v1_cli(confirm="export-private-media-v2")  # V1 is not V2.
+        self.v1_cli(emit_pending_review="1")
+        for pin in ("tool_sha256", "binary_sha256", "registration_sha256", "receipt_sha256"):
+            with self.subTest(pin=pin):
+                self.v1_cli(**{pin: "0"*64})
+        self.v1_cli(original_media_root="/incorrect-original")
+        for name in ("app.tar", "media.tar", "receipt.json"):
+            with self.subTest(file=name):
+                path = self.src/name
+                raw = path.read_bytes()
+                path.write_bytes(raw[:-1]+b"x")
+                self.v1_cli()
+                path.write_bytes(raw)
+                self.assertEqual(list(self.dest.iterdir()), [])
 
     def stage_for_check(self, same_device=False):
         self.distinct()

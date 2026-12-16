@@ -772,11 +772,11 @@ restore authority carries over. On any uncertainty preserve the private
 `.cold-v2.incomplete` or `cold-v2` directory; a final sync may fail after
 publication. Do not adopt leftovers or retry in place.
 
-### Export only the V2 file library for offline review
+### Export only the file library for offline review
 
 If the original owner has explicitly authorized this export, use the same
 stopped, non-root Happy package account, original private backup parent
-and independently retained V2 approvals above. Work from an independently
+and independently retained approvals for that original V1 or V2 backup. Work from an independently
 reviewed source tree containing the exporter and its matching
 `packaging/native/synology/backup-pair.py`; supply the reviewed digest of
 that **tool**, never one selected by the backup. Approve the exact original
@@ -796,6 +796,13 @@ the directory ID with `stat -c '%d:%i'` and keep it quiescent.
   --private-parent "$EXPORT_PARENT" --private-parent-id "$EXPORT_PARENT_ID" \
   --confirm export-private-media-v2
 ```
+
+For an original V1 pair, use the original V1 receipt digest instead of
+`V2_RECEIPT_SHA256` and use `--confirm export-private-media-v1`. The tool
+checks both original archives and the source approvals before producing the
+same two media-only files on the separate private filesystem. V1 cannot use
+the V2 pending, finish or staged-review modes. If a V1 attempt is interrupted,
+preserve the output for private inspection; do not retry into that directory.
 
 Only after `offline_media_exported`, retain the printed SHA-256 values
 separately. The new `offline-media/` contains the original confidential

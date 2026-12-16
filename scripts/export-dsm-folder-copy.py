@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Convert reviewed DSM V2 media only to a private offline Happy folder-copy pair.
+"""Convert reviewed DSM media only to a private offline Happy folder-copy pair.
+
+Use --confirm export-private-media-v1 for an original approved V1 pair.
+V1 supports new exports only, not the V2 interrupted or staged-review modes.
 
 For interrupted exports, opt in to --emit-pending-review before exporting;
 keep its stderr directory ID and digest independently. If only the complete
@@ -296,17 +299,20 @@ def main(argv=None):
         finish = args.confirm == "finish-private-media-v2"
         inspect = args.confirm == "inspect-final-media-v2"
         staged = args.confirm == "check-staged-media-v2"
+        legacy = args.confirm == "export-private-media-v1"
         need(all((v is not None) == staged for v in (args.staged_media, args.staged_media_id,
                   args.staged_mount_id, args.reader, args.reader_sha256)))
         need((args.private_parent is None) == (args.private_parent_id is None) == staged)
-        need((finish or inspect or staged or args.confirm == "export-private-media-v2") and str(Path(args.pair)) == args.pair
+        need((finish or inspect or staged or legacy or args.confirm == "export-private-media-v2")
+             and str(Path(args.pair)) == args.pair
              and (args.pending_id is not None) == (args.pending_review_sha256 is not None) == finish
              and (args.expected_final_id is not None) == inspect
-             and args.emit_pending_review <= int(not (finish or inspect or staged)))
+             and args.emit_pending_review <= int(not (finish or inspect or staged or legacy)))
         need(args.native_readback <= int(staged))
         if args.native_readback:
             challenge = native_readback()
-        cold = argparse.Namespace(mode="verify-cold-v2", output=[args.pair], parent_id=[args.parent_id],
+        cold = argparse.Namespace(mode="verify-cold-v1" if legacy else "verify-cold-v2",
+                                  output=[args.pair], parent_id=[args.parent_id],
                                   registration_sha256=[args.registration_sha256], binary_sha256=[args.binary_sha256],
                                   receipt_sha256=[args.receipt_sha256], tool_sha256=[args.tool_sha256],
                                   lifecycle_sha256=[])

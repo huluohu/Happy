@@ -317,7 +317,7 @@ def verify_cold(args, candidates=None, journal=None, *, product=None, export_med
                  and all(stamp(p.lstat()) == value for p, value in seen.items()))
         check()
         if export_media is not None:
-            need(args.mode == "verify-cold-v2" and candidates is None and journal is None)
+            need(args.mode in ("verify-cold-v1", "verify-cold-v2") and candidates is None and journal is None)
             # Retain locks; expose only registration and the held media stream.
             with os.fdopen(os.open(base/"media.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as media:
                 need(stamp(os.fstat(media.fileno())) == seen[output/"media.tar"])
