@@ -434,6 +434,14 @@ for (const mode of [
           mounted.props.locale = locale;
           await flush();
           assert.ok(node("setup-reader-note")?.text, locale);
+          const prepare = node("setup-prepare")!.text!;
+          for (const variable of [
+            "SMB_PROFILE",
+            "HAPPY_APP_DATA",
+            "HAPPY_HTTPS_LISTEN",
+          ]) {
+            assert.ok(prepare.includes(variable), locale + ": " + variable);
+          }
         }
         for (const value of ["2", "3", "2", "1", "4", "1"]) {
           await input("setup-digest", digest);
