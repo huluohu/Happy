@@ -32,29 +32,43 @@ type Reference115WriteResult struct {
 }
 
 func runReference115Create(ctx context.Context, j reference115AttemptJournal, peer reference115WritePeer, a reference115Attempt, data []byte) Reference115WriteResult {
+	out, _ := runReference115CreateWithGrant(ctx, j, peer, a, data)
+	return out
+}
+
+// Preserve the write receipt independently of a confirmed expired grant.
+// Missing or unrelated replies do not establish that either expired or failed.
+func runReference115CreateWithGrant(ctx context.Context, j reference115AttemptJournal, peer reference115WritePeer, a reference115Attempt, data []byte) (Reference115WriteResult, error) {
 	out := Reference115WriteResult{Name: a.Name, State: "not-started"}
 	if j == nil || !j.current() || peer == nil || !a.valid() || ctx.Err() != nil || len(data) != a.Size {
-		return out
+		return out, nil
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != a.Digest {
-		return out
+		return out, nil
 	}
 	out.State = "unknown"
 	// No retry if allocation, callback, or publication might have happened.
 	if j.reserve(a) != nil || !j.current() || ctx.Err() != nil {
-		return out
+		return out, nil
 	}
-	if peer.stage(ctx, a, data) != nil || !j.current() || ctx.Err() != nil {
-		return out
+	stageErr := peer.stage(ctx, a, data)
+	if errors.Is(stageErr, Err115Expired) {
+		return out, Err115Expired
+	}
+	if stageErr != nil || !j.current() || ctx.Err() != nil {
+		return out, nil
 	}
 	if e := peer.publishAbsent(ctx, a); e != nil {
+		if errors.Is(e, Err115Expired) {
+			return out, Err115Expired
+		}
 		if errors.Is(e, err115DirectoryNameConflict) {
 			out.State = "kept"
 		}
-		return out
+		return out, nil
 	}
-	return verifyReference115Create(ctx, peer, a)
+	return verifyReference115CreateWithGrant(ctx, peer, a)
 }
 
 func reconcileReference115Create(ctx context.Context, j reference115AttemptJournal, peer reference115WritePeer, folder, name string) Reference115WriteResult {
@@ -72,22 +86,33 @@ func reconcileReference115Create(ctx context.Context, j reference115AttemptJourn
 }
 
 func verifyReference115Create(ctx context.Context, peer reference115WritePeer, a reference115Attempt) Reference115WriteResult {
+	out, _ := verifyReference115CreateWithGrant(ctx, peer, a)
+	return out
+}
+
+func verifyReference115CreateWithGrant(ctx context.Context, peer reference115WritePeer, a reference115Attempt) (Reference115WriteResult, error) {
 	out := Reference115WriteResult{Name: a.Name, State: "unknown"}
 	if ctx.Err() != nil {
-		return out
+		return out, nil
 	}
 	p, e := peer.lookupAttempt(ctx, a)
+	if errors.Is(e, Err115Expired) {
+		return out, Err115Expired
+	}
 	if e != nil || p.Attempt != a.ID || p.Folder != a.Folder || p.Entry.Name != a.Name || p.Entry.Kind != KindBinary ||
 		p.Entry.Bytes != int64(a.Size) || !providerID.MatchString(p.Entry.ID) || !providerID.MatchString(p.Entry.Version) || ctx.Err() != nil {
-		return out
+		return out, nil
 	}
 	d, e := peer.readPublished(ctx, p)
 	defer clear(d.Data)
+	if errors.Is(e, Err115Expired) {
+		return out, Err115Expired
+	}
 	sum := sha256.Sum256(d.Data)
 	if e != nil || ctx.Err() != nil || d.Entry != p.Entry || len(d.Data) != a.Size ||
 		d.SHA256 != a.Digest || hex.EncodeToString(sum[:]) != a.Digest {
-		return out
+		return out, nil
 	}
 	out.State, out.SHA256 = "verified", a.Digest
-	return out
+	return out, nil
 }

@@ -178,6 +178,12 @@ func (c *Reference115) reference115Pair(ctx context.Context, owner, remote, nonc
 			if e = check(ctx); e != nil {
 				return "not-started", e
 			}
+			if bound != nil {
+				// ownedCall retires only the exact captured lease on expiry.
+				// Keep the potentially committed row even when that lease ends.
+				result, grantErr := runReference115CreateWithGrant(ctx, c.journal, peer, a, data)
+				return result.State, grantErr
+			}
 			result := runReference115Create(ctx, c.journal, peer, a, data)
 			return result.State, nil
 		}

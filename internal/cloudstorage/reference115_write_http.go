@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 )
@@ -40,10 +41,20 @@ func (h reference115WriteHTTP) mutate(ctx context.Context, action string, a refe
 	if !h.allowed(ctx) {
 		return nil, ErrScope
 	}
-	return h.r.http.Do(req)
+	res, e := h.r.http.Do(req)
+	// Only this Bearer-authenticated metadata origin can retire the
+	// directory grant. A 401 from the independent media PUT cannot.
+	if e == nil && res.StatusCode == http.StatusUnauthorized {
+		res.Body.Close()
+		return nil, Err115Expired
+	}
+	return res, e
 }
 func (h reference115WriteHTTP) stage(ctx context.Context, a reference115Attempt, data []byte) error {
 	res, e := h.mutate(ctx, "allocate", a)
+	if errors.Is(e, Err115Expired) {
+		return Err115Expired
+	}
 	if e != nil {
 		return ErrProvider
 	}
@@ -88,6 +99,9 @@ func (h reference115WriteHTTP) stage(ctx context.Context, a reference115Attempt,
 }
 func (h reference115WriteHTTP) publishAbsent(ctx context.Context, a reference115Attempt) error {
 	res, e := h.mutate(ctx, "publish", a)
+	if errors.Is(e, Err115Expired) {
+		return Err115Expired
+	}
 	if e != nil {
 		return ErrProvider
 	}

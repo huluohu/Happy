@@ -2,7 +2,12 @@ package cloudstorage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 )
 
@@ -124,5 +129,86 @@ func TestReference115OriginalJournalChangesBeforePublication(t *testing.T) {
 	r = runReference115Create(t.Context(), j, p, again, data)
 	if r.State != "unknown" || p.stageCount != 1 || p.publishCount != 0 {
 		t.Fatal("restoring original directory replayed the deferred attempt", r, p)
+	}
+}
+
+func TestReference115ScheduleClassifiesBearerAndTicket401(t *testing.T) {
+	for _, tc := range []struct {
+		failure    string
+		wantExpiry bool
+		want       [3]int32
+	}{
+		{"allocate", true, [3]int32{1, 0, 0}},
+		{"media", false, [3]int32{1, 1, 0}},
+		{"publish", true, [3]int32{1, 1, 1}},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			const bearer = "local-synthetic-lease"
+			data := []byte("isolated receipt attempt")
+			a, err := newReference115Attempt("Approved", "Receipt.txt", data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var requests [3]atomic.Int32
+			media := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests[1].Add(1)
+				if r.URL.Path != "/owned115-stage/"+a.ID || r.URL.RawQuery != "ticket=OwnedTicket" ||
+					r.Method != http.MethodPut || r.Header.Get("Authorization") != "" {
+					t.Error("invalid independent upload ticket request")
+				}
+				if tc.failure == "media" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer media.Close()
+			tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/owned-reference/115/write/allocate":
+					requests[0].Add(1)
+					if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+bearer {
+						t.Error("allocate was not an authenticated metadata request")
+					}
+					if tc.failure == "allocate" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"attempt": a.ID, "folder": a.Folder, "url": media.URL + "/owned115-stage/" + a.ID + "?ticket=OwnedTicket"})
+				case "/owned-reference/115/write/publish":
+					requests[2].Add(1)
+					if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+bearer || r.Header.Get("If-None-Match") != "*" {
+						t.Error("publication was not an authenticated create-only metadata request")
+					}
+					w.WriteHeader(http.StatusUnauthorized)
+				default:
+					t.Error("unexpected reference provider request")
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			defer tls.Close()
+			j := new(reference115TransactionJournal)
+			peer := reference115WriteHTTP{r: &reference115Read{api: tls.URL, bytes: media.URL, folder: a.Folder, token: bearer, http: tls.Client()}}
+			checkRequests := func() {
+				t.Helper()
+				got := []int32{requests[0].Load(), requests[1].Load(), requests[2].Load()}
+				if !slices.Equal(got, tc.want[:]) {
+					t.Fatalf("requests %v; want %v", got, tc.want)
+				}
+			}
+			result, grantErr := runReference115CreateWithGrant(t.Context(), j, peer, a, data)
+			checkRequests()
+			if result.State != "unknown" || result.SHA256 != "" || j.record != a || errors.Is(grantErr, Err115Expired) != tc.wantExpiry {
+				t.Fatalf("wrong receipt or grant result: %+v, err %v; want expiry %v", result, grantErr, tc.wantExpiry)
+			}
+			again, err := newReference115Attempt(a.Folder, a.Name, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if retried, grantErr := runReference115CreateWithGrant(t.Context(), j, peer, again, data); retried.State != "unknown" || grantErr != nil || j.record != a {
+				t.Fatalf("retained reservation was not preserved: %+v, %v", retried, grantErr)
+			}
+			checkRequests()
+		})
 	}
 }

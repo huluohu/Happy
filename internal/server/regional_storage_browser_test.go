@@ -107,6 +107,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	var quarkProcess *ownedQuarkProcessBrowserFixture
 	ref115Write := os.Getenv("HAPPY_TEST_115_WRITE") == "1"
 	ref115Preset := ref115Write && os.Getenv("HAPPY_TEST_115_PRESET") == "1"
+	ref115TimedExpiry := ref115Write && os.Getenv("HAPPY_TEST_115_TIMED_EXPIRY") == "1"
+	ref115TimedLostReply := ref115Write && os.Getenv("HAPPY_TEST_115_TIMED_LOST_REPLY") == "1"
+	ref115TimedUnknown := ref115TimedExpiry || ref115TimedLostReply
+	if ref115TimedExpiry && ref115TimedLostReply {
+		t.Fatal("select only one 115 timed unknown-receipt fixture")
+	}
 	const pair115Folder = "115 双向补齐样本"
 	var saved115Folder string
 	ref115Enabled := os.Getenv("HAPPY_TEST_115_REFERENCE") == "1" || ref115Write
@@ -4728,7 +4734,15 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				}
 				pairClick("[data-pair-confirm]")
 				pairState("complete", "import:verified,import:verified,import:verified,import:verified,upload:verified")
-				gotPair, _ := json.Marshal(js(ownedBaiduScheduleSnapshotJS(pairID)))
+				var pairSnapshot map[string]any
+				// This is a read-only local snapshot. The media guard can be
+				// briefly busy immediately after the completed pair.
+				wait("115 completed pair local snapshot", func() bool {
+					var ok bool
+					pairSnapshot, ok = js(ownedBaiduScheduleSnapshotJS(pairID)).(map[string]any)
+					return ok
+				})
+				gotPair, _ := json.Marshal(pairSnapshot)
 				wantPair, _ := json.Marshal(map[string]string{owned115First: "local original with the same name", owned115Pair: owned115PairData, owned115Second: owned115SecondBytes, owned115Good: owned115GoodData, owned115Race: owned115RaceData, owned115Lost: owned115LostData})
 				if string(gotPair) != string(wantPair) || writing.allocations.Load() != 4 || writing.stages.Load() != 4 || writing.publishes.Load() != 3 {
 					t.Fatal("115 pair bytes or mutation count mismatch", string(gotPair))
@@ -4748,20 +4762,27 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						return js(`(()=>{const p=document.querySelector("#provider-115-reference [data-schedule-direction=pair] [data-schedule-receipt]");return !!p&&p.dataset.state===`+strconv.Quote(state)+`&& Number(p.dataset.rounds)>=`+strconv.Itoa(round)+`&&Number(p.dataset.uploaded)===`+strconv.Itoa(up)+`&&Number(p.dataset.imported)===`+strconv.Itoa(down)+`})()`) == true
 					})
 				}
-				if ref115Preset {
-					pairClick(timedZone + " [data-baidu-preset-use]")
-					if ref115.writeState.allocations.Load() != 4 {
-						t.Fatal("selecting saved 115 pair started without confirmation")
+				selectTimed := func() {
+					if ref115Preset {
+						pairClick(timedZone + " [data-baidu-preset-use]")
+						if ref115.writeState.allocations.Load() != 4 {
+							t.Fatal("selecting saved 115 pair started without confirmation")
+						}
+					} else {
+						pairClick(timedZone + " [data-schedule-choose]")
+						wait("115 schedule local selection", func() bool {
+							return js(`[...document.querySelectorAll("#provider-115-reference [data-schedule-direction=pair] button")].some(x=>x.textContent===`+strconv.Quote(pair115Folder)+`)`) == true
+						})
+						js(`[...document.querySelectorAll("#provider-115-reference [data-schedule-direction=pair] button")].find(x=>x.textContent===` + strconv.Quote(pair115Folder) + `).click()`)
 					}
-				} else {
-					pairClick(timedZone + " [data-schedule-choose]")
-					wait("115 schedule local selection", func() bool {
-						return js(`[...document.querySelectorAll("#provider-115-reference [data-schedule-direction=pair] button")].some(x=>x.textContent===`+strconv.Quote(pair115Folder)+`)`) == true
-					})
-					js(`[...document.querySelectorAll("#provider-115-reference [data-schedule-direction=pair] button")].find(x=>x.textContent===` + strconv.Quote(pair115Folder) + `).click()`)
 				}
-				pairClick(timedZone + " [data-schedule-start]")
-				timedCheck("complete", 1, 0, 0)
+				if !ref115TimedUnknown {
+					selectTimed()
+					pairClick(timedZone + " [data-schedule-start]")
+					timedCheck("complete", 1, 0, 0)
+				}
+				writing.expireTimedResult.Store(ref115TimedExpiry)
+				writing.loseTimedPublishReply.Store(ref115TimedLostReply)
 				stageTimed := js(`(async()=>{const parent=` + strconv.Quote(pairID) + `;const name=` + strconv.Quote(owned115TimedLocal) + `;const data=` + strconv.Quote(owned115TimedLocalData) + `;const {sessionStamp}=await(await fetch("/api/state")).json();const headers={"X-Happy-Session":sessionStamp};const f=await(await fetch("/api/files/folders?parent="+parent,{headers})).json();const token=btoa(JSON.stringify({parent,name,parentRevision:f.current.revision,version:f.version,generation:f.generation})).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");return (await fetch("/api/files/folders/upload",{method:"POST",headers:{...headers,"Content-Type":"application/octet-stream","X-Happy-Folder-Upload":token},body:data})).status})()`)
 				if stageTimed != float64(201) {
 					t.Fatal("between-round 115 local addition", stageTimed)
@@ -4771,33 +4792,68 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				writing.objects["external-115-attempt"] = owned115TimedRemoteData
 				writing.published["External115"] = "external-115-attempt"
 				writing.lock.Unlock()
-				timedCheck("complete", 2, 1, 1)
-				timedCheck("complete", 3, 0, 0)
-				gotTimed := js(ownedBaiduScheduleSnapshotJS(pairID))
-				localMap, ok := gotTimed.(map[string]any)
-				if !ok || localMap[owned115TimedRemote] != owned115TimedRemoteData || writing.allocations.Load() != 5 || writing.stages.Load() != 5 || writing.publishes.Load() != 4 {
-					t.Fatal("115 scheduled pair did not converge", gotTimed)
-				}
-				js(`[...document.querySelectorAll("#provider-115-reference button")].find(x=>x.textContent==="断开连接").click()`)
-				wait("115 timed pair disconnected", func() bool {
-					return js(`[...document.querySelectorAll("#provider-115-reference button")].some(x=>x.textContent==="授权自建测试目录")`) == true
-				})
-				stop115 := ref115.apiCalls.Load()
-				time.Sleep(4300 * time.Millisecond)
-				if ref115.apiCalls.Load() != stop115 {
-					t.Fatal("115 repeated after disconnect")
-				}
-				if ref115Preset {
-					pairClick(timedZone + " [data-baidu-preset-forget]")
-					wait("115 forgotten preset absent", func() bool {
-						return js(`!document.querySelector("#provider-115-reference [data-baidu-preset-paused]")`) == true
+				if ref115TimedUnknown {
+					selectTimed()
+					pairClick(timedZone + " [data-schedule-start]")
+					const timedStatus = `(async()=>{const {sessionStamp}=await(await fetch("/api/state")).json();const h={"X-Happy-Session":sessionStamp};const route="/api/cloud-storage/115-reference/";const status=await(await fetch(route+"pair-schedule/status",{headers:h})).json();const grant=await(await fetch(route+"status",{headers:h})).json();return [status.state,status.active,status.rounds,status.uploaded,status.imported,grant.connected===true,status.pairRows?.map(x=>x.direction+":"+x.name+":"+x.state).join(",")].join("|")})()`
+					wait("owned 115 published but did not complete verification", func() bool {
+						return writing.expiredTimedResults.Load()+writing.lostTimedPublishReplies.Load() == 1
 					})
-					if ref115.apiCalls.Load() != stop115 || writing.allocations.Load() != 5 {
-						t.Fatal("forget of 115 pair performed provider work")
+					wait("owned 115 timed receipt becomes terminal", func() bool { return strings.Contains(fmt.Sprint(js(timedStatus)), "|false|1|") })
+					state, connected := "pair-stopped", "true"
+					if ref115TimedExpiry {
+						state, connected = "auth-failed", "false"
 					}
-					t.Log("115 saved pair: cold archive showed paused settings, cloned journal and wrong synthetic account refused, original account with rotated grant plus explicit confirmation copied only missing files, no replay, forget had no provider calls")
+					want := state + "|false|1|0|0|" + connected + "|upload:" + owned115TimedLocal + ":unknown,import:" + owned115TimedRemote + ":not-started"
+					if got := js(timedStatus); got != want {
+						t.Fatalf("committed 115 write did not preserve the exact receipt and authorization state: got %v; want %s", got, want)
+					}
+					committed := false
+					for _, id := range writing.ids() {
+						name, data, found := writing.extraFile(id)
+						committed = committed || (found && name == owned115TimedLocal && data == owned115TimedLocalData)
+					}
+					if !committed || writing.allocations.Load() != 5 || writing.stages.Load() != 5 || writing.publishes.Load() != 4 {
+						t.Fatal("owned 115 published bytes or mutation counts were not exact")
+					}
+					if snapshot, ok := js(ownedBaiduScheduleSnapshotJS(pairID)).(map[string]any); !ok || snapshot[owned115TimedRemote] != nil {
+						t.Fatal("owned 115 imported a later item without completed write verification", snapshot)
+					}
+					stop115 := ref115.apiCalls.Load()
+					time.Sleep(4300 * time.Millisecond) // exceed the fixture's next scheduled round
+					if js(timedStatus) != want || ref115.apiCalls.Load() != stop115 || writing.allocations.Load() != 5 || writing.stages.Load() != 5 || writing.publishes.Load() != 4 {
+						t.Fatal("owned 115 retried or discarded the unknown receipt")
+					}
+					t.Logf("115 scheduled unknown result: exact bytes committed once; state %s, connected %s; unknown receipt survived a full interval, later import not started", state, connected)
+				} else {
+					timedCheck("complete", 2, 1, 1)
+					timedCheck("complete", 3, 0, 0)
+					gotTimed := js(ownedBaiduScheduleSnapshotJS(pairID))
+					localMap, ok := gotTimed.(map[string]any)
+					if !ok || localMap[owned115TimedRemote] != owned115TimedRemoteData || writing.allocations.Load() != 5 || writing.stages.Load() != 5 || writing.publishes.Load() != 4 {
+						t.Fatal("115 scheduled pair did not converge", gotTimed)
+					}
+					js(`[...document.querySelectorAll("#provider-115-reference button")].find(x=>x.textContent==="断开连接").click()`)
+					wait("115 timed pair disconnected", func() bool {
+						return js(`[...document.querySelectorAll("#provider-115-reference button")].some(x=>x.textContent==="授权自建测试目录")`) == true
+					})
+					stop115 := ref115.apiCalls.Load()
+					time.Sleep(4300 * time.Millisecond)
+					if ref115.apiCalls.Load() != stop115 {
+						t.Fatal("115 repeated after disconnect")
+					}
+					if ref115Preset {
+						pairClick(timedZone + " [data-baidu-preset-forget]")
+						wait("115 forgotten preset absent", func() bool {
+							return js(`!document.querySelector("#provider-115-reference [data-baidu-preset-paused]")`) == true
+						})
+						if ref115.apiCalls.Load() != stop115 || writing.allocations.Load() != 5 {
+							t.Fatal("forget of 115 pair performed provider work")
+						}
+						t.Log("115 saved pair: cold archive showed paused settings, cloned journal and wrong synthetic account refused, original account with rotated grant plus explicit confirmation copied only missing files, no replay, forget had no provider calls")
+					}
+					t.Log("115 owned scheduled pair: later additions copied both ways, exact local bytes retained, next no-op, no provider calls after live disconnect")
 				}
-				t.Log("115 owned scheduled pair: later additions copied both ways, exact local bytes retained, next no-op, no provider calls after live disconnect")
 
 			}
 

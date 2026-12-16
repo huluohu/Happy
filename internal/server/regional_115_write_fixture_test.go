@@ -43,7 +43,10 @@ type owned115WriteState struct {
 	objects                        map[string]string
 	published                      map[string]string
 	allocations, stages, publishes atomic.Int32
-	unrelated                      atomic.Bool
+	unrelated, expireTimedResult   atomic.Bool
+	loseTimedPublishReply          atomic.Bool
+	lostTimedPublishReplies        atomic.Int32
+	expiredTimedResults            atomic.Int32
 }
 
 func startOwned115Write(t *testing.T) *owned115WriteState {
@@ -140,6 +143,11 @@ func (s *owned115WriteState) metadata(w http.ResponseWriter, r *http.Request, me
 			w.WriteHeader(404)
 			return true
 		}
+		if a.Name == owned115TimedLocal && s.expireTimedResult.Load() {
+			s.expiredTimedResults.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			return true
+		}
 		confirmed := a.ID
 		if a.Name == owned115Lost && s.unrelated.Load() {
 			confirmed = "another-attempt"
@@ -181,6 +189,12 @@ func (s *owned115WriteState) metadata(w http.ResponseWriter, r *http.Request, me
 			return true
 		}
 		s.publish(a)
+		if a.Name == owned115TimedLocal && s.loseTimedPublishReply.Load() {
+			s.lostTimedPublishReplies.Add(1)
+			// Close the response without sending an HTTP status, after
+			// the synthetic provider has committed the publication.
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(204)
 	default:
 		s.t.Error("unexpected mutation")
