@@ -422,6 +422,7 @@ for (const mode of [
       if (mode === "fresh") {
         const count = () => node("setup-accounts")!;
         assert.equal(String(count()?.props.value), "1");
+        assert.match(node("setup-check")!.text!, / --expected-accounts=1$/);
         for (const locale of [
           "zh-Hans",
           "zh-Hant",
@@ -459,7 +460,8 @@ for (const mode of [
             node("setup-check")!.text?.replace(/\s+/g, " "),
             command +
               ' smb-profile-check --require-dedicated-account-transports --profile="$SMB_PROFILE" --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
-              (expected === 1 ? "" : " --expected-accounts=" + expected),
+              " --expected-accounts=" +
+              expected,
           );
           assert.deepEqual(JSON.parse(node("setup-output")!.text!), {
             ...JSON.parse(output),
@@ -543,7 +545,7 @@ for (const mode of [
         ' --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"' +
         (editing
           ? ' --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" --candidate-sha256="$CANDIDATE_SHA256"'
-          : ""),
+          : " --expected-accounts=1"),
     );
     assert.ok(!node("dedicated") && !node("retire"));
     assert.equal(node("setup-sum")?.text, "sha256sum -- " + selected);

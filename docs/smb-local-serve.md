@@ -54,8 +54,8 @@ happy smb-profile-check --profile="$SMB_PROFILE" \
 即使 SMB 端口正在使用，也可做离线检查。检查成功不表示端口空闲、HTTPS 可用、
 已接纳任何线上会话或文件内容稍后不变；实际启动时仍重查。请在检查和启动时避免同时改动共享文件。
 
-首次为同一个只读共享设置多个账号时，在上述命令后同时加上
-`--require-dedicated-account-transports --expected-accounts=2`（三人用 `3`）。
+首次按网页模板为同一个只读共享配置专属连接时，在上述命令后同时加上
+`--require-dedicated-account-transports --expected-accounts=1`；如选了两人或三人，分别用 `2` 或 `3`。
 人数包括主账号，允许 1 至 3 人。此检查只适用于 v1 回环专属连接、无附加共享和工作区的配置。
 人数与实际接纳数不符时检查失败，请先核对默认共享的 `readerCredentialFiles`，不要继续启动。
 它不核实账号是否为你预期的具体人员。检查旧配置或停用名单时请省略人数参数。

@@ -1223,9 +1223,7 @@ async function act(mode: "review" | "confirm" | "receipt") {
           --data="$HAPPY_APP_DATA" --management-listen="$HAPPY_HTTPS_LISTEN"{{
             setup.kind === "edit"
               ? ' --original-profile="$SMB_PROFILE" --original-sha256="$REVIEWED_SHA256" --candidate-sha256="$CANDIDATE_SHA256"'
-              : setup.accounts > 1
-                ? " --expected-accounts=" + setup.accounts
-                : ""
+              : " --expected-accounts=" + setup.accounts
           }}</code
         >
         <code
