@@ -373,6 +373,10 @@ func (c *Client) Download(ctx context.Context, id string) (Download, error) {
 }
 
 func (c *Client) downloadChecked(ctx context.Context, id, folder, revision string) (Download, error) {
+	return c.downloadCheckedSelection(ctx, id, folder, revision, nil)
+}
+
+func (c *Client) downloadCheckedSelection(ctx context.Context, id, folder, revision string, selected *Entry) (Download, error) {
 	before, err := c.beneath(ctx, id)
 	if err != nil {
 		return Download{}, err
@@ -387,6 +391,9 @@ func (c *Client) downloadChecked(ctx context.Context, id, folder, revision strin
 		return Download{}, ErrProvider
 	}
 	if folder != "" && (before.Parent.ID != folder || exportRevision(before.ETag) != revision) {
+		return Download{}, ErrChanged
+	}
+	if selected != nil && (before.Name != selected.Name || *before.Size != selected.Size) {
 		return Download{}, ErrChanged
 	}
 	resp, err := c.get(ctx, id, "/content")

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"net/http"
@@ -92,8 +94,10 @@ func (s *Server) oneDriveManagement(w http.ResponseWriter, r *http.Request, p co
 		return
 	}
 	var input struct {
-		ItemID  string            `json:"itemId"`
-		Entries *[]onedrive.Entry `json:"entries"`
+		ItemID  string               `json:"itemId"`
+		Entries *[]onedrive.Entry    `json:"entries"`
+		Review  *onedrive.ReadReview `json:"review"`
+		Entry   *onedrive.Entry      `json:"entry"`
 	}
 	if r.Header.Get("Content-Encoding") != "" || len(r.Trailer) > 0 {
 		problem(w, 415, "content_type")
@@ -104,6 +108,20 @@ func (s *Server) oneDriveManagement(w http.ResponseWriter, r *http.Request, p co
 		limit = 16 << 10
 	}
 	if !decodeLimit(w, r, &input, limit) {
+		return
+	}
+	reviewedDownload := r.URL.Path == "/api/onedrive/download-reviewed"
+	if reviewedDownload {
+		if st := s.runningBuildAuthority(r, p); st != http.StatusOK {
+			problem(w, st, "cloud_storage_owner_required")
+			return
+		}
+		if input.ItemID != "" || input.Review == nil || input.Entry == nil || !input.Review.Valid() || !onedrive.ValidImportEntry(*input.Entry) {
+			problem(w, 400, "invalid_input")
+			return
+		}
+	} else if input.Review != nil || input.Entry != nil {
+		problem(w, 400, "invalid_input")
 		return
 	}
 	if (r.URL.Path == "/api/onedrive/export") != (input.Entries != nil) {
@@ -151,8 +169,17 @@ func (s *Server) oneDriveManagement(w http.ResponseWriter, r *http.Request, p co
 		}
 	case "/api/onedrive/list":
 		var list []onedrive.Entry
-		list, err = s.oneDrive.List(r.Context(), p.Actor, input.ItemID)
+		var review onedrive.ReadReview
+		session := ""
+		if s.trackedSessionMatches(r, p) {
+			session = p.Session
+		}
+		list, review, err = s.oneDrive.ListWithReadReview(r.Context(), p.Actor, session, input.ItemID)
 		if err == nil {
+			if session != "" {
+				w.Header().Set("X-Happy-OneDrive-Folder", review.Folder)
+				w.Header().Set("X-Happy-OneDrive-Read-Revision", review.Revision)
+			}
 			write(w, 200, map[string]any{"entries": list})
 		}
 	case "/api/onedrive/export":
@@ -166,24 +193,28 @@ func (s *Server) oneDriveManagement(w http.ResponseWriter, r *http.Request, p co
 			w.WriteHeader(200)
 			_, _ = w.Write(archive.Data)
 		}
-	case "/api/onedrive/download":
+	case "/api/onedrive/download", "/api/onedrive/download-reviewed":
 		var file onedrive.Download
-		file, err = s.oneDrive.Download(r.Context(), p.Actor, input.ItemID)
+		if reviewedDownload {
+			file, err = s.oneDrive.DownloadReviewed(r.Context(), p.Actor, p.Session, *input.Review, *input.Entry)
+		} else {
+			file, err = s.oneDrive.Download(r.Context(), p.Actor, input.ItemID)
+		}
 		if err == nil {
-			filename := strings.TrimSpace(strings.Map(func(c rune) rune {
-				if c < 32 || c == 127 || c == '/' || c == '\\' {
-					return '_'
+			if reviewedDownload {
+				defer clear(file.Bytes)
+				if st := s.runningBuildAuthority(r, p); st != http.StatusOK {
+					problem(w, st, "cloud_storage_owner_required")
+					return
 				}
-				return c
-			}, file.Name))
-			if filename == "" || filename == "." || filename == ".." {
-				filename = "download"
+				if r.Context().Err() != nil {
+					return
+				}
+				sum := sha256.Sum256(file.Bytes)
+				w.Header().Set("X-Happy-SHA256", hex.EncodeToString(sum[:]))
+				w.Header().Set("Cache-Control", "no-store")
 			}
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Length", strconv.Itoa(len(file.Bytes)))
-			w.WriteHeader(200)
-			_, _ = w.Write(file.Bytes)
+			writeOneDriveDownload(w, file)
 		}
 	}
 	if err == nil {
@@ -205,4 +236,21 @@ func (s *Server) oneDriveManagement(w http.ResponseWriter, r *http.Request, p co
 	default:
 		problem(w, 502, "onedrive_provider")
 	}
+}
+
+func writeOneDriveDownload(w http.ResponseWriter, file onedrive.Download) {
+	filename := strings.TrimSpace(strings.Map(func(c rune) rune {
+		if c < 32 || c == 127 || c == '/' || c == '\\' {
+			return '_'
+		}
+		return c
+	}, file.Name))
+	if filename == "" || filename == "." || filename == ".." {
+		filename = "download"
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(file.Bytes)))
+	w.WriteHeader(200)
+	_, _ = w.Write(file.Bytes)
 }

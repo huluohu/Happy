@@ -77,6 +77,69 @@ export type OneDriveExportEntry = {
   revision?: string;
 };
 
+export type OneDriveReadReview = { folder: string; revision: string };
+
+export function oneDriveReadReview(response: Response, folder: string) {
+  const actual = response.headers.get("X-Happy-OneDrive-Folder") ?? "";
+  const revision = response.headers.get("X-Happy-OneDrive-Read-Revision") ?? "";
+  return /^[A-Za-z0-9!_-]{1,160}$/.test(actual) &&
+    (!folder || actual === folder) &&
+    /^[A-Za-z0-9_-]{43}$/.test(revision)
+    ? { folder: actual, revision }
+    : undefined;
+}
+
+export function oneDriveDownloadable(entry: OneDriveExportEntry) {
+  return (
+    !entry.folder &&
+    /^[A-Za-z0-9!_-]{1,160}$/.test(entry.id) &&
+    typeof entry.name === "string" &&
+    !!entry.name &&
+    Number.isSafeInteger(entry.size) &&
+    entry.size >= 0 &&
+    entry.size <= 16 << 20 &&
+    /^[a-f0-9]{64}$/.test(entry.revision ?? "")
+  );
+}
+
+export async function downloadOneDriveReviewed(
+  review: OneDriveReadReview,
+  entry: OneDriveExportEntry,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const headers = managementHeaders();
+  if (!headers["X-Happy-Session"] || !oneDriveDownloadable(entry))
+    throw new Error("invalid_download");
+  const response = await fetch("/api/onedrive/download-reviewed", {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ review, entry }),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    signal,
+  });
+  const digest = response.headers.get("X-Happy-SHA256") ?? "";
+  if (
+    response.status !== 200 ||
+    response.headers.get("content-type") !== "application/octet-stream" ||
+    response.headers.get("Content-Length") !== String(entry.size) ||
+    !/^[a-f0-9]{64}$/.test(digest)
+  )
+    throw new Error("download_unavailable");
+  const data = await response.arrayBuffer();
+  if (signal.aborted || data.byteLength !== entry.size)
+    throw new Error("download_length");
+  const actual = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  if (
+    signal.aborted ||
+    Array.from(actual, (b) => b.toString(16).padStart(2, "0")).join("") !==
+      digest
+  )
+    throw new Error("download_integrity");
+  return new Blob([data], { type: "application/octet-stream" });
+}
+
 export async function exportOneDriveFolder(
   itemId: string,
   entries: OneDriveExportEntry[],

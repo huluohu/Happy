@@ -360,7 +360,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.storageScheduleRoute(w, r, p, "onedrive")
 	case "/api/onedrive/import/preview", "/api/onedrive/import/commit":
 		s.oneDriveImport(w, r, p)
-	case "/api/onedrive/status", "/api/onedrive/connect", "/api/onedrive/confirm", "/api/onedrive/disconnect", "/api/onedrive/list", "/api/onedrive/download", "/api/onedrive/narrow", "/api/onedrive/export":
+	case "/api/onedrive/status", "/api/onedrive/connect", "/api/onedrive/confirm", "/api/onedrive/disconnect", "/api/onedrive/list", "/api/onedrive/download", "/api/onedrive/download-reviewed", "/api/onedrive/narrow", "/api/onedrive/export":
 		s.oneDriveManagement(w, r, p)
 	case "/api/rclone/capability", "/api/rclone/preview", "/api/rclone/execute", "/api/rclone/review-cancel", "/api/rclone/receipt", "/api/rclone/progress", "/api/rclone/cancel", "/api/rclone/reconcile", "/api/rclone/download":
 		s.rclone(w, r)

@@ -48,10 +48,12 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 	const token = "one-drive-fixture-token"
 	data := []byte("真实文件 fixture\n")
 	var calls atomic.Int32
-	var failSecond atomic.Bool
+	var failSecond, fileChanged, fileMoved, updateDuringRead, moveDuringRead atomic.Bool
+	var contentRequests atomic.Int32
 	secondData := []byte("second verified file\n")
 	content := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		contentRequests.Add(1)
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || (r.URL.Path != "/content" && r.URL.Path != "/second") {
 			t.Error("wrong content origin header")
 			w.WriteHeader(403)
@@ -64,6 +66,14 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 			}
 			_, _ = w.Write(secondData)
 			return
+		}
+		// The original metadata was already checked when content was admitted;
+		// publish a newer version or move during that ordinary read.
+		if updateDuringRead.Swap(false) {
+			fileChanged.Store(true)
+		}
+		if moveDuringRead.Swap(false) {
+			fileMoved.Store(true)
 		}
 		_, _ = w.Write(data)
 	}))
@@ -96,8 +106,19 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 			fmt.Fprint(w, `{"id":"folder","name":"已批目录","folder":{},"parentReference":{"driveId":"drive","id":"root"}}`)
 		case "folder/children":
 			fmt.Fprintf(w, `{"value":[{"id":"file","name":"中文文件.txt","file":{},"eTag":"one","size":%d,"parentReference":{"driveId":"drive","id":"folder"}},{"id":"second","name":"次文件.txt","file":{},"eTag":"two","size":%d,"parentReference":{"driveId":"drive","id":"folder"}}]}`, len(data), len(secondData))
+		case "child":
+			fmt.Fprint(w, `{"id":"child","name":"Child","folder":{},"parentReference":{"driveId":"drive","id":"folder"}}`)
+		case "child/children":
+			fmt.Fprintf(w, `{"value":[{"id":"file","name":"中文文件.txt","file":{},"eTag":"one","size":%d,"parentReference":{"driveId":"drive","id":"child"}}]}`, len(data))
 		case "file":
-			fmt.Fprintf(w, `{"id":"file","name":"中文文件.txt","file":{},"eTag":"one","size":%d,"parentReference":{"driveId":"drive","id":"folder"}}`, len(data))
+			tag, parent := "one", "folder"
+			if fileChanged.Load() {
+				tag = "new-version"
+			}
+			if fileMoved.Load() {
+				parent = "child"
+			}
+			fmt.Fprintf(w, `{"id":"file","name":"中文文件.txt","file":{},"eTag":%q,"size":%d,"parentReference":{"driveId":"drive","id":%q}}`, tag, len(data), parent)
 		case "second":
 			fmt.Fprintf(w, `{"id":"second","name":"次文件.txt","file":{},"eTag":"two","size":%d,"parentReference":{"driveId":"drive","id":"folder"}}`, len(secondData))
 		case "second/content":
@@ -195,6 +216,10 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "中文文件.txt") {
 		t.Fatalf("list failed %d %s", w.Code, w.Body.String())
 	}
+	read := onedrive.ReadReview{
+		Folder:   w.Header().Get("X-Happy-OneDrive-Folder"),
+		Revision: w.Header().Get("X-Happy-OneDrive-Read-Revision"),
+	}
 	var listed struct{ Entries []onedrive.Entry }
 	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil || len(listed.Entries) != 2 || len(listed.Entries[0].Revision) != 64 {
 		t.Fatalf("missing revisions: %v %+v", err, listed)
@@ -237,11 +262,89 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 	if w.Code != 200 || sha256.Sum256(w.Body.Bytes()) != sha256.Sum256(data) || w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Location") != "" {
 		t.Fatal("bytes or download policy mismatch")
 	}
+	const reviewedPath = "/api/onedrive/download-reviewed"
+	if read.Folder != "folder" || !read.Valid() {
+		t.Fatal("no exact owner listing review")
+	}
+	fetchReviewed := func(review onedrive.ReadReview, selected onedrive.Entry, tracked string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"review": review, "entry": selected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request(s, "POST", reviewedPath, string(body), tracked, cookie)
+	}
+	selected := listed.Entries[0]
+	verified := fetchReviewed(read, selected, stamp)
+	if verified.Code != 200 || !bytes.Equal(verified.Body.Bytes(), data) ||
+		verified.Header().Get("X-Happy-SHA256") != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		t.Fatalf("reviewed current bytes failed: %d %s", verified.Code, verified.Body.String())
+	}
+	unchangedContent := contentRequests.Load()
+	fileChanged.Store(true)
+	changed := fetchReviewed(read, selected, stamp)
+	fileChanged.Store(false)
+	fileMoved.Store(true) // The item is still authorized, but no longer in the listed folder.
+	moved := fetchReviewed(read, selected, stamp)
+	fileMoved.Store(false)
+	if changed.Code != 409 || moved.Code != 409 || contentRequests.Load() != unchangedContent ||
+		changed.Header().Get("X-Happy-SHA256") != "" || moved.Header().Get("X-Happy-SHA256") != "" {
+		t.Fatal("an unreviewed version or parent reached content or offered bytes", changed.Code, moved.Code)
+	}
+	updateDuringRead.Store(true)
+	tardyUpdate := fetchReviewed(read, selected, stamp)
+	fileChanged.Store(false)
+	moveDuringRead.Store(true)
+	tardyMove := fetchReviewed(read, selected, stamp)
+	fileMoved.Store(false)
+	if tardyUpdate.Code != 409 || tardyMove.Code != 409 ||
+		tardyUpdate.Header().Get("X-Happy-SHA256") != "" || tardyMove.Header().Get("X-Happy-SHA256") != "" ||
+		tardyUpdate.Header().Get("Content-Type") == "application/octet-stream" ||
+		tardyMove.Header().Get("Content-Type") == "application/octet-stream" ||
+		bytes.Equal(tardyUpdate.Body.Bytes(), data) || bytes.Equal(tardyMove.Body.Bytes(), data) ||
+		contentRequests.Load() != unchangedContent+2 {
+		t.Fatal("a file changed after content admission escaped the final metadata check", tardyUpdate.Code, tardyMove.Code)
+	}
+	before := calls.Load()
+	otherFolder := read
+	otherFolder.Folder = "child"
+	if w := fetchReviewed(otherFolder, selected, stamp); w.Code != 409 || calls.Load() != before {
+		t.Fatal("a folder without its own reviewed listing reached Graph", w.Code)
+	}
+	if w := fetchReviewed(read, selected, strings.Repeat("f", 64)); w.Code != 401 || calls.Load() != before {
+		t.Fatal("noncurrent owner session reached Graph", w.Code)
+	}
+	w = request(s, "POST", "/api/onedrive/narrow", `{"itemId":"child"}`, stamp, cookie)
+	if w.Code != 200 {
+		t.Fatal("owner could not narrow the owned folder", w.Code, w.Body.String())
+	}
+	before = calls.Load()
+	if w := fetchReviewed(read, selected, stamp); w.Code != 409 || calls.Load() != before {
+		t.Fatal("old reviewed row reached the replacement scope", w.Code)
+	}
+	fileMoved.Store(true)
+	w = request(s, "POST", "/api/onedrive/list", `{}`, stamp, cookie)
+	childReview := onedrive.ReadReview{
+		Folder:   w.Header().Get("X-Happy-OneDrive-Folder"),
+		Revision: w.Header().Get("X-Happy-OneDrive-Read-Revision"),
+	}
+	var childList struct{ Entries []onedrive.Entry }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &childList) != nil || len(childList.Entries) != 1 ||
+		childReview.Folder != "child" || !childReview.Valid() || childReview.Revision == read.Revision {
+		t.Fatal("new owned scope was not listed with its own review", w.Code, w.Body.String())
+	}
+	if w := fetchReviewed(childReview, childList.Entries[0], stamp); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), data) {
+		t.Fatal("fresh explicit download in the narrower folder failed", w.Code)
+	}
+	fileMoved.Store(false)
 	w = request(s, "POST", "/api/onedrive/disconnect", `{}`, stamp, cookie)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"connected":false`) {
 		t.Fatalf("disconnect failed %d %s", w.Code, w.Body.String())
 	}
 	n := calls.Load()
+	if w := fetchReviewed(read, selected, stamp); w.Code != 409 || calls.Load() != n {
+		t.Fatal("disconnected reviewed route reached Graph", w.Code)
+	}
 	restarted := newServer()
 	second, secondStamp := login(restarted)
 	for _, path := range []string{"/api/onedrive/list", "/api/onedrive/download"} {

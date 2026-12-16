@@ -2,6 +2,7 @@ package onedrive
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"sync"
@@ -35,6 +36,7 @@ type currentGrant struct {
 	ctx                        context.Context
 	cancel                     context.CancelFunc
 	importReview               *fileImportReview
+	readKey                    [32]byte
 }
 
 // Connection is an explicitly session-scoped, in-memory connection. It never
@@ -150,8 +152,12 @@ func (c *Connection) Confirm(ctx context.Context, owner, session string) error {
 	if !live || ctx.Err() != nil || !time.Now().Before(grant.ExpiresAt) {
 		return ErrConsent
 	}
+	var readKey [32]byte
+	if _, e := rand.Read(readKey[:]); e != nil {
+		return ErrConsent
+	}
 	lease, end := context.WithDeadline(context.Background(), grant.ExpiresAt)
-	c.active = &currentGrant{owner: owner, session: session, scheduleAllowed: eligibleScheduleFolder(root), folderName: root.Name, client: client, ctx: lease, cancel: end}
+	c.active = &currentGrant{owner: owner, session: session, scheduleAllowed: eligibleScheduleFolder(root), folderName: root.Name, client: client, ctx: lease, cancel: end, readKey: readKey}
 	return nil
 }
 func (c *Connection) Status(owner, session string) ConnectionStatus {
@@ -212,20 +218,8 @@ func (c *Connection) stillConnected(g *currentGrant) bool {
 	return c.active == g && g.ctx.Err() == nil
 }
 func (c *Connection) List(ctx context.Context, owner, folder string) ([]Entry, error) {
-	g, e := c.current(owner)
-	if e != nil {
-		return nil, e
-	}
-	if folder == "" {
-		folder = g.client.folder
-	}
-	call, done := linkedContext(ctx, g.ctx)
-	defer done()
-	entries, e := g.client.List(call, folder)
-	if !c.stillConnected(g) {
-		return nil, ErrDisconnected
-	}
-	return entries, e
+	entries, _, err := c.ListWithReadReview(ctx, owner, "", folder)
+	return entries, err
 }
 
 // NarrowFolder changes the active local access boundary to a child of the
@@ -259,8 +253,12 @@ func (c *Connection) NarrowFolder(ctx context.Context, owner, folder string) err
 	}
 	scoped := *g.client
 	scoped.folder = folder
+	var readKey [32]byte
+	if _, e := rand.Read(readKey[:]); e != nil {
+		return ErrConsent
+	}
 	lease, end := context.WithDeadline(context.Background(), deadline)
-	c.active = &currentGrant{owner: owner, session: g.session, scheduleAllowed: eligibleScheduleFolder(current), folderName: current.Name, client: &scoped, ctx: lease, cancel: end}
+	c.active = &currentGrant{owner: owner, session: g.session, scheduleAllowed: eligibleScheduleFolder(current), folderName: current.Name, client: &scoped, ctx: lease, cancel: end, readKey: readKey}
 	g.cancel()
 	return nil
 }

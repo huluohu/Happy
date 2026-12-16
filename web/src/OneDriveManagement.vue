@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   consentLink,
+  downloadOneDriveReviewed,
+  oneDriveDownloadable,
+  oneDriveReadReview,
   exportOneDriveFolder,
   oneDriveRequest,
   oneDriveImportRequest,
@@ -10,6 +13,7 @@ import {
 import type {
   OneDriveExportEntry as Entry,
   OneDriveImportTarget,
+  OneDriveReadReview,
 } from "./onedrive-api";
 import type { Locale } from "./preferences";
 import { openLocalFolder, type LocalFolderListing } from "./onedrive-fill-api";
@@ -311,6 +315,7 @@ const status = ref<Status>({});
 const link = ref("");
 const path = ref<Entry[]>([]);
 const entries = ref<Entry[]>([]);
+const readReview = ref<OneDriveReadReview>();
 const loaded = ref(false);
 const working = ref(false);
 const failed = ref(false);
@@ -324,6 +329,7 @@ function clean() {
   link.value = "";
   path.value = [];
   entries.value = [];
+  readReview.value = undefined;
   selectedIDs.value = [];
   loaded.value = false;
   working.value = false;
@@ -354,12 +360,14 @@ async function readStatus(signal: AbortSignal) {
   return v;
 }
 async function readFolder(target: Entry[], signal: AbortSignal) {
-  const r = await oneDriveRequest("list", target.at(-1)?.id ?? "", signal);
+  const folder = target.at(-1)?.id ?? "";
+  const r = await oneDriveRequest("list", folder, signal);
   const v = (await r.json()) as { entries: Entry[] };
   if (signal.aborted) return;
   clearImport();
   path.value = target;
   entries.value = v.entries;
+  readReview.value = oneDriveReadReview(r, folder);
   selectedIDs.value = [];
   loaded.value = true;
 }
@@ -407,6 +415,7 @@ function disconnect() {
     link.value = "";
     path.value = [];
     entries.value = [];
+    readReview.value = undefined;
     selectedIDs.value = [];
     loaded.value = false;
     await readStatus(signal);
@@ -425,6 +434,7 @@ function narrow() {
     status.value = { ...next, available: true };
     path.value = [];
     entries.value = [];
+    readReview.value = undefined;
     selectedIDs.value = [];
     loaded.value = false;
     await readFolder([], signal);
@@ -441,12 +451,17 @@ function saveDownload(body: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function download(entry: Entry) {
+  const review = readReview.value;
+  if (!review || !entries.value.includes(entry) || !oneDriveDownloadable(entry))
+    return;
   return task(async (signal) => {
-    const r = await oneDriveRequest("download", entry.id, signal);
-    if (r.headers.get("content-type") !== "application/octet-stream")
-      throw new Error("download_type");
-    const body = await r.blob();
-    if (!signal.aborted) saveDownload(body, safeDownloadName(entry.name));
+    const body = await downloadOneDriveReviewed(review, entry, signal);
+    if (
+      !signal.aborted &&
+      readReview.value === review &&
+      entries.value.includes(entry)
+    )
+      saveDownload(body, safeDownloadName(entry.name));
   });
 }
 function exportSelected() {
@@ -571,7 +586,11 @@ function exportSelected() {
               <span>{{ entry.name }}</span>
             </label>
             <span v-else>{{ entry.name }}</span>
-            <button type="button" :disabled="working" @click="download(entry)">
+            <button
+              type="button"
+              :disabled="working || !readReview || !oneDriveDownloadable(entry)"
+              @click="download(entry)"
+            >
               {{ l[7] }}
             </button>
             <button
