@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import { managementHeaders } from "./api";
+import FRPOrdinaryTCPConfig from "./FRPOrdinaryTCPConfig.vue";
 import { parseFileJSON } from "./file-browser-model";
 import { frpPeerCopy } from "./frp-peer-locales";
 import { messages } from "./locales";
@@ -8,6 +9,7 @@ import type { Locale } from "./preferences";
 
 type Row = {
   id: string;
+  label?: string;
   revision: string;
   state: "starting" | "running" | "stopping" | "stopped" | "revoked" | "failed";
   relayPort: number;
@@ -135,6 +137,8 @@ function row(value: unknown, receipt = false): Row {
   const safePort = (x: number) =>
     Number.isSafeInteger(x) && x >= 1024 && x <= 65535;
   if (
+    (r.label !== undefined &&
+      (typeof r.label !== "string" || [...r.label].length > 48)) ||
     typeof r.id !== "string" ||
     !aliases.test(r.id) ||
     typeof r.revision !== "string" ||
@@ -366,6 +370,13 @@ onUnmounted(() => {
   <section class="surface" aria-labelledby="frp-ordinary-heading">
     <h2 id="frp-ordinary-heading">{{ copy[0] }}</h2>
     <p>{{ copy[1] }}</p>
+    <FRPOrdinaryTCPConfig
+      :owner="owner"
+      :session="session"
+      :locale="locale"
+      :blocked="busy || !!review || outcome === 'unknown'"
+      @changed="refresh"
+    />
     <button
       id="frp-ordinary-refresh"
       type="button"
@@ -378,7 +389,11 @@ onUnmounted(() => {
     <p v-else-if="rows?.length === 0">{{ copy[2] }}</p>
     <ul v-else-if="rows">
       <li v-for="r in rows" :key="r.id">
-        <bdi>{{ r.id }}</bdi> ·
+        <bdi>{{ r.id }}</bdi
+        ><template v-if="r.label">
+          · <bdi>{{ r.label }}</bdi></template
+        >
+        ·
         <code>127.0.0.1:{{ r.relayPort }} → 127.0.0.1:{{ r.targetPort }}</code>
         <span :id="'frp-ordinary-state-' + r.id" :data-state="r.state">{{
           frpPeerCopy[locale][peerState[r.state]]

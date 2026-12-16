@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,6 +141,12 @@ func TestOrdinaryTCPActualStockOwnedHostStopsOnlyA(t *testing.T) {
 	if os.Getenv("HAPPY_OWNED_ORDINARY_TCP_LOOPBACK") != "1" {
 		t.Skip("explicit isolated stock ordinary TCP loopback approval required")
 	}
+	t.Run("legacy_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, false) })
+	t.Run("editable_profile", func(t *testing.T) { runOrdinaryTCPActualOwnerHost(t, true) })
+}
+
+func runOrdinaryTCPActualOwnerHost(t *testing.T, editing bool) {
+	t.Helper()
 	frpc, frps := os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPC"), os.Getenv("HAPPY_OWNED_ORDINARY_TCP_FRPS")
 	pinnedNamedHostBinary(t, frpc, hostFRPCSHA)
 	pinnedNamedHostBinary(t, frps, hostFRPSSHA)
@@ -255,6 +262,9 @@ transport.tls.force = true
 		{ID: "alpha", RelayPort: aRelay, TargetPort: aTarget, Credentials: putMaterial("alpha", creds[1])},
 		{ID: "beta", RelayPort: bRelay, TargetPort: bTarget, Credentials: putMaterial("beta", creds[2])},
 	}}
+	if editing {
+		p.Version = 2
+	}
 	workerExit := map[string]chan string{}
 	for _, svc := range p.Services {
 		workerExit[svc.ID] = make(chan string, 1)
@@ -268,13 +278,94 @@ transport.tls.force = true
 			t.Fatal("owned credentials client_certificate_rejected", svc.ID)
 		}
 	}
-	m, err := newOrdinaryTCPManager(ctx, &p, func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
+	launcher := func(ctx context.Context, svc ordinaryTCPService, out io.Writer) error {
 		err := runOrdinaryTCPChild(ctx, p, svc, frpc, hostFRPCSHA, out)
 		workerExit[svc.ID] <- ownedOrdinaryLauncherFailure(err)
 		return err
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	openManager := func(data, manifest string, launch func(context.Context, ordinaryTCPService, io.Writer) error) *ordinaryTCPManager {
+		t.Helper()
+		raw, err := core.ReadFormalContainerProfileInput(manifest)
+		if err != nil {
+			t.Fatal("v2 fixture authority unavailable")
+		}
+		defer clear(raw)
+		got, err := parseOrdinaryTCPProfile(raw, nil)
+		if err != nil || got.Version != 2 {
+			t.Fatal("v2 fixture authority rejected")
+		}
+		canonical, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal("v2 fixture authority encoding failed")
+		}
+		digest := sha256.Sum256(canonical)
+		authority := hex.EncodeToString(digest[:])
+		selectionStore, saved, err := core.OpenOrdinaryFRPSelectionStore(data)
+		if err != nil || selectionStore == nil {
+			t.Fatal("v2 fixture application store unavailable", err)
+		}
+		t.Cleanup(func() { _ = selectionStore.Close() })
+		rows, err := ordinaryTCPInitialSelections(got.Services, authority, saved)
+		if err != nil {
+			t.Fatal("v2 stored selections rejected", err)
+		}
+		edit, err := ordinaryTCPEditMode(got.Version, true, saved)
+		if err != nil || !edit {
+			t.Fatal("v2 fixture did not admit editing", err)
+		}
+		revision, err := ordinaryTCPRevision()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := &ordinaryTCPConfig{authority: authority, revision: revision, grants: got.Services, rows: rows, save: selectionStore.Save}
+		config.checkAuthority = func() bool {
+			current, e := core.ReadFormalContainerProfileInput(manifest)
+			if e != nil {
+				return false
+			}
+			defer clear(current)
+			p, e := parseOrdinaryTCPProfile(current, nil)
+			if e != nil {
+				return false
+			}
+			canonical, e := json.Marshal(p)
+			return e == nil && sha256.Sum256(canonical) == digest
+		}
+		selected := got
+		selected.Services = make([]ordinaryTCPService, 0, len(rows))
+		for _, row := range rows {
+			g, _ := config.grant(row.Grant)
+			g.ID = row.ID
+			selected.Services = append(selected.Services, g)
+		}
+		manager, err := newOrdinaryTCPManager(ctx, &selected, launch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager.config = config
+		manager.config.close = selectionStore.Close
+		for i, row := range rows {
+			manager.slots[i].view.Label = row.Label
+		}
+		return manager
+	}
+	data, manifest := filepath.Join(folder, "happy-data"), filepath.Join(folder, "approved-ordinary-tcp.json")
+	var m *ordinaryTCPManager
+	if editing {
+		if err := os.Mkdir(data, 0700); err != nil {
+			t.Fatal("owned application data unavailable", err)
+		}
+		raw, err := json.Marshal(p)
+		if err != nil || os.WriteFile(manifest, raw, 0600) != nil {
+			t.Fatal("cannot create owned v2 provisioning fixture")
+		}
+		m = openManager(data, manifest, launcher)
+	} else {
+		var err error
+		m, err = newOrdinaryTCPManager(ctx, &p, launcher)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	defer m.close()
 	m.observe = observeOrdinaryTCPRefusal
@@ -296,10 +387,11 @@ transport.tls.force = true
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return errors.New("owned HTTPS fixture refuses redirects")
 	}
-	client.Jar, err = cookiejar.New(nil)
+	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal("owned HTTPS fixture cookie setup failed")
 	}
+	client.Jar = jar
 	call := func(method, path string, request any, want int, out any) {
 		t.Helper()
 		var raw []byte
@@ -470,5 +562,78 @@ transport.tls.force = true
 	call(http.MethodPost, apiPath, c, http.StatusConflict, nil)
 	if err := exchange(b, "same-old-b-after-replay"); err != nil {
 		t.Fatal("replay affected the original B stream", err)
+	}
+	if !editing {
+		return
+	}
+	configPath := apiPath + "/config"
+	configured := func() server.OrdinaryTCPConfigView {
+		t.Helper()
+		var v server.OrdinaryTCPConfigView
+		call(http.MethodGet, configPath, nil, http.StatusOK, &v)
+		if !v.Available || v.Blocked || v.Revision == "" {
+			t.Fatal("current owner config inventory unavailable")
+		}
+		return v
+	}
+	save := func(before server.OrdinaryTCPConfigView, action, id, grant, label string) server.OrdinaryTCPConfigView {
+		t.Helper()
+		c := server.OrdinaryTCPConfigCommand{ID: id, Grant: grant, Label: label, Action: action, Revision: before.Revision}
+		var plan server.OrdinaryTCPConfigPlan
+		call(http.MethodPost, configPath+"/preview", c, http.StatusOK, &plan)
+		if plan.Plan == "" || plan.Action != c.Action || plan.ID != c.ID || plan.Grant != c.Grant || plan.Label != c.Label || plan.Revision != c.Revision {
+			t.Fatal("configuration plan does not match approved tuple")
+		}
+		c.Plan, c.Confirm = plan.Plan, true
+		var out server.OrdinaryTCPConfigReceipt
+		call(http.MethodPost, configPath, c, http.StatusOK, &out)
+		if out.Applied != c.Plan || out.View.Revision == before.Revision {
+			t.Fatal("configuration receipt has no new durable generation")
+		}
+		call(http.MethodPost, configPath, c, http.StatusConflict, nil)
+		if err := exchange(b, "same-original-b-after-"+action); err != nil || view("beta") != previousB {
+			t.Fatal("stopped-side edit disturbed running B", err)
+		}
+		return out.View
+	}
+	base := configured()
+	if len(base.Rows) != 2 || base.Rows[0].ID != "alpha" || base.Rows[0].Busy || base.Rows[1].ID != "beta" || !base.Rows[1].Busy {
+		t.Fatal("initial v2 inventory does not reflect stopped A and running B")
+	}
+	call(http.MethodPost, configPath+"/preview", server.OrdinaryTCPConfigCommand{ID: "beta", Action: "remove", Revision: base.Revision}, http.StatusConflict, nil)
+	edited := save(base, "edit", "alpha", "alpha", "Stopped A")
+	if len(edited.Rows) != 2 || edited.Rows[0].Label != "Stopped A" || view("alpha").Label != "Stopped A" {
+		t.Fatal("edited stopped service was not returned by status")
+	}
+	removed := save(edited, "remove", "alpha", "", "")
+	if len(removed.Rows) != 1 || removed.Rows[0].ID != "beta" {
+		t.Fatal("durable removal touched a sibling")
+	}
+	// Simulate the process boundary: no old controller can retain its
+	// in-memory selection. Open from the same private data again.
+	m.close()
+	reopened := openManager(data, manifest, func(context.Context, ordinaryTCPService, io.Writer) error {
+		t.Error("saved selection must not auto-start any worker")
+		return errors.New("unexpected auto-start")
+	})
+	defer reopened.close()
+	after := reopened.Views()
+	if len(after) != 1 || after[0].ID != "beta" || after[0].State != "stopped" || after[0].RelayPort != bRelay || after[0].TargetPort != bTarget {
+		t.Fatal("restart did not read exactly the saved stopped B configuration")
+	}
+	for _, port := range []int{aRelay, bRelay} {
+		for until := time.Now().Add(700 * time.Millisecond); ; {
+			probe, err := net.DialTimeout("tcp4", address(port), 100*time.Millisecond)
+			if err != nil && errors.Is(err, syscall.ECONNREFUSED) {
+				break
+			}
+			if probe != nil {
+				_ = probe.Close()
+			}
+			if time.Now().After(until) {
+				t.Fatal("a worker accepted streams after reopening stopped configuration")
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
 	}
 }

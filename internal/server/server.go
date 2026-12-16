@@ -185,6 +185,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveNamedFRP(w, r)
 		return
 	}
+	if r.URL.Path == ordinaryFRPTCPConfigPath || r.URL.Path == ordinaryFRPTCPConfigReviewPath {
+		s.serveOrdinaryFRPTCPConfig(w, r)
+		return
+	}
 	if r.URL.Path == ordinaryFRPTCPPath || r.URL.Path == ordinaryFRPTCPReviewPath {
 		s.serveOrdinaryFRPTCP(w, r)
 		return
