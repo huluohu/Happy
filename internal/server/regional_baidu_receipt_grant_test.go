@@ -162,6 +162,43 @@ func testBaiduScheduledReceiptRetirement(t *testing.T, schedule, action string) 
 				s.storageSchedule.status.PairRows = nil
 				s.storageSchedule.status.CheckUploadName = proof.Name
 			}
+			if mode == "unchanged" {
+				f.scope.BaiduScheduleUpload = true
+				// Poll while a normal folder view holds the exact same library.
+				// A busy read must not turn one receipt into two scope changes.
+				poll := func() *httptest.ResponseRecorder {
+					route := "pair-schedule"
+					if schedule == baiduUploadSchedule {
+						route = "upload-schedule"
+					}
+					r := httptest.NewRequest("GET", s.origin+"/api/cloud-storage/baidu/"+route+"/status", nil)
+					r.AddCookie(owner)
+					r.Header.Set("X-Happy-Session", stamp)
+					r.Header.Set("Origin", s.origin)
+					w := httptest.NewRecorder()
+					s.ServeHTTP(w, r)
+					return w
+				}
+				before := poll()
+				if before.Code != 200 || !strings.Contains(before.Body.String(), rev) {
+					t.Fatalf("missing initial comparison: %d %s", before.Code, before.Body)
+				}
+				var busy *httptest.ResponseRecorder
+				if err := s.gateway.WithEnrolledFolderMedia(t.Context(), principal, func(_ *fb.FolderMedia, _ fb.Access) error {
+					busy = poll()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				after := poll()
+				if after.Code != 200 || before.Body.String() != after.Body.String() {
+					t.Fatal("the same live receipt changed across a folder read")
+				}
+				if busy.Code != http.StatusConflict || !strings.Contains(busy.Body.String(), "cloud_storage_busy") ||
+					strings.Contains(busy.Body.String(), proof.Name) || strings.Contains(busy.Body.String(), rev) {
+					t.Fatalf("a busy poll fabricated a changed receipt: %d %s", busy.Code, busy.Body)
+				}
+			}
 			f.atReturn = func() {
 				switch mode {
 				case "disconnected":

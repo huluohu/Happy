@@ -179,9 +179,9 @@ func (g *Gateway) BaiduScheduleScope(access fb.Access) (MountedFolderMediaReview
 
 // Use the read-only input factory: opening the mutable media store here
 // could recover or cancel an unrelated unfinished local upload.
-func (g *Gateway) MatchesBaiduScheduleLibrary(ctx context.Context, p Principal, want BaiduScheduleLibrary) bool {
+func (g *Gateway) CheckBaiduScheduleLibrary(ctx context.Context, p Principal, want BaiduScheduleLibrary) error {
 	if want.store == "" {
-		return false
+		return fileError("files_storage_unavailable")
 	}
 	return g.inspectEnrolledFolderInput(ctx, p, want.store, func(_ fb.ReadStorage, a fb.Access, _ ownedFolderRegistration, _ os.FileInfo) error {
 		_, now, err := g.BaiduScheduleScope(a)
@@ -189,5 +189,5 @@ func (g *Gateway) MatchesBaiduScheduleLibrary(ctx context.Context, p Principal, 
 			return fileError("files_storage_unavailable")
 		}
 		return nil
-	}) == nil
+	})
 }

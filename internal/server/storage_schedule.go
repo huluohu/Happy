@@ -348,7 +348,15 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		if state.CheckUploadName != "" && receiptJob != nil {
-			if receiptJob.baiduPairReceiptRevision == "" || !s.baiduReceiptStillCurrent(r.Context(), p, receiptJob) {
+			if receiptJob.baiduPairReceiptRevision == "" {
+				state.CheckUploadName = ""
+			} else if err := s.checkBaiduReceipt(r.Context(), p, receiptJob); err != nil {
+				// A concurrent folder read is not evidence of a new receipt.
+				// Do not send a partial success that retires a fresh review.
+				if fb.ErrorCode(err) == "files_busy" && r.Context().Err() == nil {
+					problem(w, http.StatusConflict, "cloud_storage_busy")
+					return
+				}
 				state.CheckUploadName = ""
 			} else {
 				state.CheckUploadReceiptRevision = receiptJob.baiduPairReceiptRevision

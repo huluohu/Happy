@@ -87,7 +87,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 				return
 			}
 			job, proof := s.currentBaiduReceipt(schedule, p.Session, state.Folder, sha256.Sum256([]byte(grant)), revision)
-			if job == nil || !s.baiduReceiptStillCurrent(r.Context(), p, job) {
+			if job == nil || s.checkBaiduReceipt(r.Context(), p, job) != nil {
 				problem(w, http.StatusPreconditionFailed, "baidu_recovery_grant_unverified")
 				return
 			}
@@ -110,7 +110,7 @@ func (s *Server) regionalBaiduVerifyFiles(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	jobCurrent := func() bool {
-		return receiptJob == nil || s.baiduReceiptStillCurrent(ctx, p, receiptJob)
+		return receiptJob == nil || s.checkBaiduReceipt(ctx, p, receiptJob) == nil
 	}
 	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
 	refuseBinding := func(code string) {
@@ -205,12 +205,12 @@ func (j *storageScheduleJob) baiduTerminalCheckName() string {
 	return st.CheckUploadName
 }
 
-// baiduReceiptStillCurrent protects terminal history's read-only action, not
+// checkBaiduReceipt protects terminal history's read-only action, not
 // the historical rows. Saved jobs must still belong to the authoritative
 // original preset, even when a replacement kept the same provider and grant.
-func (s *Server) baiduReceiptStillCurrent(ctx context.Context, p core.Principal, j *storageScheduleJob) bool {
+func (s *Server) checkBaiduReceipt(ctx context.Context, p core.Principal, j *storageScheduleJob) error {
 	if ctx.Err() != nil {
-		return false
+		return cloudstorage.ErrBaiduRecoveryGrant
 	}
 	s.storagePairPresetMu.Lock()
 	defer s.storagePairPresetMu.Unlock()
@@ -219,14 +219,22 @@ func (s *Server) baiduReceiptStillCurrent(ctx context.Context, p core.Principal,
 		defer s.storageScheduleMu.Unlock()
 		return s.storageSchedule == j && j.owner.Session == p.Session && j.baiduTerminalCheckName() != ""
 	}
-	if !current() || !s.gateway.MatchesBaiduScheduleLibrary(ctx, p, j.baiduReceiptLibrary) {
-		return false
+	if !current() {
+		return cloudstorage.ErrBaiduRecoveryGrant
 	}
-	if j.baiduPairPresetID == "" {
-		return ctx.Err() == nil && current() // Explicit jobs do not use a saved preset.
+	if err := s.gateway.CheckBaiduScheduleLibrary(ctx, p, j.baiduReceiptLibrary); err != nil {
+		return err
 	}
-	binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
-	return err == nil && binding.MatchesPresetID(j.baiduPairPresetID) && ctx.Err() == nil && current()
+	if j.baiduPairPresetID != "" {
+		binding, err := s.gateway.BaiduRecoveryBinding(ctx, p)
+		if err != nil || !binding.MatchesPresetID(j.baiduPairPresetID) {
+			return cloudstorage.ErrBaiduRecoveryGrant
+		}
+	}
+	if ctx.Err() != nil || !current() {
+		return cloudstorage.ErrBaiduRecoveryGrant
+	}
+	return nil
 }
 
 func (s *Server) currentBaiduReceipt(schedule, session, folder string, grant [32]byte, revision string) (*storageScheduleJob, cloudstorage.BaiduFileDigest) {
