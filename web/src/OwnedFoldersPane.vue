@@ -706,6 +706,7 @@ const canReview = computed(
     !!picked.value &&
     view.value.current.id !== picked.value.from.current.id &&
     view.value.current.id !== picked.value.row.id &&
+    sameMoveLibrary(picked.value.from, view.value) &&
     view.value.version === picked.value.from.version &&
     view.value.generation === picked.value.from.generation &&
     (!largerMove(picked.value) ||
@@ -1197,7 +1198,8 @@ async function load(
     } else if (!needsRead.value) pendingTrashRead = null;
     if (
       picked.value &&
-      (next.version !== picked.value.from.version ||
+      (!sameMoveLibrary(picked.value.from, next) ||
+        next.version !== picked.value.from.version ||
         next.generation !== picked.value.from.generation)
     ) {
       clearMove();

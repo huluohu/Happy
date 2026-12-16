@@ -20,6 +20,12 @@ for (const mode of [
   "receipt folder switched",
   "receipt missing",
   "receipt switched source",
+  "receipt mounted disk stays",
+  "receipt mounted disk replaced",
+  "receipt mounted disk replaced folder",
+  "receipt mounted disk unmarked",
+  "receipt mounted disk reconnected",
+  "receipt mounted disk outage",
   "receipt switched medium",
   "receipt marked after legacy",
   "receipt legacy",
@@ -82,6 +88,15 @@ for (const mode of [
     };
     const directory = mode.includes("folder");
     const retry = mode.includes("retry");
+    const mounted = mode.includes("mounted disk");
+    const sourceChanged =
+      mode === "receipt switched source" || mode === "relinked";
+    const outage = mode === "receipt mounted disk outage";
+    const replaced =
+      mode.startsWith("receipt mounted disk replaced") ||
+      mode === "receipt mounted disk unmarked" ||
+      mode === "receipt mounted disk reconnected";
+    let reconnected = false;
     const switched =
       mode.includes("switched") ||
       mode.endsWith("missing") ||
@@ -132,6 +147,12 @@ for (const mode of [
       reads.push(id);
       const source = id === from.id,
         target = id === to.id;
+      if (outage && target && !reconnected) {
+        return Response.json(
+          { code: "files_storage_unavailable" },
+          { status: 503 },
+        );
+      }
       const current = source ? from : target ? to : root;
       const after = !!writes;
       if (after && reads.length === 5) {
@@ -147,12 +168,17 @@ for (const mode of [
       const legacy =
         mode.endsWith("legacy") &&
         (!after || mode !== "receipt marked after legacy");
+      const changedMedia = replaced && target && !reconnected && !after;
       const header =
-        legacy || (firstRead && mode.endsWith("missing")) || mode === "missing"
+        (changedMedia && mode.endsWith("unmarked")) ||
+        legacy ||
+        (firstRead && mode.endsWith("missing")) ||
+        mode === "missing"
           ? ""
           : mode === "malformed"
             ? "bad"
-            : (after &&
+            : changedMedia ||
+                (after &&
                   ((firstRead && mode.endsWith("switched")) ||
                     mode === "rotation" ||
                     (mode === "late rotation" && source))) ||
@@ -163,9 +189,10 @@ for (const mode of [
               : "c".repeat(64);
       return new Response(
         JSON.stringify({
-          ...((mode === "profile" || mode === "receipt switched medium") &&
-          target &&
-          after
+          ...((mounted && (source || target)) ||
+          ((mode === "profile" || mode === "receipt switched medium") &&
+            target &&
+            after)
             ? { mountedMedia: "mounted-media-v1" }
             : {}),
           current: {
@@ -255,17 +282,58 @@ for (const mode of [
       assert.ok(n, label);
       return n.type === "button" ? n : n.parent!;
     };
+    const chooseTarget = async () => {
+      await click(button(from.name));
+      await click(
+        byID(
+          directory
+            ? "owned-folder-pick-" + folder.id
+            : "owned-folder-move-file-" + file.id,
+        ),
+      );
+      await click(button(ownedFolderCopy.en.up));
+      if (sourceChanged) {
+        assert.ok(
+          host.nodes().some((n) => n.text === ownedFolderCopy.en.conflict),
+        );
+      }
+      await click(button(to.name));
+    };
     await click(byID("owned-folders-toggle"));
-    await click(button(from.name));
-    await click(
-      byID(
-        directory
-          ? "owned-folder-pick-" + folder.id
-          : "owned-folder-move-file-" + file.id,
-      ),
-    );
-    await click(button(ownedFolderCopy.en.up));
-    await click(button(to.name));
+    await chooseTarget();
+    if (replaced || sourceChanged || outage) {
+      assert.equal(writes, 0);
+      assert.ok(
+        !host
+          .nodes()
+          .some(
+            (n) =>
+              n.props.id === "owned-folder-review" ||
+              n.props.id === "owned-folder-confirm",
+          ),
+        "changed enrollment must retire the move before a POST",
+      );
+      if (!sourceChanged)
+        assert.ok(
+          host
+            .nodes()
+            .some(
+              (n) =>
+                n.text ===
+                (outage
+                  ? ownedFolderCopy.en.storageUnavailable
+                  : ownedFolderCopy.en.conflict),
+            ),
+        );
+      if (mode !== "receipt mounted disk reconnected" && !outage) return;
+      // Restore the original mounted catalog, reopen explicitly from root, and
+      // pick the source again. Nothing should replay on reopen.
+      reconnected = true;
+      await click(byID("owned-folders-toggle"));
+      await click(byID("owned-folders-toggle"));
+      assert.equal(writes, 0);
+      await chooseTarget();
+    }
     await click(byID("owned-folder-review"));
     const confirming = click(byID("owned-folder-confirm"));
     if (mode === "receipt delayed owner") {
@@ -281,7 +349,7 @@ for (const mode of [
         shows(ownedMoveCopy.en.moved) ||
         shows(ownedSingleMoveCopy.en.fileMoved);
       const receipt = () => shows(ownedSingleMoveCopy.en.fileMoveReceipt);
-      assert.deepEqual(reads.slice(4), [to.id]);
+      assert.deepEqual(reads.slice(reconnected ? 8 : 4), [to.id]);
       if (retry) {
         assert.ok(!moved() && !receipt());
         if (mode === "receipt retry navigate") {
