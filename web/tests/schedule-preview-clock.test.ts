@@ -40,10 +40,7 @@ const previewBody = extract(
   "async function preview() {",
   "async function cancel() {",
 );
-const reportBody = extract(
-  "function report(e: unknown) {",
-  "function focused(",
-);
+const reportBody = extract("function report(", "function focused(");
 for (const body of [previewBody, reportBody]) {
   assert.equal(
     body.match(/^}/gm)?.length,
