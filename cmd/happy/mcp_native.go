@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 type mcpModeFlag struct {
@@ -75,7 +74,7 @@ func admitMCPStdio(fs *flag.FlagSet, mode *mcpModeFlag, file, fd *mcpInputFlag) 
 }
 
 func runMCPStdio(file string, fd uintptr) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTSTP)
+	ctx, stop := signal.NotifyContext(context.Background(), mcpStdioSignals()...)
 	defer stop()
 	var credential mcpstdio.Credential
 	var err error
