@@ -2778,3 +2778,104 @@ for (const mode of ["idle", "queue", "sent", "lost"]) {
     },
   );
 }
+
+test("FTPS keeps the dispatched account identity across navigation and cannot accept another listener receipt", async (t) => {
+  const waiting = Promise.withResolvers<void>();
+  const { x, step, calls, present, update, runId, reviewId } =
+    await subjectFixture(t, false, 120000, waiting.promise);
+  const stale = x.host.id("ftp-account-suspend-owned-ftps").props.onClick;
+  const attempt = step("suspend");
+  // Wait for the owned fixture to observe the native mutation dispatch,
+  // not just a browser click waiting for the authentication queue.
+  for (let tries = 0; tries < 15 && calls().length !== 3; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(
+    calls().map((c) => c.path),
+    ["ftp/account-state", "ftp/account-preview", "ftp/account-suspend"],
+  );
+  x.view.props.active = false;
+  await flush();
+  x.view.props.active = true;
+  await flush();
+  waiting.resolve();
+  await attempt;
+  await set(x.host.id("ftp-subject-scope"), "bob");
+  await step("state");
+  assert.ok(
+    present("preview") && !present("suspend"),
+    "an independent account remains available",
+  );
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  for (const wrong of [
+    { state: "suspended", runId: "4".repeat(48), reviewId },
+    { state: "suspended", runId, reviewId: "7".repeat(48) },
+  ]) {
+    update(wrong);
+    await step("state");
+    assert.ok(
+      present("unknown") && !present("suspended") && !present("suspend"),
+    );
+  }
+  update({ state: "draining", runId, reviewId });
+  await step("state");
+  assert.ok(present("draining") && !present("suspended"));
+  x.view.props.active = false;
+  await flush();
+  x.view.props.active = true;
+  await flush();
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  update({ state: "available", runId, reviewId });
+  await step("state");
+  assert.ok(present("unknown") && !present("preview"));
+  update({ state: "suspended", runId, reviewId });
+  await step("state");
+  assert.ok(present("suspended") && !present("suspend"));
+  await stale();
+  await flush();
+  assert.equal(
+    calls().filter((c) => c.path === "ftp/account-suspend").length,
+    1,
+  );
+  assert.equal(
+    calls().filter((c) => c.path === "ftp/account-preview").length,
+    1,
+  );
+  assert.ok(
+    calls()
+      .filter((c) => c.path === "ftp/account-state")
+      .every((c) => !Object.hasOwn(c.body, "reviewId")),
+  );
+});
+
+test("FTPS drops a detached account receipt when the live identity version changes", async (t) => {
+  const waiting = Promise.withResolvers<void>();
+  const { x, step, calls, present, update } = await subjectFixture(
+    t,
+    false,
+    120000,
+    waiting.promise,
+  );
+  const attempt = step("suspend");
+  for (let tries = 0; tries < 15 && calls().length !== 3; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(calls().at(-1)?.path, "ftp/account-suspend");
+  x.view.props.active = false;
+  await flush();
+  x.context.identity++;
+  x.view.props.state = {
+    ...x.view.props.state,
+    identityVersion: x.context.identity,
+  };
+  x.view.props.active = true;
+  await flush();
+  waiting.resolve();
+  await attempt;
+  await set(x.host.id("ftp-subject-scope"), "alice");
+  update({ state: "available", runId: "4".repeat(48) });
+  await step("state");
+  assert.ok(present("preview") && !present("unknown") && !present("suspend"));
+  assert.equal(
+    calls().filter((c) => c.path === "ftp/account-suspend").length,
+    1,
+  );
+});

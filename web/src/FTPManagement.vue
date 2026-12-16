@@ -50,6 +50,7 @@ import {
   type FTPRecord,
 } from "./ftp-model";
 import { ftpMessages, type FTPMessageKey } from "./ftp-locales";
+import { fileSHA256 } from "./file-browser-model";
 import type { Locale } from "./preferences";
 import ApprovalReview from "./ApprovalReview.vue";
 const props = defineProps<{
@@ -290,6 +291,36 @@ type Binding = (typeof bindings.value)[number];
 // A selection change rebuilds Binding objects, not receipt identities.
 // Only explicit state reads can use this correlation; never restore a review.
 const accountReads = new Map<string, FTPAccountResult>();
+// A suspended navigation can detach the reply after the native request was
+// sent. Retain only its correlation fingerprint, never a usable review.
+type DetachedSuspension = {
+  runId: string;
+  reviewSHA256: string;
+  confirmedDraining?: true;
+};
+const detachedSuspensions = reactive(new Map<string, DetachedSuspension>());
+const accountBinding = (row: Binding) => JSON.stringify(row.target);
+const reviewDigest = (reviewId: string) =>
+  fileSHA256(
+    new TextEncoder().encode("happy.ftps.suspension-receipt.v1\0" + reviewId),
+  );
+watch(
+  [
+    () => props.currentContext().owner,
+    () => props.currentContext().session,
+    () => props.currentContext().identity,
+  ],
+  () => detachedSuspensions.clear(),
+  { flush: "sync" },
+);
+function forgetDetached(binding: string, proof: DetachedSuspension) {
+  const retained = detachedSuspensions.get(binding);
+  if (
+    retained?.runId === proof.runId &&
+    retained.reviewSHA256 === proof.reviewSHA256
+  )
+    detachedSuspensions.delete(binding);
+}
 let accountController: AbortController | null = null;
 let dispatchedAccount: AbortController | null = null;
 // A review locks every account and service action. Release only an unused
@@ -351,6 +382,8 @@ async function accountCall(
   expected?: FTPAccountResult,
 ) {
   const origin = { ...props.currentContext() };
+  const binding = accountBinding(row);
+  const detached = detachedSuspensions.get(binding);
   const prior =
     account.value?.subjectId === row.subject
       ? account.value
@@ -364,6 +397,7 @@ async function accountCall(
     accountBusy.value ||
     baseHeld.value ||
     plan.value ||
+    (!!detached && action !== "state") ||
     (action === "state"
       ? reviewing.value
       : !prior ||
@@ -392,15 +426,46 @@ async function accountCall(
     }),
     ...(action === "suspend" && { confirm: true }),
   };
+  let attempting: DetachedSuspension | undefined;
   try {
+    if (action === "suspend" && prior?.reviewId) {
+      const reviewSHA256 = await reviewDigest(prior.reviewId);
+      if (!canSend()) return;
+      attempting = { runId: prior.runId, reviewSHA256 };
+    }
     const raw = await authenticationTransaction(() => {
       if (!canSend()) throw Error("ftp_invalid");
+      if (attempting) {
+        // Never drop a different unresolved submission to admit another.
+        if (detachedSuspensions.size >= 128) throw Error("ftp_invalid");
+        detachedSuspensions.set(binding, attempting);
+      }
       dispatchedAccount = controller;
       return props.request("ftp/account-" + action, body, controller.signal);
     }, canSend);
     if (!valid()) return;
     const result = decodeFTPAccount(raw, row.target, action, prior);
     if (!result) throw Error("ftp_invalid");
+    if (detached) {
+      if (
+        result.runId !== detached.runId ||
+        (detached.confirmedDraining &&
+          result.state !== "draining" &&
+          result.state !== "suspended")
+      )
+        throw Error("ftp_invalid");
+      if (result.state === "draining" || result.state === "suspended") {
+        if (!result.reviewId) throw Error("ftp_invalid");
+        const fingerprint = await reviewDigest(result.reviewId);
+        if (!valid()) return;
+        if (fingerprint !== detached.reviewSHA256) throw Error("ftp_invalid");
+        if (result.state === "draining") detached.confirmedDraining = true;
+      }
+      // The native state read is serialized with suspension. An exact
+      // available result has neither a usable old review nor an old suspension.
+      if (result.state === "suspended" || result.state === "available")
+        forgetDetached(binding, detached);
+    }
     // A pending read is not a receipt. Keep the expected review ID for
     // the next check, without retaining a dispatchable confirmation.
     account.value =
@@ -426,6 +491,9 @@ async function accountCall(
     accountUnknown.value = row.subject;
     if (e instanceof APIError) report(e, origin);
   } finally {
+    // If this view still owns the response, its ordinary read/receipt
+    // handling above retains the outcome. Otherwise the detached proof stays.
+    if (attempting && valid()) forgetDetached(binding, attempting);
     if (dispatchedAccount === controller) dispatchedAccount = null;
     if (accountController === controller) {
       accountController = null;
@@ -1959,7 +2027,11 @@ onUnmounted(() => {
                   {{ t("accountRead") }}
                 </button>
                 <p
-                  v-if="accountUnknown === row.subject"
+                  v-if="
+                    accountUnknown === row.subject ||
+                    (detachedSuspensions.has(accountBinding(row)) &&
+                      account?.subjectId !== row.subject)
+                  "
                   :id="'ftp-account-unknown-' + row.name"
                   role="alert"
                 >
