@@ -234,6 +234,32 @@ Only a zero exit with `unsigned-pair-content-only` confirms the local bytes
 and shared configuration. It does not approve installer behavior, signing,
 release, startup or an upgrade.
 
+### Check just one QPKG before manual installation
+
+For an ordinary QPKG selected from a **formal GitHub Release**, copy only
+the selected `.qpkg` and the original `qnap-pair.json` into one owned private
+directory (0700). In a separate owned private directory keep the original
+`SHA256SUMS.release` and `release.json`. Obtain the approved SHA-256 of
+`SHA256SUMS.release` separately through a trusted channel, not from the
+untrusted download page or by hashing the received copy. Confirm the
+device's architecture and exact QTS version independently.
+
+```sh
+python3 -IBS packaging/native/qnap/verify-release-package.py \
+  --package-directory "$RECEIVED" --release-directory "$RELEASE_PROOF" \
+  --release-tag "$TAG" --release-seal-sha256 "$APPROVED_RELEASE_SEAL" \
+  --arch "$ARCH" --target-qts "$OBSERVED_QTS_VERSION"
+```
+
+Use `amd64` for x86-64 or `arm64` for ARM64. Success confirms only the exact
+selected **unsigned fresh-only** package, original pair receipt, current
+guarded installer, and QTS minimum comparison for the specified version.
+It does not require the other QPKG locally, install anything, verify vendor
+signing, establish a device's actual state or authorize App Center startup.
+The [ordinary lifecycle requirements](#app-center-installation-is-not-a-separate-start-approval)
+and independently reviewed nonroot vendor launcher still apply. Never use
+this for an upgrade or to change the device's unsigned-package policy.
+
 ## Compare externally signed offline packages to the fresh pair
 
 Use this optional Linux command **only** for the [QDK 2.5.4 offline
