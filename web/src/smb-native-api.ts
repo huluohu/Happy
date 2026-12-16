@@ -7,6 +7,7 @@ export type NativeSMBStatus = {
   readOnly: boolean;
   signingRequired: boolean;
   encryptionRequired?: true;
+  savedDedicatedLoopback?: true;
   address?: string;
   share?: "happy";
   additionalShares?: string[];
@@ -74,6 +75,11 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
   if (hasWorkspace) keys.push("writableWorkspace");
   if (hasExtras) keys.push("additionalShares");
   if (hasEncryption) keys.push("encryptionRequired");
+  const savedDedicatedLoopback = Object.hasOwn(row, "savedDedicatedLoopback");
+  if (savedDedicatedLoopback) {
+    if (!hasEncryption || row.savedDedicatedLoopback !== true) throw unusable();
+    keys.push("savedDedicatedLoopback");
+  }
   if (
     Object.keys(row).length !== keys.length ||
     keys.some((key) => !Object.hasOwn(row, key))
@@ -95,8 +101,8 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     typeof row.address === "string"
       ? /^([0-9.]+):([1-9][0-9]{3,4})$/.exec(row.address)
       : null;
-  // Native encrypted V3 serves exactly the one loopback read-only share.
-  // Existing owner-policy masking removes both action flags from its view.
+  // Only the saved V3 runtime attests this read-only loopback shape. Its
+  // scope marker is independent of the two live owner action capabilities.
   const encryptedLoopback =
     address?.[1] === "127.0.0.1" &&
     !hasExtras &&
@@ -117,7 +123,9 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
     Number(address[2]) > 65535 ||
     (hasEncryption
       ? row.encryptionRequired !== true ||
-        (!exactPrivateAddress(address[1]) && !encryptedLoopback)
+        (savedDedicatedLoopback
+          ? !encryptedLoopback
+          : !exactPrivateAddress(address[1]))
       : address[1] !== "127.0.0.1")
   )
     throw unusable();
@@ -174,6 +182,9 @@ export function decodeNativeSMBStatus(value: unknown): NativeSMBStatus {
       : {}),
     ...(additionalShares ? { additionalShares } : {}),
     ...(hasEncryption ? { encryptionRequired: true as const } : {}),
+    ...(savedDedicatedLoopback
+      ? { savedDedicatedLoopback: true as const }
+      : {}),
     ...(hasWorkspace && typeof workspace === "string"
       ? { writableWorkspace: workspace }
       : {}),

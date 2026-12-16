@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -188,6 +189,10 @@ func TestSMBSavedStartSignedClientRevokesOldSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
+	jsonStatus, err := json.Marshal(r.Status())
+	if err != nil || bytes.Contains(jsonStatus, []byte("savedDedicatedLoopback")) {
+		t.Fatal("legacy saved V2 exposed a V3 marker")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "-c", savedSMBClientWitness, root, strPort)

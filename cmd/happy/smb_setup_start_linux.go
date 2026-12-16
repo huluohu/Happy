@@ -126,6 +126,9 @@ func startNativeSavedSMBRuntime(ctx context.Context, lease smbSavedLease, rows [
 		return nil, err
 	}
 	r.accountCount = admission.Count()
+	// Only the explicitly consumed V3 saved profile enables this
+	// dedicated encrypted loopback source, independent of owner controls.
+	r.savedDedicatedLoopback = dedicated
 	go a.expire(ctx, r)
 	go a.observe(ctx, r)
 	return r, nil

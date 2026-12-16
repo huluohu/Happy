@@ -12,6 +12,7 @@ const listening = {
   readOnly: true,
   signingRequired: true,
   encryptionRequired: true,
+  savedDedicatedLoopback: true,
   dedicatedAccountTransports: true,
   revokeDataAccess: true,
 };
@@ -23,6 +24,7 @@ const viewOnly = {
   readOnly: true,
   signingRequired: true,
   encryptionRequired: true,
+  savedDedicatedLoopback: true,
 };
 
 test("owned encrypted SMB on exact IPv4 loopback reads status and obtains a per-account retirement receipt", async (t) => {
@@ -133,16 +135,21 @@ test("the exact encrypted loopback V3 status remains readable without exposing m
     revocationAffectedAccounts: 2,
   };
   assert.deepEqual(decodeNativeSMBStatus(stopped), stopped);
-  assert.equal(
-    decodeNativeSMBStatus({ ...listening, address: "192.168.1.5:14445" })
-      .dedicatedAccountTransports,
-    true,
-  );
+  const lan: Record<string, unknown> = {
+    ...listening,
+    address: "192.168.1.5:14445",
+  };
+  delete lan.savedDedicatedLoopback;
+  assert.deepEqual(decodeNativeSMBStatus(lan), lan);
 });
 
 test("encrypted loopback is restricted to the exact approved one-share status, never a public address or partial authority", () => {
   for (const change of [
     { address: "8.8.8.8:14445" },
+    { address: "192.168.1.5:14445" },
+    { savedDedicatedLoopback: false },
+    { savedDedicatedLoopback: "true" },
+    { savedDedicatedLoopback: null },
     { address: "127.0.0.2:14445" },
     { address: "0.0.0.0:14445" },
     { address: "127.0.0.1:00001" },
@@ -167,6 +174,31 @@ test("encrypted loopback is restricted to the exact approved one-share status, n
   assert.throws(
     () =>
       decodeNativeSMBStatus({ ...viewOnly, dedicatedAccountTransports: true }),
+    /smb_native_unavailable/,
+  );
+  for (const source of [listening, viewOnly]) {
+    const unmarked: Record<string, unknown> = { ...source };
+    delete unmarked.savedDedicatedLoopback;
+    assert.throws(
+      () => decodeNativeSMBStatus(unmarked),
+      /smb_native_unavailable/,
+    );
+  }
+  const unencrypted: Record<string, unknown> = { ...viewOnly };
+  delete unencrypted.encryptionRequired;
+  assert.throws(
+    () => decodeNativeSMBStatus(unencrypted),
+    /smb_native_unavailable/,
+  );
+  assert.throws(
+    () =>
+      decodeNativeSMBStatus({
+        enabled: false,
+        listening: false,
+        readOnly: false,
+        signingRequired: false,
+        savedDedicatedLoopback: true,
+      }),
     /smb_native_unavailable/,
   );
 });

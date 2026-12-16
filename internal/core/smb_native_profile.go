@@ -128,6 +128,8 @@ func ValidNativeSMBAdditionalName(name string) bool {
 }
 
 type NativeSMBStatus struct {
+	// Source marker only; the owner capability remains separate.
+	SavedDedicatedLoopback     bool     `json:"savedDedicatedLoopback,omitempty"`
 	DedicatedAccountTransports bool     `json:"dedicatedAccountTransports,omitempty"`
 	Enabled                    bool     `json:"enabled"`
 	Listening                  bool     `json:"listening"`

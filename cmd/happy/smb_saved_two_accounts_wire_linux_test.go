@@ -116,10 +116,13 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 	}
 	var status struct {
 		Listening, ReadOnly, DedicatedAccountTransports bool
+		SavedDedicatedLoopback, EncryptionRequired      bool
+		Address                                         string
 	}
 	if raw := verify(http.MethodGet, "/api/smb-local/status", "", 200); json.Unmarshal(raw, &status) != nil ||
-		!status.Listening || !status.ReadOnly || !status.DedicatedAccountTransports {
-		t.Fatal("production saved-start did not expose dedicated owner controls")
+		!status.Listening || !status.ReadOnly || !status.DedicatedAccountTransports ||
+		!status.SavedDedicatedLoopback || !status.EncryptionRequired || status.Address != addr {
+		t.Fatal("production saved-start did not expose its explicit dedicated-loopback marker and owner controls")
 	}
 
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", savedSMBDedicatedClient, wheels, portText)
@@ -194,6 +197,17 @@ func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("owned standard client did not finish: %v: %s", err, stderr.String())
+	}
+	r.Close()
+	var stopped struct {
+		SavedDedicatedLoopback, EncryptionRequired, Listening bool
+		DedicatedAccountTransports, RevokeDataAccess          *bool
+		Address                                               string
+	}
+	if raw := verify(http.MethodGet, "/api/smb-local/status", "", 200); json.Unmarshal(raw, &stopped) != nil ||
+		!stopped.SavedDedicatedLoopback || !stopped.EncryptionRequired || stopped.Listening || stopped.Address != addr ||
+		stopped.DedicatedAccountTransports != nil || stopped.RevokeDataAccess != nil {
+		t.Fatal("stopped V3 lost the source marker or retained an owner capability")
 	}
 }
 
