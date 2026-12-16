@@ -161,7 +161,18 @@ class Release(unittest.TestCase):
         elif cmd[0] == "copy":
             self.assertIn("--all", cmd)
             self.assertIn("--preserve-digests", cmd)
-            self.assertEqual(cmd[-1], "docker://docker.io/org/happy:v1.2.3")
+            if "--src-no-creds" in cmd:
+                self.assertNotIn("--authfile", cmd)
+                self.assertEqual(stdin, b"")
+                self.assertEqual(cmd[-2], "docker://docker.io/org/happy@" + sha(self.raw))
+                self.assertTrue(cmd[-1].startswith("oci-archive:"))
+                received = Path(cmd[-1].removeprefix("oci-archive:"))
+                self.assertFalse(received.exists())
+                if self.bad == "blob-access":
+                    raise ValueError("fixture: anonymous blob HTTP 403")
+                received.write_bytes(self.path.read_bytes() if self.bad != "blob-short" else b"truncated")
+            else:
+                self.assertEqual(cmd[-1], "docker://docker.io/org/happy:v1.2.3")
         elif cmd[0] == "inspect":
             self.assertIn("--raw", cmd)
             ref = cmd[-1]
@@ -209,7 +220,12 @@ class Release(unittest.TestCase):
         ref = hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest()
         self.assertEqual(out.read_text().splitlines(),
                          ["ref_sha256="+ref, "digest="+sha(self.raw), "products_sha256="+pins])
-        self.assertNotIn("copy", [c[0] for c in self.calls])
+        writes = [c for c in self.calls if c[0] == "copy" and c[-1].startswith("docker://")]
+        self.assertEqual(writes, [])
+        readback, = [c for c in self.calls if c[0] == "copy"]
+        self.assertEqual(readback[:-1], ("copy", "--src-no-creds", "--all", "--preserve-digests",
+                                         "docker://docker.io/org/happy@" + sha(self.raw)))
+        self.assertTrue(readback[-1].startswith("oci-archive:"))
         for forbidden in ("org", "dummy-fixture"):
             self.assertNotIn(forbidden, log.getvalue())
 
@@ -269,7 +285,8 @@ class Release(unittest.TestCase):
         self.env["INDEX_DIGEST"] = sha(b"different build")
         with self.assertRaises(ValueError):
             self.publish()
-        self.assertEqual([c[0] for c in self.calls].count("copy"), 1)
+        self.assertEqual(sum(c[0] == "copy" and c[-1] == "docker://docker.io/org/happy:v1.2.3"
+                             for c in self.calls), 1)
 
     def test_dry_run_does_not_need_credentials(self):
         env = dict(self.env, PUBLISH="false", INDEX_DIGEST="", OCI_ARTIFACT_ID="", GITHUB_EVENT_NAME="workflow_dispatch")
@@ -418,12 +435,28 @@ class Release(unittest.TestCase):
 
     def test_copy_once_then_read_back_tag_and_both_children(self):
         self.assertEqual(self.publish(), (hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest(), sha(self.raw)))
-        self.assertEqual([c[0] for c in self.calls],
-                         ["inspect", "login", "list-tags", "copy", "inspect", "inspect", "inspect", "inspect"])
+        self.assertEqual([c[0] for c in self.calls], ["inspect", "login", "list-tags", "copy",
+                         "inspect", "inspect", "inspect", "inspect", "copy", "inspect", "inspect"])
         self.assertEqual(self.calls[5][-1], "docker://docker.io/org/happy@"+sha(self.raw))
-        self.assertEqual(len({c[-1] for c in self.calls[-2:]}), 2)
-        for call in self.calls[4:]:
+        self.assertEqual(len({c[-1] for c in self.calls[6:8]}), 2)
+        for call in [*self.calls[4:8], self.calls[-1]]:
             self.assertEqual(call[1:-1], ("--no-creds", "--raw"))
+        self.assertEqual(self.calls[8][1:4], ("--src-no-creds", "--all", "--preserve-digests"))
+        self.assertTrue(self.calls[9][-1].startswith("oci-archive:"))
+
+    def test_manifests_are_not_evidence_of_anonymous_blob_delivery(self):
+        self.tags = ["v1.2.3"]
+        for fault in ("blob-access", "blob-short"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.bad = fault
+                with redirect_stdout(io.StringIO()) as log, self.assertRaisesRegex(
+                        ValueError, "anonymous OCI pull/readback unconfirmed"):
+                    hub["publish"](self.path, self.env, self.transport)
+                self.assertEqual([c[0] for c in self.calls], ["inspect", "login", "list-tags",
+                                 "inspect", "inspect", "inspect", "inspect", "copy"])
+                self.assertEqual(self.calls[-1][1], "--src-no-creds")
+                self.assertNotIn("Verified Docker Hub", log.getvalue())
 
     def test_private_repository_cannot_confirm_public_delivery(self):
         self.tags = ["v1.2.3"]
@@ -450,7 +483,9 @@ class Release(unittest.TestCase):
         for self.bad in ("tag", "index", "child"):
             with self.assertRaises(ValueError):
                 self.publish()
-        self.assertNotIn("copy", [c[0] for c in self.calls])
+        copies = [c for c in self.calls if c[0] == "copy"]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0][1], "--src-no-creds")
 
 
 class NativeRelease(unittest.TestCase):

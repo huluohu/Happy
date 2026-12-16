@@ -268,7 +268,23 @@ def publish(path, env, run=skopeo, *, expected_products=None):
     for arch, expected in platforms.items():
         need(sha(anonymous_manifest(repo + "@" + expected)) == expected,
              "registry manifest differs: " + arch)
-    print("Verified Docker Hub index and both Linux manifests without credentials:", digest)
+    # Registry manifest readback does not show whether a fresh anonymous
+    # client can fetch the config and layers (including storage redirects).
+    # Reread the exact immutable digest into empty local custody, not the
+    # runner's prepared archive or registry login. This does not run Docker.
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            received = Path(tmp) / "received.oci.tar"
+            run("copy", "--src-no-creds", "--all", "--preserve-digests",
+                repo + "@" + digest, "oci-archive:" + str(received))
+            checked, children = verify(received, env, run, expected_products=expected_products)
+            need(checked == digest and children == platforms, "anonymous OCI differs from prepared image")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError,
+            EOFError, subprocess.SubprocessError) as exc:
+        raise ValueError("Docker Hub anonymous OCI pull/readback unconfirmed. No rollback performed. "
+                         "Retry only with the original prepared artifacts.") from exc
+    need(sha(anonymous_manifest("docker://" + image)) == digest, "registry index changed during anonymous pull")
+    print("Verified Docker Hub OCI index, configurations and layers for both Linux platforms without credentials:", digest)
     ref = repo.removeprefix("docker://") + "@" + digest
     return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
