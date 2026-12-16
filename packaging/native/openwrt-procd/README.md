@@ -95,7 +95,7 @@ python3 -IBS prepare-feed-client.py --output "$work/client" --arch "$arch" --cha
 
 - **25.12**：`/etc/apk/keys/happy-apk.pem`、`/etc/apk/keys/happy-index.pem` 和
   `/etc/apk/repositories.d/happy.list`。源文件只含一条以 `/packages.adb` 结尾的 URL。
-  运行 `apk update`，确认该索引没有下载或签名错误；用 `apk search -x happy` 核对候选版本。
+  运行 `apk update`，确认该索引没有下载或签名错误；再按下文核对实际候选的来源、版本和架构。
 - **24.10**：`/etc/opkg/keys/<16位指纹>`（应与 `usign -F -p "$IPK_PUB"` 一致）和
   `/etc/opkg/happy.conf`。确认原有 `/etc/opkg.conf` 已启用 `option check_signature`。
   运行 `opkg update`，逐项确认 Happy 源出现 `Signature check passed.`，再用 `opkg list happy`
@@ -114,6 +114,27 @@ src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable
 不用于覆盖、更新或修复已登记的实例。建议用发布摘要给出的**软件源提交号和固定版本**，
 避免从确认索引到安装之间切换到新发布。先将索引中的唯一 Happy 候选与正式发布的
 包版本 `X.Y.Z-r0` 核对；索引验证失败、版本不一致、候选不唯一或来源不明时停止。
+
+25.12 使用提交固定的软件源时，可用 apk-tools 3.0.5 的缓存查询核对候选。管理员先完成上面的
+`apk update` 验签，再在设备上保留完整查询输出（**不要丢掉 stderr 或忽略非零退出码**）：
+
+```sh
+apk --no-logfile query --from repositories --available --all-matches --match name \
+  --format json --fields name,version,arch,repositories,download-url happy > apk-query.json 2>&1
+```
+
+`query` 只读已加载的缓存索引，不安装包。此命令不要加 `--no-network` 或 `--no-cache`：
+前者会从候选结果省略远端下载地址，后者不使用原缓存。不要使用 `--allow-untrusted` 或强制选项。
+把完整输出带到工作站，用独立批准的正式版本标签、软件源提交号和设备包架构核对：
+
+```sh
+python3 -IBS check-apk-feed-candidate.py --query "$APK_QUERY" \
+  --release "$RELEASE_TAG" --feed-commit "$FEED_COMMIT" --arch "$arch"
+```
+
+`apk-index-candidate-matched no-install-authority` 表示记录只有一条、只有指定固定提交的来源，
+包版本、架构和完整下载地址均一致。它不重新验签、不下载包，也不确认依赖、安装或升级许可。
+有多个候选、缺少下载地址、缓存告警或来源不明时停止核对；不要用 `apk search -x happy` 替代。
 
 - **25.12**：按上文完成 `apk update` 和候选核对后，将 `PACKAGE_VERSION` 设为已核准的包版本，
   执行 `apk add "happy=${PACKAGE_VERSION:?}"`；用 `apk list --installed --manifest happy` 核对已安装版本。
