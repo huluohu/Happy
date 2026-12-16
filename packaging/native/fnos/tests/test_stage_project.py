@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import stat
 import struct
 import subprocess
@@ -505,6 +506,28 @@ class Project(unittest.TestCase):
             self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
         with tempfile.TemporaryDirectory(dir=parent) as external:
             self.check_launch(Path(external))
+
+    def test_stopped_diagnostic_in_operator_guide_matches_packaged_cli(self):
+        guide = (ROOT / "README.md").read_text()
+        section = guide.split("### If the package refuses to start\n", 1)[1].split("\n## ", 1)[0]
+        commands = [shlex.split(line) for line in section.splitlines()
+                    if line.startswith("/usr/bin/python3 -IB ") and "check-config" in line]
+        self.assertEqual(commands, [[
+            "/usr/bin/python3", "-IB", "$TRIM_APPDEST/libexec/happy-fnos-lifecycle.py", "check-config",
+        ]])
+        self.assertIn("application-storage", section)
+        self.assertIn("setup_happy verify", section)
+        self.stage(*self.args)
+        target = self.out / "Happy/app"
+        command = [arg.replace("$TRIM_APPDEST", str(target)) for arg in commands[0]]
+        help_result = subprocess.run(command[:-1] + ["--help"], check=True,
+                                     capture_output=True, text=True, timeout=5)
+        self.assertIn("check-config", help_result.stdout)
+        self.assertIn("No start, IPC or login.", help_result.stdout)
+        refused = subprocess.run(command, env={"PATH": "/usr/bin:/bin"},
+                                 capture_output=True, text=True, timeout=5)
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(refused.stdout, "")
 
     def test_explicit_approval_routes_only_enrolled_state_to_fixed_launch(self):
         self.check_launch(None)

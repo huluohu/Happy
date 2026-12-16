@@ -278,10 +278,28 @@ does not create shares, add privileges or open an external management port.
 
 ### If the package refuses to start
 
-After launch approval and executable verification, `cmd/main start` can
-report a failed configuration step on standard error. These labels cover
-both an unavailable private input and a failed or timed-out native check:
+Keep the package stopped. In the same manager context, run `setup_happy verify`
+with the existing independently reviewed lock and storage grant. If that
+passes, run the installed diagnostic as the same non-root package actor:
 
+```sh
+/usr/bin/python3 -IB "$TRIM_APPDEST/libexec/happy-fnos-lifecycle.py" check-config
+```
+
+This checks the current approved configuration under the stopped-package
+lock. It does not start or stop the worker, send a readiness request,
+change files, enroll an owner or prove that login works. Exit 0 means the
+checks passed at that moment. Before launch approval, use the first-install
+`setup_happy check-enrollment` path for owner enrollment instead.
+
+Both the diagnostic and `cmd/main start` may report a failed configuration
+step on standard error. These labels cover unavailable private inputs,
+storage or failed or timed-out native checks:
+
+* `application-storage`: check that the original application mount, state
+  directory and lifecycle directory are still writable by the same actor.
+  Keep the data in place; do not switch to the user-files mount, recreate
+  state or clear a lifecycle journal to get the service to start.
 * `owner-state`: verify the existing owner enrollment and recovery state.
   Do not initialize over existing state or delete a pending journal.
 * `management-tls`: check the private TLS bundle and trust anchor together
