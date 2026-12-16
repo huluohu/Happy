@@ -17,6 +17,7 @@ for (const action of ["create", "move"]) {
     ...(action === "move"
       ? [
           "missing-library",
+          "missing-before-library",
           "wrong-source-library",
           "wrong-after-library",
           "changed-after-profile",
@@ -95,7 +96,11 @@ for (const action of ["create", "move"]) {
             },
             id,
           );
-          if (outcome === "missing-library") return view;
+          if (
+            (outcome === "missing-library" && writes.length > 0) ||
+            (outcome === "missing-before-library" && id === target.id)
+          )
+            return view;
           // The server omits the media profile at root but still returns its
           // current enrollment observation in the response header.
           const replaced =
@@ -137,6 +142,27 @@ for (const action of ["create", "move"]) {
         .find((n) => n.text === target.name)?.parent;
       assert.ok(destination);
       await click(destination);
+      if (
+        outcome === "missing-before-library" ||
+        outcome === "wrong-source-library"
+      ) {
+        assert.deepEqual(reads, ["root", target.id]);
+        assert.deepEqual(writes, []);
+        assert.ok(
+          !host
+            .nodes()
+            .some(
+              (n) =>
+                n.props.id === "owned-folder-review" ||
+                n.props.id === "owned-folder-confirm",
+            ),
+          "a missing or changed original library cannot reach a write",
+        );
+        assert.ok(
+          host.nodes().some((n) => n.text === ownedFolderCopy.en.conflict),
+        );
+        return;
+      }
       const submit = async () => {
         await byID("owned-folder-form").props.onSubmit({ preventDefault() {} });
         await flush();

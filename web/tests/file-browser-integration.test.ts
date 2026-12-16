@@ -1789,6 +1789,17 @@ test("mounted Files independently moves one file after review, with verified des
   );
 });
 
+// A successful native listing returns the enrolled library observation even
+// at root, where the profile is intentionally absent. Within these fixtures,
+// the session identifies a single unchanged enrollment.
+function observedMoveListing(body: unknown, init: RequestInit) {
+  const observation = new Headers(init.headers).get("X-Happy-Session") ?? "";
+  assert.match(observation, /^[a-f0-9]{64}$/);
+  return Response.json(body, {
+    headers: { "X-Happy-Folder-Observation": observation },
+  });
+}
+
 for (const delay of ["wall", "monotonic", "fresh", "lost after dispatch"])
   test(
     "mounted Files rejects stale large move and verifies same-profile destination readback: " +
@@ -1830,25 +1841,34 @@ for (const delay of ["wall", "monotonic", "fresh", "lost after dispatch"])
             revision: 1 + writes,
           };
           if (path === "/api/files/folders?parent=root")
-            return {
-              ...state,
-              current: { id: "root", name: "root", parent: "", revision: 3 },
-              children: [parent, target],
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: { id: "root", name: "root", parent: "", revision: 3 },
+                children: [parent, target],
+              },
+              init,
+            );
           if (path === "/api/files/folders?parent=" + from)
-            return {
-              ...state,
-              current: parent,
-              mountedMedia: "mounted-media-v1",
-              ...(!writes ? { items: [file] } : {}),
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: parent,
+                mountedMedia: "mounted-media-v1",
+                ...(!writes ? { items: [file] } : {}),
+              },
+              init,
+            );
           if (path === "/api/files/folders?parent=" + to)
-            return {
-              ...state,
-              current: target,
-              mountedMedia: "mounted-media-v1",
-              ...(writes ? { items: [moved] } : {}),
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: target,
+                mountedMedia: "mounted-media-v1",
+                ...(writes ? { items: [moved] } : {}),
+              },
+              init,
+            );
           if (path === "/api/files/folders/move-file") {
             assert.equal(init.method, "POST");
             assert.deepEqual(body, {
@@ -3834,18 +3854,24 @@ for (const mode of [
             children: [],
           };
           if (path === "/api/files/folders?parent=root")
-            return {
-              ...state,
-              current: { id: "root", name: "root", parent: "", revision: 3 },
-              children: [source, destination],
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: { id: "root", name: "root", parent: "", revision: 3 },
+                children: [source, destination],
+              },
+              init,
+            );
           if (path === "/api/files/folders?parent=" + from)
-            return {
-              ...state,
-              current: source,
-              mountedMedia: "mounted-media-v1",
-              items: writes ? [] : [file],
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: source,
+                mountedMedia: "mounted-media-v1",
+                items: writes ? [] : [file],
+              },
+              init,
+            );
           if (path === "/api/files/folders/move-file") {
             assert.equal(init.method, "POST");
             writes++;
@@ -3875,27 +3901,30 @@ for (const mode of [
                 },
               );
             }
-            return {
-              ...state,
-              current: destination,
-              ...(writes && mode === "profile"
-                ? {}
-                : { mountedMedia: "mounted-media-v1" }),
-              items: writes
-                ? [
-                    {
-                      ...moved,
-                      ...(mode === "namesake"
-                        ? { id: "f-" + "d".repeat(32) }
-                        : {}),
-                      ...(mode === "revision" ? { revision: 3 } : {}),
-                      ...(mode === "different hash"
-                        ? { sha256: "c".repeat(64) }
-                        : {}),
-                    },
-                  ]
-                : [],
-            };
+            return observedMoveListing(
+              {
+                ...state,
+                current: destination,
+                ...(writes && mode === "profile"
+                  ? {}
+                  : { mountedMedia: "mounted-media-v1" }),
+                items: writes
+                  ? [
+                      {
+                        ...moved,
+                        ...(mode === "namesake"
+                          ? { id: "f-" + "d".repeat(32) }
+                          : {}),
+                        ...(mode === "revision" ? { revision: 3 } : {}),
+                        ...(mode === "different hash"
+                          ? { sha256: "c".repeat(64) }
+                          : {}),
+                      },
+                    ]
+                  : [],
+              },
+              init,
+            );
           }
         },
         ["./OwnedFoldersPane.vue"],
