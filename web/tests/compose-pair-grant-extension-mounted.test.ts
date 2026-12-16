@@ -263,3 +263,101 @@ for (const scenario of [
     );
   });
 }
+
+for (const oldAction of ["confirm", "cancel"] as const) {
+  test(`old renewal ${oldAction} cannot act on a new review after readback`, async (t) => {
+    const base = Date.UTC(2026, 11, 9, 12);
+    const date = (day: number) =>
+      new Date(base + day * 86_400_000).toISOString();
+    let pair: FrontendPairRenewal = {
+      listen: "127.0.0.1:18443",
+      hosts: ["owned.test", "edge.owned.test"],
+      binding: "a".repeat(64),
+      revision: 6,
+      enabled: false,
+      phase: "paused",
+      activeLeafSHA256: "b".repeat(64),
+      grantExpires: date(1),
+      grantExtendable: true,
+    };
+    let token = "d".repeat(48);
+    const calls: Record<string, unknown>[] = [];
+    const h = harness(
+      async (path, body) => {
+        assert.equal(path, "http/tls/pair-renewal");
+        const payload = JSON.parse(JSON.stringify(body));
+        calls.push(payload);
+        assert.equal(payload.binding, pair.binding);
+        assert.equal(payload.revision, pair.revision);
+        if (payload.action === "extend-preview")
+          return {
+            ...pair,
+            grantReview: {
+              token,
+              current: pair.grantExpires,
+              proposed: date(7),
+              confirmationUntil: new Date(base + 120000).toISOString(),
+              activeLeafSHA256: pair.activeLeafSHA256,
+            },
+          };
+        assert.equal(payload.review, token);
+        return { ...pair, revision: pair.revision + 1, grantExpires: date(7) };
+      },
+      undefined,
+      {
+        globals: {
+          Date: class extends Date {
+            static now() {
+              return base;
+            }
+          },
+          setTimeout() {
+            return 1;
+          },
+          clearTimeout() {},
+        },
+      },
+    );
+    let changes = 0;
+    const m = h.mount("ComposePairGrantExtension.vue", {
+      active: true,
+      blocked: false,
+      authority: "fixture-owner",
+      locale: "en",
+      pair,
+      onChanged: () => changes++,
+    });
+    t.after(() => m.app.unmount());
+    const preview = async () => {
+      await set(h.id("compose-grant-extend-days"), 7);
+      h.id("compose-grant-extend-review").parent!.props.onSubmit({
+        preventDefault() {},
+      });
+      await flush();
+    };
+    await preview();
+    const staleControl = h.id("compose-grant-extend-" + oldAction).props
+      .onClick;
+    pair = { ...pair, revision: 7, grantExpires: date(2) };
+    token = "e".repeat(48);
+    m.props.pair = pair;
+    await flush();
+    await preview();
+    await staleControl();
+    await flush();
+    assert.deepEqual(
+      calls.map((c) => c.action),
+      ["extend-preview", "extend-preview"],
+    );
+    assert.equal(changes, 0);
+    await click(h.id("compose-grant-extend-confirm"));
+    assert.deepEqual(calls.at(-1), {
+      action: "extend-confirm",
+      binding: pair.binding,
+      revision: 7,
+      review: token,
+      confirm: true,
+    });
+    assert.equal(changes, 1);
+  });
+}

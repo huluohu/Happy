@@ -174,6 +174,14 @@ function exactReview(
     Date.parse(value.confirmationUntil) > now
   );
 }
+// A rendered button owns one review. A delayed click must not confirm or
+// cancel a replacement review after the same owner refreshes this pair.
+function reviewedAction(action: Exclude<Action, "extend-preview">) {
+  const shown = review.value;
+  return () => {
+    if (shown && shown === review.value) return act(action);
+  };
+}
 async function act(action: Action) {
   if (!canReview() || busy.value) return;
   const original = props.pair;
@@ -299,7 +307,7 @@ async function act(action: Action) {
         id="compose-grant-extend-confirm"
         type="button"
         :disabled="blocked || busy"
-        @click="act('extend-confirm')"
+        v-on="{ click: reviewedAction('extend-confirm') }"
       >
         {{ t[5] }}
       </button>
@@ -307,7 +315,7 @@ async function act(action: Action) {
         id="compose-grant-extend-cancel"
         type="button"
         :disabled="blocked || busy"
-        @click="act('extend-cancel')"
+        v-on="{ click: reviewedAction('extend-cancel') }"
       >
         {{ t[6] }}
       </button>
