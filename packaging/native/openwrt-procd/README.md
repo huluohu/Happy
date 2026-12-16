@@ -39,7 +39,15 @@ Variable 分别是公钥文件原始字节的单行 Base64 和独立批准的公
 
 **仅在正式发布后使用。** 先确认设备的固件系列与包架构：25.12 查看 `/etc/apk/arch`，
 24.10 查看 `opkg print-architecture`。这里只支持 `x86_64` 或 `aarch64_generic`，
-不能凭 CPU 名称替换包架构。再从运营方取得**公钥文件**，通过独立可信渠道核准每个文件的
+不能凭 CPU 名称替换包架构。原厂参考目标与软件源对应如下：
+
+| 固件参考目标 | 源架构目录 | 25.12 索引 | 24.10 索引 |
+| --- | --- | --- | --- |
+| `x86/64` | `x86_64` | `25.12/x86_64/packages.adb` | `24.10/x86_64/Packages.gz` |
+| `armsr/armv8` | `aarch64_generic` | `25.12/aarch64_generic/packages.adb` | `24.10/aarch64_generic/Packages.gz` |
+
+例如 ARM 目标上 `apk --print-arch` 可能显示 `aarch64`，不能用它代替 `/etc/apk/arch`。
+再从运营方取得**公钥文件**，通过独立可信渠道核准每个文件的
 SHA-256，不能把刚下载的文件自行算出的摘要当成批准值。导入公钥会影响设备包管理器对其他源的
 信任，不是只为 Happy 授权；不能确认时不要导入。
 
@@ -84,8 +92,24 @@ https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64
 src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64
 ```
 
+### 从已验签的软件源首次安装
+
+先完成[安装前置条件](#专用目标的安装前置条件)及所选存储布局的核对。以下只用于全新安装，
+不用于覆盖、更新或修复已登记的实例。建议用发布摘要给出的**软件源提交号和固定版本**，
+避免从确认索引到安装之间切换到新发布。先将索引中的唯一 Happy 候选与正式发布的
+包版本 `X.Y.Z-r0` 核对；索引验证失败、版本不一致、候选不唯一或来源不明时停止。
+
+- **25.12**：按上文完成 `apk update` 和候选核对后，将 `PACKAGE_VERSION` 设为已核准的包版本，
+  执行 `apk add "happy=${PACKAGE_VERSION:?}"`；用 `apk list --installed --manifest happy` 核对已安装版本。
+  APK 会保留该版本约束；以后升级时，在核对目标版本后按升级流程改用新版本，不默认跟随 `stable`。
+- **24.10**：按上文逐项确认 Happy 源验签通过，确保没有同名包的其他源，再执行
+  `opkg install happy`，并用 `opkg status happy` 核对已安装版本。不要改用本地 IPK 绕过签名索引。
+
+安装后保持 `happy.main.enabled=0`，按[首装步骤](#首装应用数据和用户文件使用两块独立挂载)继续核对，
+不要仅凭包名或安装成功就启动服务。
+
 每次新版本以同一个 Git 提交更新 `stable` 的包和签名索引，并保留原版本目录。固定版本可将
-`openwrt-feed/stable` 换为发布摘要中的 `<源提交号>/vX.Y.Z`，不是源码提交号。重发同版、旧版或
+`openwrt-feed/stable` 换为发布摘要中的 `<软件源提交号>/vX.Y.Z`，不是 Happy 源码提交号。重发同版、旧版或
 非正式版不会覆盖现有源。若推送后丢失回执，重跑失败的发布任务会按工件 ID 读取同一次运行中原签名任务
 的输出。只有版本仍为当前稳定版，且源码、四个包、所有签名索引及清单与两处目录逐字节一致时，
 才按已发布确认，不再次推送。工件已过期、标签改变、同版内容不同或稳定版已更新时，停止并核查。
