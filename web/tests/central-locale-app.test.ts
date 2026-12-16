@@ -83,7 +83,7 @@ test("changing the theme in an older page does not erase another page's saved la
     imports: {
       "./locales": {
         ...strings,
-        prepareCentralLocale: async (_locale: Locale) => {},
+        prepareCentralLocale: async () => {},
       },
     },
   };
