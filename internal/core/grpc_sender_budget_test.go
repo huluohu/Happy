@@ -152,13 +152,18 @@ func TestGRPCIndependentWireBudgets(t *testing.T) {
 						}
 					}
 				}
-				observed := grpcDrainResult(t, done)
-				applications := 1
 				if overflow && mode == "request-sdk-default-user-agent" {
-					applications = 0
+					// The projected request is rejected after the H2 connection
+					// is made but before RoundTrip. Closing with unread SETTINGS
+					// can reset TCP; either terminal close must have sent no HEADERS.
+					observed := grpcServiceClosePeerResult(t, done)
+					if observed.headers != 0 {
+						t.Fatalf("upstream application HEADERS=%d want=0", observed.headers)
+					}
+					return
 				}
-				if observed.headers != applications {
-					t.Fatalf("upstream application HEADERS=%d want=%d", observed.headers, applications)
+				if observed := grpcDrainResult(t, done); observed.headers != 1 {
+					t.Fatalf("upstream application HEADERS=%d want=1", observed.headers)
 				}
 			})
 		}
