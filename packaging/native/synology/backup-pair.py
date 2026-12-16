@@ -847,7 +847,7 @@ def prepare_inactive(candidates, pair, excluded, profiles, hooks, hold, stack, c
 
 
 def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins, lifecycle_pins,
-           recipients=None, candidates=None, *, v2=False, upgrade=None, check_original=False):
+           recipients=None, candidates=None, *, v2=False, upgrade=None, check_original=False, emit_create_review=False):
     if check_original:
         need(v2 and previous is not None and candidates is None and upgrade is None
              and isinstance(recipients, tuple) and len(recipients) == 2)
@@ -865,6 +865,7 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
              and re.fullmatch(HEX, prior) and re.fullmatch(HEX, upcoming)
              and binary_pin == (prior if seal is None else upcoming))
     create = previous is None
+    need(not emit_create_review or (v2 and create))
     need(re.fullmatch(HEX, binary_pin) and re.fullmatch(HEX, registration_pin)
          and (create or re.fullmatch(HEX, previous)))
     if recipients is not None:
@@ -1094,6 +1095,10 @@ def backup(output, parent_id, binary_pin, registration_pin, previous, tool_pins,
             return prepared
         if create:
             need(private_stage() and all(ours(n) for n in originals))
+            if emit_create_review:
+                print("create-v2-candidate", digest, file=sys.stderr, flush=True)
+                need(snapshot() == initial)
+                stable()
             dispatched = True
             publish(dest, pair, output.name)
             held[output] = held.pop(pair)
@@ -1115,6 +1120,7 @@ def main():
     parser.add_argument("--inspect-incomplete", nargs=3, action="append", default=[],
                         metavar=("LAYOUT","APP_ID","STORE_ID"),
                         help="verify-cold-v2 bytes only: both-staged or app-renamed and both current child DEV:INO. No resume.")
+    parser.add_argument("--emit-create-review", action="count", default=0)
     parser.add_argument("--emit-pending-review", action="count", default=0)
     parser.add_argument("--emit-final-review", action="count", default=0)
     parser.add_argument("--next-catalog-product", nargs=3, action="append", default=[],
@@ -1128,6 +1134,7 @@ def main():
     args = parser.parse_args()
     try:
         create = args.mode in ("create", "create-v2")
+        need(args.emit_create_review <= int(args.mode == "create-v2"))
         staging = args.mode == "stage-cold-v2"
         finishing = args.mode == "finish-inactive-v2"
         inspecting = args.mode == "inspect-inactive-v2"
@@ -1229,7 +1236,7 @@ def main():
                         args.registration_sha256[0], None if create else args.receipt_sha256[0],
                         args.tool_sha256, args.lifecycle_sha256, recipients, candidates,
                         v2=retained or rehearsal or transition or args.mode in ("create-v2", "compare-v2"),
-                        upgrade=upgrade, check_original=retained)
+                        upgrade=upgrade, check_original=retained, emit_create_review=args.emit_create_review)
     except RecipientDiffers:
         parser.exit(2, "Pinned archive hashes match; recipient differs. No restore performed.\n")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RecursionError):

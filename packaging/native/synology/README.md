@@ -660,6 +660,18 @@ against the current stopped sources and original mount observation. It
 does not approve an upgrade. After a remount the observation can differ
 even if the bytes match; `verify-cold-v2` checks only the retained backup.
 
+To prepare for a lost reply, add `--emit-create-review` to `create-v2`
+and keep stderr in a separate private record. `create-v2-candidate SHA256`
+appears after the stopped source and both staged archives have been checked,
+but **before** publication. It does not mean a backup was created. If the
+command does not report `created-v2`, keep Happy stopped and preserve the
+destination; do not retry creation into it. If the exact original destination
+exists, use `compare-v2` with that independently retained candidate digest
+and the original approvals. Only `matched-v2` confirms the three final files
+and unchanged stopped sources. Without the original candidate record or on
+any mismatch, preserve the files; do not derive approval from the destination
+or treat it as a restore or upgrade authorization.
+
 Before losing access to the installation, retain a separately reviewed
 0644 copy of `backup-pair.py` (outside the backup directory), its approved
 SHA-256, the original approved product and registration digests, the

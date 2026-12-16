@@ -241,6 +241,76 @@ else:
         self.command.write_text(self.fixture)
         self.assertEqual(self.run_tool(sha(raw), ok=True), sha(raw))
 
+    def test_create_v2_review_recovers_a_lost_publication_reply(self):
+        # Simulate a failed parent-directory sync after the real no-replace rename.
+        source = self.fixture.replace("    os.fsync(parent)\n\n\ndef installed(",
+                                      "    raise OSError('lost directory sync')\n\n\ndef installed(")
+        self.assertNotEqual(source, self.fixture)
+        install, installed, _ = self.installed_fixture(source)
+        args = install(installed)
+
+        def tool(*flags):
+            result = subprocess.run([sys.executable, "-IBS", str(self.command), *flags, *self.args, *args],
+                                    env={}, capture_output=True, timeout=10)
+            for token in (DATA, b"private index", self.args[-1].encode(), self.args[-3].encode(),
+                          self.registration["owner"].encode(), str(self.f.base).encode()):
+                self.assertNotIn(token, result.stdout+result.stderr)
+            return result
+
+        create = ("create-v2", "--confirm", "private-plaintext", "--emit-create-review")
+        lost = tool(*create)
+        self.assertEqual((lost.returncode, lost.stdout), (1, b""))
+        lines = lost.stderr.splitlines()
+        self.assertEqual(len(lines), 2, lost.stderr)
+        self.assertRegex(lines[0], rb"^create-v2-candidate [a-f0-9]{64}$")
+        self.assertTrue(lines[1].startswith(b"DSM pair not confirmed"))
+        pin = lines[0].split()[1].decode()
+        before = {p.name: p.read_bytes() for p in self.pair.iterdir()}
+        self.assertEqual(set(before), {"app.tar", "media.tar", "receipt.json"})
+        self.assertEqual(sha(before["receipt.json"]), pin)
+        compare = ("compare-v2", "--receipt-sha256", pin)
+        verified = tool(*compare)
+        self.assertEqual((verified.returncode, verified.stdout, verified.stderr),
+                         (0, f"matched-v2 {pin}\n".encode(), b""))
+
+        retry = tool(*create)
+        self.assertEqual((retry.returncode, retry.stdout), (1, b""))
+        self.assertNotIn(b"create-v2-candidate", retry.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.pair.iterdir()}, before)
+
+        media = self.pair/"media.tar"
+        media.write_bytes(before["media.tar"][:-1])
+        self.assertEqual(tool(*compare).returncode, 1)
+        media.write_bytes(before["media.tar"])
+        (self.f.app/"state.json").write_bytes(b"changed stopped source")
+        self.assertEqual(tool(*compare).returncode, 1)
+
+    def test_create_v2_review_is_opt_in_and_not_an_early_receipt(self):
+        install, installed, _ = self.installed_fixture()
+        args = install(installed)
+
+        def tool(*flags):
+            return subprocess.run([sys.executable, "-IBS", str(self.command), *flags, *self.args, *args],
+                                  env={}, capture_output=True, timeout=10)
+
+        create = ("create-v2", "--confirm", "private-plaintext")
+        option = "--emit-create-review"
+        for flags in (("create", "--confirm", "private-plaintext", option), (*create, option, option)):
+            rejected = tool(*flags)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertNotIn(b"create-v2-candidate", rejected.stderr)
+            self.assertEqual(list(self.dest.iterdir()), [])
+        blob = self.store/BLOB
+        blob.write_bytes(b"incorrect bytes of equal length"[:len(DATA)])
+        early = tool(*create, option)
+        self.assertEqual((early.returncode, early.stdout), (1, b""))
+        self.assertNotIn(b"create-v2-candidate", early.stderr)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        blob.write_bytes(DATA)
+        default = tool(*create)
+        self.assertEqual((default.returncode, default.stderr), (0, b""))
+        self.assertRegex(default.stdout, rb"^created-v2 [a-f0-9]{64}\n$")
+
     def installed_fixture(self, source_override=None):
         f = self.f
         target = f.worker.parents[1]
