@@ -86,3 +86,79 @@ func TestReconcileRestoreWithInterruptedReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreOldSelectionRechecksStoppedTreeAfterReload(t *testing.T) {
+	for _, mode := range []string{"unchanged", "changed", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			h, old := transitionFixture(t)
+			if _, err := Start(ctx, h, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Manager(ctx, ManagerStop); err != nil {
+				t.Fatal(err)
+			}
+			up, err := Upgrade(ctx, h, nextBundle(t, old.Manifest))
+			if err != nil || up.Status != "boot_restore_pending" {
+				t.Fatal(up, err)
+			}
+			record := path.Join(h.fs.root, ProductionPaths().Control, "receipt.json")
+			earlierReceipt, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := path.Join(ProductionPaths().Data, "state.json")
+			config := path.Join(h.fs.root, state)
+			changed := []byte(`{"synthetic":"replacement from separate maintenance"}`)
+			h.actions = nil
+			h.onAction = func(a ManagerAction) {
+				if a != ManagerReload {
+					t.Fatalf("unexpected rollback manager action: %s", a)
+				}
+				switch mode {
+				case "changed":
+					if err := os.WriteFile(config, changed, 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					h.fs.fail, h.fs.failPath = "open", state
+				}
+			}
+			got, err := Settle(ctx, h, SettleRequest{TransactionID: up.TransactionID, Action: RestoreOldSelection})
+			if got.ManagementReady || got.BootEnabled || !slices.Equal(h.actions, []ManagerAction{ManagerReload}) {
+				t.Fatal("rollback started or enabled the service", got, err, h.actions)
+			}
+			finalReceipt, readErr := os.ReadFile(record)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if mode == "unchanged" {
+				if err != nil || got.Status != "aborted_before_candidate" || sameRaw(finalReceipt, earlierReceipt) ||
+					publicGate(t, h).State != "selected" {
+					t.Fatal("could not confirm the unchanged stopped rollback", got, err)
+				}
+				return
+			}
+			want := "restore_stopped_inventory_" + mode
+			if mode == "unreadable" {
+				want = "restore_stopped_inventory_unverified"
+			}
+			if err == nil || !errors.Is(err, ErrChangesApplied) || got.Code != want || got.Status != "settle_partial" ||
+				!sameRaw(finalReceipt, earlierReceipt) || publicGate(t, h).State != "blocked" {
+				t.Fatal("reported a completed rollback without the final stopped tree", got, err)
+			}
+			tx := pendingTx(t, h)
+			unit, readErr := os.ReadFile(path.Join(h.fs.root, ProductionPaths().Unit))
+			if readErr != nil || digest(unit) != tx.OldUnitSHA256 || tx.Phase != "restore_selection_intent" ||
+				tx.CandidateMayHaveRun || tx.TerminalStatus != "" {
+				t.Fatal("expected old unit bytes but unfinished, blocked settlement", tx, readErr)
+			}
+			if mode == "changed" {
+				after, readErr := os.ReadFile(config)
+				if readErr != nil || !sameRaw(after, changed) {
+					t.Fatal("rollback overwrote maintained configuration", readErr)
+				}
+			}
+		})
+	}
+}

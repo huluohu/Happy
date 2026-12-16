@@ -373,6 +373,21 @@ func restoreOldSelection(ctx context.Context, h ControllerHost, c Custody, ob tr
 	if e = verifySelectedUnit(c, old, tx.Owner, tx.OldUnitSHA256); e != nil {
 		return out, e
 	}
+	// Reload can block while another maintenance process touches the stopped
+	// application tree. Unit bytes may already be replaced, but do not publish
+	// the selection or clear the blocked gate without rechecking the data.
+	final, e := c.InventoryData()
+	if e != nil {
+		out.Code = "restore_stopped_inventory_unverified"
+		return out, errors.Join(errors.New(out.Code), e)
+	}
+	if final.SHA256 != inv.SHA256 {
+		out.Code = "restore_stopped_inventory_changed"
+		return out, errors.New(out.Code)
+	}
+	if e = ctx.Err(); e != nil {
+		return out, e
+	}
 	receipt := ob.receipt
 	receipt.Release = tx.OldRelease
 	receipt.UnitSHA256 = tx.OldUnitSHA256
