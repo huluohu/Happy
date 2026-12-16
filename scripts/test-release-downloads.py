@@ -4,6 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import hashlib
+import io
+import tarfile
 import os
 import runpy
 import shutil
@@ -523,7 +525,12 @@ class Release(unittest.TestCase):
             with patch.dict(fixture.build.__globals__, pack=fixture.pack_fixture):
                 fnos = fixture.build(*fixture.args)
             shutil.copytree(fixture.output, self.nas, dirs_exist_ok=True)
-            bundle = fixture.bundle.read_bytes()
+            amd64 = fixture.bundle.read_bytes()
+            arm64_product = support["fixture"]["elf_fixture"]("good", "aarch64")
+            fixture.project.elf, old_elf = arm64_product, fixture.project.elf
+            fixture.project.package(arch="arm64", profile={"sourceTree":source["sourceTree"], "isa":"v8.0"})
+            arm64 = fixture.project.args[0].read_bytes()
+            fixture.project.elf = old_elf
         finally:
             fixture.doCleanups()
         # Use stock DSM envelopes and reviewed content with inert ELF fixtures.
@@ -532,6 +539,8 @@ class Release(unittest.TestCase):
         spk = self.stage["SPK"]
         product = runpy.run_path(str(directory/"tests/test_source_pair.py"))["product"]
         binaries = {"amd64":fixture.project.elf, "arm64":product(183, 4)}
+        bundles = {f"happy-native-{tag}-linux-amd64.tar.gz":amd64,
+                   f"happy-native-{tag}-linux-arm64.tar.gz":arm64}
         products = self.products = {a:spk.pinned(data) for a,data in binaries.items()}
         reviews = {}
         for name, pixels in spk.ICONS.items():
@@ -541,11 +550,19 @@ class Release(unittest.TestCase):
             (self.router, m["router_names"](tag), "openwrt.json", dict(signed=True)),
         ):
             for name in names:
-                (folder/name).write_bytes(bundle if name == f"happy-native-{tag}-linux-amd64.tar.gz" else name.encode())
+                (folder/name).write_bytes(bundles.get(name, name.encode()))
             if folder == self.desktop:
                 (folder/"SHA256SUMS").write_text(m["checksums"](folder, names - {"SHA256SUMS"}), encoding="ascii")
             files = {name:m["sha"](folder/name) for name in names}
             m["write"](folder/receipt, dict(**source, products=products, files=files, **fields))
+        rows = []
+        for arch in m["ARCHES"]:
+            name = f"happy-native-{tag}-linux-{arch}.tar.gz"
+            with tarfile.open(fileobj=io.BytesIO(bundles[name]), mode="r:gz") as archive:
+                helper = hashlib.sha256(archive.extractfile("happy-native").read()).hexdigest()
+            rows.append(dict(arch=arch, bundle=name, bundleSHA256=m["sha"](self.desktop/name), helperSHA256=helper))
+        self.helper_review = dict(format="happy-native-review-v1", approved=False,
+                                  sourceCommit=source["sourceCommit"], sourceTree=source["sourceTree"], artifacts=rows)
         for platform, builds in m["nas_groups"](tag,22).items():
             if platform == "fnos":
                 continue
@@ -577,8 +594,42 @@ class Release(unittest.TestCase):
                  qnapFreshOnly=True, signed=False, state="ready", blocked={}, reviews=dict(dsm=reviews, fnos=proposal),
                  artifacts={p.name:m["sha"](p) for p in self.nas.iterdir()}))
 
-    def gather(self, publish=True):
-        return m["gather"](self.identity, self.desktop, self.router, self.nas, self.out, publish)
+    def gather(self, publish=True, **options):
+        options.setdefault("linux_handoff", self.helper_review)
+        return m["gather"](self.identity, self.desktop, self.router, self.nas, self.out, publish, **options)
+
+    def test_download_manifest_keeps_both_verified_helpers_unapproved(self):
+        pin = self.gather()
+        files = m["sealed"](self.identity, self.out, pin)
+        doc = m["record"](self.out/"release.json")
+        self.assertEqual(doc["linuxInstallerHelpers"], self.helper_review)
+        self.assertIs(doc["linuxInstallerHelpers"]["approved"], False)
+        for row in doc["linuxInstallerHelpers"]["artifacts"]:
+            self.assertEqual(row["bundleSHA256"], files[row["bundle"]])
+        self.assertNotIn("happy-linux-helper-review.json", files)
+        self.assertIn(m["sha"](self.out/"release.json") + "  release.json\n",
+                      (self.out/"SHA256SUMS.release").read_text())
+
+    def test_unconfirmed_or_cross_arch_helper_cannot_seal_formal_downloads(self):
+        for fault in ("missing", "approved", "tree", "duplicate", "mismatched_archive", "helper_swapped"):
+            with self.subTest(fault=fault):
+                value = json.loads(json.dumps(self.helper_review))
+                rows = value["artifacts"]
+                if fault == "missing":
+                    value = None
+                elif fault == "approved":
+                    value["approved"] = True
+                elif fault == "tree":
+                    value["sourceTree"] = "0"*40
+                elif fault == "duplicate":
+                    rows[1] = rows[0]
+                elif fault == "mismatched_archive":
+                    rows[0]["bundleSHA256"] = rows[1]["bundleSHA256"]
+                else:
+                    rows[0]["helperSHA256"], rows[1]["helperSHA256"] = rows[1]["helperSHA256"], rows[0]["helperSHA256"]
+                with self.assertRaisesRegex(ValueError, "helper|archive"):
+                    self.gather(linux_handoff=value)
+                self.assertFalse(self.out.exists())
 
     def test_opt_in_is_bound_to_one_version_and_commit(self):
         select = m["stcp_plan"]
@@ -601,8 +652,9 @@ class Release(unittest.TestCase):
                                cohortSHA256=module["save"](fixture.service/"cohort.json",fixture.cohort))
         for arch,pin in self.products.items():
             fixture.receipt["products"][arch]["sha256"] = pin
-        native = f"happy-native-{self.tag}-linux-amd64.tar.gz"
-        fixture.receipt["archives"][native] = m["sha"](self.desktop/native)
+        for arch in m["ARCHES"]:
+            native = f"happy-native-{self.tag}-linux-{arch}.tar.gz"
+            fixture.receipt["archives"][native] = m["sha"](self.desktop/native)
         fixture.pin = module["save"](fixture.pair/"pairing.json",fixture.receipt)
         return fixture
 
@@ -649,7 +701,7 @@ class Release(unittest.TestCase):
             pins = build["produce"](self.tag,root)
         self.assertEqual(deps,[(role,a) for a in m["ARCHES"] for role in ("helper","owner")])
         self.assertEqual(commands,list(m["ARCHES"]))
-        seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,
+        seal = self.gather(True,
                            stcp=(root/"HappySTCP",pins))
         self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),24)
 
@@ -674,7 +726,7 @@ class Release(unittest.TestCase):
     def test_stcp_both_or_neither(self):
         folder,pins = self.companions()
         def gather(p=pins):
-            return m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,stcp=(folder,p))
+            return self.gather(True,stcp=(folder,p))
         for i in (0,65,130,195):
             with self.assertRaises(ValueError):
                 gather(pins[:i]+("0" if pins[i]!="0" else "1")+pins[i+1:])
@@ -1057,7 +1109,7 @@ class Release(unittest.TestCase):
     def test_changed_https_policy_even_with_new_release_seal(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_RUN_ID="101"):
             context = self.https_receipt()
-            seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,https=context)
+            seal = self.gather(True,https=context)
             for changed in (None, context.replace("303:", "305:"), context[:-2]):
                 with self.assertRaises(ValueError):
                     m["sealed"](self.identity,self.out,seal,https=changed)
@@ -1077,7 +1129,7 @@ class Release(unittest.TestCase):
     @patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_RUN_ID="101")
     def check_retry(self, selected, https=False):
         context = self.https_receipt() if https else None
-        seal = m["gather"](self.identity,self.desktop,self.router,self.nas,self.out,True,
+        seal = self.gather(True,
                            stcp=self.companions() if selected else None, https=context)
         state, writes = {}, []
         def api(url, data=None, method=None):

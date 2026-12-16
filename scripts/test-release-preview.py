@@ -321,7 +321,15 @@ python3() { printf 'python:%s\n' "$*"; }
         self.assertIn(marker, rest)
         desktop, receipt = rest.split(marker, 1)
         receipt = receipt.split("      - name: Seal the original native programs", 1)[0]
-        self.assertIn('if [ "$MAIN_PREVIEW" = "true" ]; then', build)
+        self.assertIn('if [ "$MAIN_PREVIEW" = "true" ] || [ -n "$RELEASE_VERSION" ]; then', build)
+        self.assertIn("linux_handoff: ${{ steps.linux_handoff.outputs.review }}", self.candidate)
+        self.assertIn("value: ${{ jobs.candidate.outputs.linux_handoff }}", self.candidate)
+        carry = build.split("      - name: Carry same-run Linux installer evidence without approval\n", 1)[1]
+        self.assertIn("if: inputs.version != '' && !inputs.main_preview", carry)
+        self.assertIn('>> "$GITHUB_OUTPUT"', carry)
+        self.assertIn('raw.count(b"\\n") != 1', carry)
+        self.assertIn("LINUX_HANDOFF: ${{ needs.native.outputs.linux_handoff }}", self.formal)
+        self.assertNotIn("LINUX_HANDOFF", self.workflow)
         self.assertIn('MAIN_PREVIEW: ${{ inputs.main_preview }}', build)
         self.assertIn('scripts/verify-packages.py --native-handoff --desktop', build)
         self.assertIn('> "$RUNNER_TEMP/happy-linux-helper-review.json"', build)
@@ -333,6 +341,23 @@ python3() { printf 'python:%s\n' "$*"; }
         self.assertIn("path: ${{ runner.temp }}/happy-linux-helper-review.json", receipt)
         self.assertNotIn("helper-review", self.formal)
         self.assertNotIn("helper-review", self.workflow)
+
+
+    def test_linux_helper_download_guidance_requires_independent_approval(self):
+        guide = (WORKFLOWS.parents[1] / "docs/native-linux-systemd.md").read_text()
+        receipt = guide.split("The sealed `release.json` lists build evidence in", 1)[1]
+        receipt, receiver = receipt.split("On the receiving Linux machine", 1)
+        for statement in (
+            "`linuxInstallerHelpers.artifacts`", "`release.json` against its row",
+            "independently checked `SHA256SUMS.release`",
+            "same architecture and archive checksum", "compare its `helperSHA256`",
+            "independently approved `HELPER_SHA256`",
+            "both have `approved: false`", "replaces independent approval",
+            "missing or a digest differs, stop rather than extracting or running the helper.",
+        ):
+            self.assertIn(statement, receipt)
+        self.assertIn('scripts/receive-native-helper.py --arch "$ARCH"', receiver)
+        self.assertIn('--helper-sha256 "$HELPER_SHA256"', receiver)
 
 
 if __name__ == "__main__":

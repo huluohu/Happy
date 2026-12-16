@@ -234,7 +234,33 @@ def https_links(tag, files):
             + f"\n\n[Setup and limitations](https://github.com/huluohu/Happy/blob/{tag}/docs/linux-https-pair.md)\n")
 
 
-def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=None):
+def linux_helper_review(identity, files, review, directory=None):
+    """Verify same-run evidence; this is never a receiver's independent approval."""
+    require(isinstance(review, dict) and set(review) ==
+            {"format", "approved", "sourceCommit", "sourceTree", "artifacts"}
+            and review["format"] == "happy-native-review-v1" and review["approved"] is False
+            and all(review[k] == identity[k] for k in ("sourceCommit", "sourceTree"))
+            and isinstance(review["artifacts"], list) and len(review["artifacts"]) == len(ARCHES),
+            "Missing or mismatched Linux helper review")
+    helper_pins = set()
+    reader = (runpy.run_path(str(Path(__file__).with_name("receive-native-helper.py")))["read_helper"]
+              if directory is not None else None)
+    for arch, row in zip(ARCHES, review["artifacts"]):
+        name = f"happy-native-{identity['version']}-linux-{arch}.tar.gz"
+        require(isinstance(row, dict) and set(row) == {"arch", "bundle", "bundleSHA256", "helperSHA256"}
+                and (row["arch"], row["bundle"], row["bundleSHA256"]) == (arch, name, files.get(name))
+                and isinstance(row["bundleSHA256"], str) and SHA.fullmatch(row["bundleSHA256"])
+                and isinstance(row["helperSHA256"], str) and SHA.fullmatch(row["helperSHA256"])
+                and row["helperSHA256"] not in ("0"*64, row["bundleSHA256"], *helper_pins),
+                "Wrong Linux helper architecture, archive or digest")
+        helper_pins.add(row["helperSHA256"])
+        if reader is not None:
+            with (directory/name).open("rb") as stream:
+                reader(stream, arch, row["bundleSHA256"], row["helperSHA256"])
+    return review
+
+
+def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=None, stcp=None, https=None):
     tag = identity["version"]
     base = record(desktop/"desktop.json")
     products = base["products"]
@@ -245,6 +271,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=
             "Desktop source or roster differs")
     match_receipt(desktop, "desktop.json", base)
     check_desktop_checksums(tag, base["files"])
+    helpers = linux_helper_review(identity, base["files"], linux_handoff, directory=desktop)
     packages = record(router/"openwrt.json")
     require(set(packages["files"]) == router_names(tag) and packages["signed"] is publish
             and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
@@ -280,7 +307,7 @@ def gather(identity, desktop, router, nas, output, publish, *, stcp=None, https=
     # NAS flags state the support policy, not availability. Only the files field lists
     # the actual downloads; an unapproved dry run can have no NAS packages.
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
-                                     files=expected, mode="release" if publish else "dry-run",
+                                     files=expected, linuxInstallerHelpers=helpers, mode="release" if publish else "dry-run",
                                      openwrtSigned=publish, nasSigned=False, qnapFreshOnly=True, dsmBuild=build, **optional))
     (output/"SHA256SUMS.release").write_text(checksums(output, set(expected)|{"release.json"}), encoding="ascii")
     return sha(output/"SHA256SUMS.release")
@@ -312,6 +339,7 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
             and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
             "Sealed release contents differ")
     check_desktop_checksums(identity["version"], files)
+    linux_helper_review(identity, files, manifest.get("linuxInstallerHelpers"))
     if with_products:
         require(with_build, "Expected both build and native products")
         return files, manifest["dsmBuild"], manifest["products"]
@@ -699,7 +727,8 @@ def native_downloads(tag, files):
         f"| OpenWrt 25.12 APK | {link(f'happy-{v}-r0-x86_64.apk')} | {link(f'happy-{v}-r0-aarch64_generic.apk')} |\n"
         f"| OpenWrt 24.10 IPK | {link(f'happy_{v}-r0_x86_64.ipk')} | {link(f'happy_{v}-r0_aarch64_generic.ipk')} |\n\n"
         "IPK authenticity is verified through the signed feed index. "
-        f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}."
+        f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}. "
+        "Its Linux installer helper checksums are build observations, not independent installation approval."
     )
 
 
@@ -849,8 +878,11 @@ def main():
         require(bool(ids[1]) == https and (https or not approved), "Inconsistent HTTPS selection")
         context = https_collect(identity, directory/"desktop", directory/"https", ids, approved,
                                 e["GITHUB_EVENT_NAME"] == "push") if https else None
+        raw_handoff = e.get("LINUX_HANDOFF", "")
+        require(0 < len(raw_handoff) <= 4096, "Missing same-run Linux helper review")
+        helpers = json.loads(raw_handoff, object_pairs_hook=unique)
         result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
-                                output, e["GITHUB_EVENT_NAME"] == "push",
+                                output, e["GITHUB_EVENT_NAME"] == "push", linux_handoff=helpers,
                                 stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None, https=context)
         if context:
             result += "\nhttps_context="+context

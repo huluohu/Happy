@@ -26,6 +26,8 @@ on:
         value: ${{ jobs.candidate.outputs.stcp_pins }}
       desktop_id:
         value: ${{ jobs.candidate.outputs.desktop_id }}
+      linux_handoff:
+        value: ${{ jobs.candidate.outputs.linux_handoff }}
       openwrt_input_id:
         value: ${{ jobs.candidate.outputs.openwrt_input_id }}
       openwrt_input_pins:
@@ -110,6 +112,7 @@ jobs:
       stcp_id: ${{ steps.stcp_upload.outputs.artifact-id }}
       stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
+      linux_handoff: ${{ steps.linux_handoff.outputs.review }}
       openwrt_input_id: ${{ steps.openwrt_transfer.outputs.artifact-id }}
       openwrt_input_pins: ${{ steps.openwrt_original.outputs.native_pins }}
       docker_native_id: ${{ steps.docker_native_upload.outputs.artifact-id }}
@@ -147,7 +150,7 @@ jobs:
         run: |
           umask 022
           sh scripts/package.sh "$CANDIDATE_REF"
-          if [ "$MAIN_PREVIEW" = "true" ]; then
+          if [ "$MAIN_PREVIEW" = "true" ] || [ -n "$RELEASE_VERSION" ]; then
             # The handoff mode performs the ordinary desktop verification and
             # independently checks both helper pins against the build records.
             (umask 077; set -C; python3 -B scripts/verify-packages.py --native-handoff --desktop \
@@ -161,6 +164,18 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           MAIN_PREVIEW: ${{ inputs.main_preview }}
+      - name: Carry same-run Linux installer evidence without approval
+        id: linux_handoff
+        if: inputs.version != '' && !inputs.main_preview
+        run: |
+          python3 -IBS - "$RUNNER_TEMP/happy-linux-helper-review.json" <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import sys
+          with open(sys.argv[1], "rb") as stream:
+              raw = stream.read(4097)
+          if not 0 < len(raw) <= 4096 or raw.count(b"\n") != 1 or not raw.endswith(b"\n") or b"\r" in raw:
+              raise SystemExit("Expected one bounded Linux installer review")
+          sys.stdout.buffer.write(b"review=" + raw)
+          PYTHON
       - id: desktop
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

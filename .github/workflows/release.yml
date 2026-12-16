@@ -345,6 +345,7 @@ jobs:
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
           HTTPS_ID: ${{ needs.native.outputs.https_id }}
           HTTPS_APPROVED: ${{ needs.https-review.outputs.approved }}
+          LINUX_HANDOFF: ${{ needs.native.outputs.linux_handoff }}
           STCP: ${{ needs.plan.outputs.stcp }}
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           VERSION: ${{ needs.plan.outputs.version }}

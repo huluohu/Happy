@@ -67,10 +67,16 @@ publisher or authorize an installation.
 Require success and a printed `BUNDLE_SHA256`; use the matching archive's
 absolute path as `BUNDLE`. The published checksum list supplies only the
 outer archive digest. Obtain `HELPER_SHA256` separately from the approved
-review of that exact archive, source commit/tree and architecture. An
-automatic Actions preview's `approved: false` review and the hash inside the
-download are not substitutes. If the independent helper approval is missing
-or either digest differs, stop rather than extracting or running the helper.
+review of that exact archive, source commit/tree and architecture.
+
+The sealed `release.json` lists build evidence in
+`linuxInstallerHelpers.artifacts`. First verify `release.json` against its row
+in the independently checked `SHA256SUMS.release`. Select the row for the
+same architecture and archive checksum, and compare its `helperSHA256` with
+the independently approved `HELPER_SHA256`. The Release record and the
+automatic Actions preview both have `approved: false`; neither that value nor
+the hash inside the download replaces independent approval. If approval is
+missing or a digest differs, stop rather than extracting or running the helper.
 
 On the receiving Linux machine, use a trusted checkout of the matching
 source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
