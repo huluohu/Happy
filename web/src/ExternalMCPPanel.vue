@@ -344,6 +344,19 @@ function acknowledgeUnconfirmed() {
     return;
   uncertain.value = checkedAfterUncertainty.value = false;
 }
+const resourceRows = computed(() => {
+  const listed = result.value;
+  return listed?.state === "resources_listed" ||
+    listed?.state === "resource_pages_listed"
+    ? listed.names.map((name) => ({ name }))
+    : [];
+});
+function previewResource(row: { name: string }, event: MouseEvent) {
+  // Same-name resources may belong to different lists or provider sessions.
+  // An old row cannot select a resource from a replacement list.
+  if (resourceRows.value.includes(row))
+    return preview("resource-preview", event, row.name);
+}
 function previewVisible(item: { action: ExternalAction }, event: MouseEvent) {
   // A queued click belongs to its displayed grant, not a replacement tool.
   if (actions.value.some((current) => current === item))
@@ -726,17 +739,17 @@ watch(
       </p>
       <p v-if="!result.names.length" role="status">{{ resourcesCopy[4] }}</p>
       <ul v-else>
-        <li v-for="name in result.names" :key="name" class="technical-wrap">
+        <li v-for="row in resourceRows" :key="row.name" class="technical-wrap">
           <button
             v-if="result.state === 'resources_listed' && !result.limited"
             type="button"
             :disabled="held"
             data-testid="external-mcp-resource-select"
-            @click="preview('resource-preview', $event, name)"
+            @click="previewResource(row, $event)"
           >
-            <bdi>{{ name }}</bdi>
+            <bdi>{{ row.name }}</bdi>
           </button>
-          <bdi v-else>{{ name }}</bdi>
+          <bdi v-else>{{ row.name }}</bdi>
         </li>
       </ul>
     </section>
