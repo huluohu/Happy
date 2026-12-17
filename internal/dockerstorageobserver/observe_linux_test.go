@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -155,5 +156,107 @@ func TestFixtureScopesAndExactEpochMountMetadata(t *testing.T) {
 			}
 			check(want, uid, procName)
 		})
+	}
+}
+
+// Exercise kernel mount identities rather than changing only the expected
+// integer. This fixture never mounts anything outside a private namespace.
+func TestFixtureRejectsPriorWitnessAfterSameInodeRebind(t *testing.T) {
+	const inside = "HAPPY_TEST_STORAGE_OBSERVER_REBIND_PRIVATE"
+	const parentUser, parentMount = inside + "_USER", inside + "_MOUNT"
+	userNS, ue := os.Readlink("/proc/self/ns/user")
+	mountNS, me := os.Readlink("/proc/self/ns/mnt")
+	if ue != nil || me != nil || userNS == "" || mountNS == "" {
+		t.Skip("Linux namespace identities are unavailable")
+	}
+	if os.Getenv(inside) != "1" {
+		unshare, err := exec.LookPath("unshare")
+		if err != nil {
+			t.Skip("Linux unshare is unavailable")
+		}
+		if err = exec.CommandContext(t.Context(), unshare, "-Ur", "-m", "true").Run(); err != nil {
+			t.Skip("private user and mount namespace is unavailable")
+		}
+		cmd := exec.CommandContext(t.Context(), unshare, "-Ur", "-m", os.Args[0],
+			"-test.run=^TestFixtureRejectsPriorWitnessAfterSameInodeRebind$", "-test.v")
+		cmd.Env = append(os.Environ(), inside+"=1", parentUser+"="+userNS, parentMount+"="+mountNS)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("private mount witness fixture failed: %v\n%s", err, out)
+		}
+		return
+	}
+
+	if os.Getenv(parentUser) == "" || os.Getenv(parentMount) == "" ||
+		userNS == os.Getenv(parentUser) || mountNS == os.Getenv(parentMount) {
+		t.Fatal("fixture must run inside new user and mount namespaces")
+	}
+	base := t.TempDir()
+	source, target := filepath.Join(base, "owned-media"), filepath.Join(base, "media")
+	const leaf, value = "index.json", "synthetic catalog"
+	for _, path := range []string{source, target} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, leaf), []byte(value), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bind := func() {
+		t.Helper()
+		if err := unix.Mount(source, target, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind()
+	t.Cleanup(func() { _ = unix.Unmount(target, unix.MNT_DETACH) })
+	open := func() fingerprint {
+		t.Helper()
+		dir, err := os.Open(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Keep the original descriptor alive through the rebind. Its mount
+		// identity must not be eligible for the new name in this process.
+		t.Cleanup(func() { _ = dir.Close() })
+		got, err := identity(int(dir.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := open()
+	procName := fmt.Sprintf("%d/stat", os.Getpid())
+	proc, err := trustedProc()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(proc)
+	epoch, err := processEpoch(proc, procName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := scope{strings.TrimPrefix(target, "/"), "", leaf, 4096}
+	read := func(id fingerprint) (string, error) {
+		var frame bytes.Buffer
+		stamp := selected{"media", epoch, id.dev, id.ino, id.mnt}
+		err := observe(stamp, sc, procName, uint32(os.Geteuid()), uint32(os.Getegid()), &frame)
+		return frame.String(), err
+	}
+	if got, err := read(before); err != nil || !strings.HasSuffix(got, "\n"+value) {
+		t.Fatal("original read-only witness did not observe the fixture", err)
+	}
+	if err := unix.Unmount(target, unix.MNT_DETACH); err != nil {
+		t.Fatal(err)
+	}
+	bind()
+	after := open()
+	if before.dev != after.dev || before.ino != after.ino || before.mnt == after.mnt {
+		t.Fatal("fixture did not rebind the same inode through a new mount")
+	}
+	if got, err := read(before); err == nil || got != "" {
+		t.Fatal("observer emitted bytes on stale mount authority")
+	}
+	if got, err := read(after); err != nil || !strings.HasSuffix(got, "\n"+value) {
+		t.Fatal("fresh fixture witness did not observe the rebound file", err)
 	}
 }
