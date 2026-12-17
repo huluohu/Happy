@@ -33,6 +33,7 @@ type Server struct {
 	baiduWriteReviewEpoch   uint64
 	storageScheduleClosing  bool
 	storageScheduleInterval time.Duration
+	alipanImports           alipanImportEvidence
 
 	mcpNativeLocalAvailable bool
 	mcpControls             chan struct{}

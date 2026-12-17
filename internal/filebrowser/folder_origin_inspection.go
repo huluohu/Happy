@@ -123,15 +123,18 @@ func InspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b 
 }
 
 // InspectEnrolledExactImportCandidate additionally requires the original
-// terminal publication's generated object identity and strong digest.
+// terminal publication's generated object identity and strong digest. A
+// zero item with no checksum only permits evaluating the read-only review,
+// never opening a candidate blob.
 func InspectEnrolledExactImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, checksum string, expected Item, review func(FolderListing) (bool, error)) (FolderListing, error) {
 	return inspectEnrolledImportCandidate(ctx, storage, b, a, parent, expected.Name, checksum, expected.Bytes, &expected, review)
 }
 
 func inspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b FolderBinding, a Access, parent, name, checksum string, size int64, expected *Item, review func(FolderListing) (bool, error)) (FolderListing, error) {
 	fail := func() (FolderListing, error) { return FolderListing{}, failure("files_storage_unavailable") }
+	reviewOnly := expected != nil && *expected == (Item{}) && checksum == ""
 	if storage == nil || size < 0 || size > MaxFileBytes ||
-		(!lowerHex(checksum, 40) && (expected == nil || checksum != "" || !lowerHex(expected.SHA256, 64))) || review == nil ||
+		(!reviewOnly && !lowerHex(checksum, 40) && (expected == nil || checksum != "" || !lowerHex(expected.SHA256, 64))) || review == nil ||
 		!b.valid() || a == nil || ctx.Err() != nil || a.Check() != nil ||
 		a.OwnerID() != b.Owner || a.IdentityEpoch() != b.Epoch ||
 		a.SessionBinding() == "" || a.IdentityVersion() > MaxSafeInteger {
@@ -158,6 +161,9 @@ func inspectEnrolledImportCandidate(ctx context.Context, storage ReadStorage, b 
 	verify, err := review(view)
 	if err != nil {
 		return FolderListing{}, err
+	}
+	if verify && reviewOnly {
+		return fail()
 	}
 	if verify {
 		for _, item := range folderItems(&v.image, n, id, false) {

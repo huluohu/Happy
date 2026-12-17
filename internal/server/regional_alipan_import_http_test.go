@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,6 +335,31 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 			t.Fatal("wrong local observation")
 		}
 	}
+	// Same ID/name/size and unchanged catalog are not evidence after the
+	// original on-disk bytes have changed.
+	var blob string
+	if err := filepath.WalkDir(filepath.Join(dir, "private-folders-v1"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err == nil && string(raw) == alipanOpenBody {
+			if blob != "" {
+				t.Fatal("more than one original fixture blob")
+			}
+			blob = path
+		}
+		return err
+	}); err != nil || blob == "" {
+		t.Fatal("find original fixture blob", err)
+	}
+	if err := os.WriteFile(blob, []byte(strings.Repeat("x", len(alipanOpenBody))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call(observe, probe, 503)
+	if err := os.WriteFile(blob, []byte(alipanOpenBody), 0600); err != nil {
+		t.Fatal(err)
+	}
 	call(route, request, 409)
 	if f.calls.Load() != before {
 		t.Fatal("stale confirmation redownloaded object")
@@ -347,7 +373,24 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	if f.calls.Load() != before {
 		t.Fatal("local lookup contacted the provider")
 	}
+	// Local uploads can produce the exact generation bump, name, size, and
+	// even bytes of an Alibaba import. They are not it.
+	for i, body := range []string{strings.Repeat("x", int(row.Bytes)), alipanOpenBody} {
+		fake := target(fmt.Sprintf("foreign-%d", i))
+		pin := preview(fresh, row, fake.Parent)
+		listing := listBaiduOwnedPairFolder(t, c, fake.Parent, "")
+		seedBaiduLocalFile(t, c, listing, row.Name, body)
+		var observed map[string]any
+		if json.Unmarshal(call(observe, lookup(fresh, pin, fake), 200), &observed) != nil ||
+			len(observed) != 1 || observed["target"] != pin {
+			t.Fatal("unrelated local upload was presented as the original import")
+		}
+	}
+	if f.calls.Load() != before {
+		t.Fatal("unconfirmed copy contacted the provider")
+	}
 	delete(request, "review")
+	dst = target("after-foreign")
 	request["destination"] = dst
 	rejectLegacy(request, dst.Parent)
 	request["review"] = fresh

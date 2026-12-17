@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"sync"
 
 	"happy.local/happy/internal/cloudstorage"
 	"happy.local/happy/internal/core"
@@ -20,6 +22,36 @@ var alipanTargetID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,192}$`)
 type alipanImportSelection struct {
 	Selected cloudstorage.Entry              `json:"selected"`
 	Review   cloudstorage.AlipanImportReview `json:"review"`
+}
+
+// Only completed manual imports enter this process-local bounded log. A
+// target seal already binds the owner, grant, selection and local snapshot.
+// No provider credentials, data bytes or retry authority are kept.
+type alipanImportEvidence struct {
+	mu   sync.Mutex
+	next int
+	rows [32]struct {
+		target string
+		item   fb.Item
+	}
+}
+
+func (e *alipanImportEvidence) remember(target string, item fb.Item) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.rows[e.next].target, e.rows[e.next].item = target, item
+	e.next = (e.next + 1) % len(e.rows)
+}
+
+func (e *alipanImportEvidence) original(target string) fb.Item {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, row := range e.rows {
+		if row.target == target {
+			return row.item
+		}
+	}
+	return fb.Item{}
 }
 
 // The ordinary media scope is zero. Include the registration observation even
@@ -105,8 +137,8 @@ func (s *Server) alipanTargetPreview(w http.ResponseWriter, r *http.Request, p c
 	write(w, 200, out)
 }
 
-// alipanObserveLocal has no provider I/O or publication callback. A listing
-// after a lost response can show a candidate, never prove which request wrote it.
+// alipanObserveLocal has no provider I/O or publication callback. Only an
+// item from a completed original copy may be checked against local bytes.
 func (s *Server) alipanObserveLocal(w http.ResponseWriter, r *http.Request, p core.Principal, provider regionalStorageProvider) {
 	w.Header().Set("Cache-Control", "no-store")
 	c, ok := provider.(*cloudstorage.BrowserConnection)
@@ -141,47 +173,48 @@ func (s *Server) alipanObserveLocal(w http.ResponseWriter, r *http.Request, p co
 		Target    string   `json:"target"`
 		Candidate *fb.Item `json:"candidate,omitempty"`
 	}
-	err = s.gateway.WithEnrolledFolderMedia(r.Context(), p, func(v *fb.FolderMedia, a fb.Access) error {
-		view, e := v.List(a, d.Parent)
-		if e != nil {
-			return e
-		}
+	expected := s.alipanImports.original(in.Target)
+	ctx, cancel := context.WithTimeout(r.Context(), fb.ControlTimeout)
+	defer cancel()
+	current := func() bool {
+		return lease.Active() && ctx.Err() == nil && s.runningBuildAuthority(r, p) == http.StatusOK &&
+			s.alipanImports.original(in.Target) == expected
+	}
+	view, err := s.gateway.ObserveEnrolledExactImportCandidate(ctx, p, d.Parent, "", expected, func(view fb.FolderListing, a fb.Access) (bool, error) {
 		// Recompute the original seal with today's registration, native mount,
 		// folder identity, parent and name. Only counters may have advanced.
 		original := view
 		original.Current.Revision, original.Version, original.Generation = d.ParentRevision, d.Version, d.Generation
 		_, seal, e := s.alipanTarget(p, alipanImportSelection{in.Selected, in.Review}, a, original)
 		if e != nil {
-			return e
+			return false, e
 		}
 		if !hmac.Equal([]byte(seal), []byte(in.Target)) {
-			return &fb.Error{Code: "files_conflict"}
+			return false, &fb.Error{Code: "files_conflict"}
+		}
+		if !current() {
+			return false, &fb.Error{Code: "files_forbidden"}
 		}
 		out.Target = seal
 		if view.Current.Revision == d.ParentRevision && view.Version == d.Version && view.Generation == d.Generation {
-			return nil
+			return false, nil
 		}
-		// One guarded upload stages and publishes (+2 generation), updating
-		// the namespace and parent once. Other histories are ambiguous.
+		// A single guarded upload stages and publishes (+2 generation).
 		if view.Current.Revision != d.ParentRevision+1 || view.Version != d.Version+1 || view.Generation != d.Generation+2 {
-			return &fb.Error{Code: "files_conflict"}
+			return false, &fb.Error{Code: "files_conflict"}
 		}
-		for i := range view.Items {
-			item := &view.Items[i]
-			if item.Name == d.Name && item.Bytes == in.Selected.Bytes && item.Revision == 1 && !item.Trashed && alipanStoredID.MatchString(item.ID) {
-				out.Candidate = item
-				break
-			}
-		}
-		return nil
+		return expected != (fb.Item{}), nil
 	})
+	if !current() {
+		problem(w, 412, "alipan_import_review_changed")
+		return
+	}
 	if err != nil {
 		fileInitializationProblem(w, err)
 		return
 	}
-	if !lease.Active() || s.runningBuildAuthority(r, p) != http.StatusOK || r.Context().Err() != nil {
-		problem(w, 412, "alipan_import_review_changed")
-		return
+	if len(view.Items) == 1 && view.Items[0] == expected {
+		out.Candidate = &view.Items[0]
 	}
 	write(w, 200, out)
 }

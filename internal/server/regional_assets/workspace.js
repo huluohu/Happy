@@ -2373,8 +2373,8 @@
         if(copy.state==="pending")setAliCopy(copy,"unconfirmed",t("importCheck"));
       }
     };
-    // A local name/size match cannot establish who wrote the file. Never
-    // promote an observation to a receipt or replay the original request.
+    // The server checks its original local object and bytes. This later
+    // observation still does not replace the response or replay the request.
     const inspectAliCopy=(copy,original)=>{
       const inspector=copy.inspector=add(copy.panel,"div");
       let busy=false;

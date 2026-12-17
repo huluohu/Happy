@@ -247,6 +247,7 @@ func (s *Server) regionalSingleImport(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 503, "files_storage_uncertain")
 			return
 		}
+		s.alipanImports.remember(aliTarget, imported)
 		write(w, 201, struct {
 			fb.Item
 			Target string `json:"target"`
