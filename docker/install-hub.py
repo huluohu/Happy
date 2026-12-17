@@ -161,7 +161,8 @@ def private_file(path, limit):
 
 
 def install(reference, arch, project, media, version, private, apply, execute=storage["run"], *,
-            check_owner_status=False):
+            check_owner_status=False, check_library=False):
+    need(not check_library or check_owner_status, "library_check_requires_status")
     need(not (apply and check_owner_status) and (private is not None or not (apply or check_owner_status)),
          "invalid_install_action")
     compose, settings = selection(reference, arch, project, media)
@@ -175,8 +176,8 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     key = index[7:]
     approved_image = None
 
-    def call(*args, timeout=15):
-        return execute([*docker, *args], env, timeout)
+    def call(*args, timeout=15, **limits):
+        return execute([*docker, *args], env, timeout, **limits)
 
     def fixed(cmd, options, timeout):
         if cmd[1] == "context":
@@ -217,7 +218,11 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         engine = proof.split()[1].rsplit(":", 1)[0]
         subnet = storage["flag_value"](expected["services"]["happy"]["command"], "-container-management-network")
 
+        registrations = []
+
         def verify_roots_and_tls(roots):
+            live_ref = storage["PAIR"].read_json(call("container", "inspect", "--format", "{{json .Config.Image}}", cid))
+            need(live_ref in (reference, reference.removeprefix("docker.io/")), "live_reference_not_approved")
             app, media_root = (":".join(map(str, root)) for root in roots)
             need(media_root == media_id and (initial_app is None or app == initial_app), "installed_roots_changed")
             # The receipt's fingerprint binds both root identities and the original
@@ -225,6 +230,9 @@ def install(reference, arch, project, media, version, private, apply, execute=st
             script = 'set -eu\ntest "$(stat -c %d:%i /var/lib/happy)" = "$1"\nshift\n' + checker
             need(call("container", "exec", cid, "/bin/sh", "-c", script, "--", app,
                       "verify-next", tls, authority, stamp, media_id) == b"", "initial_roots_not_confirmed")
+            if check_library:
+                registrations.append(storage["running_storage_registration"](call, cid))
+                need(registrations[0] == registrations[-1], "library_registration_changed")
 
         installation = {
             "service": (engine, project, media, "16666", subnet),
@@ -232,6 +240,9 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         }
         status = storage["check_owner_status"](cid, image, execute=fixed, installation=installation)
         need(status["status"] == "owner_enrolled_login_not_checked" and selected() == cid, "owner_not_confirmed")
+        if check_library:
+            need(len(registrations) == 2, "library_registration_not_repeated")
+            return registrations[0][1].hex()
 
     def receipt_path():
         need(not storage["overlap"](private, media) and not storage["overlap"](private, ROOT), "input_overlap")
@@ -250,9 +261,12 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         proof, stamp = read_original().rsplit(" ", 1)
         media_id = proof.split()[2].split(":", 1)[1]
         checker = (ROOT / "docker/inspect-initial-tls.sh").read_text()
-        confirm_owner(model(), proof, image, checker, tls, authority, stamp, media_id)
+        registration = confirm_owner(model(), proof, image, checker, tls, authority, stamp, media_id)
         need(ca["snapshot"](receipt) == original_receipt
              and ca["inputs"](receipt, False) == tls + " " + authority, "initial_receipt_changed")
+        if check_library:
+            print("Original two roots and library registration only: sha256:" + registration
+                  + " (library contents not tested).")
         print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
         return
 
@@ -359,12 +373,16 @@ def main():
     actions.add_argument("--apply", action="store_true")
     actions.add_argument("--check-owner-status", action="store_true",
                          help="only recheck the original running installation and private receipt; never retry setup")
+    parser.add_argument("--check-library-registration", action="store_true",
+                        help="With --check-owner-status, report the split file library registration digest; no file access")
     args = parser.parse_args()
+    if args.check_library_registration and not args.check_owner_status:
+        parser.error("--check-library-registration requires --check-owner-status")
     if (args.apply or args.check_owner_status) and args.private_dir is None:
         parser.error("apply or status requires --private-dir")
     try:
         install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
-                check_owner_status=args.check_owner_status)
+                check_owner_status=args.check_owner_status, check_library=args.check_library_registration)
     except ManagementPortUnavailable:
         sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
                  "a fresh installation. Keep any existing volumes and original receipt.")

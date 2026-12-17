@@ -311,7 +311,8 @@ class Hub(unittest.TestCase):
             argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
             raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                           env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-            faults = (*LIVE_FAULTS, "missing-receipt", "wrong-receipt", "different-ca", "missing-container", "wrong-index", "ok")
+            faults = (*LIVE_FAULTS, "check-library", "check-restarted-library", "missing-library", "wrong-library", "drifting-library",
+                      "different-file-root", "missing-file-root", "wrong-running-reference", "missing-receipt", "wrong-receipt", "different-ca", "missing-container", "wrong-index", "ok")
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
                     self.run_flow(arch, raw, settings, "unknown", Path(tmp), recover=fault)
@@ -329,6 +330,8 @@ class Hub(unittest.TestCase):
                       "com.docker.compose.oneoff": "False"}
             if op[:2] == ["container", "inspect"]:
                 self.assertEqual(op[-1], CID)
+                if op[3] == '{{json .Config.Image}}':
+                    return wire("example/happy:latest" if fault == "wrong-running-reference" else IMAGE)
                 svc = json.loads(raw)["services"]["happy"]
                 ports = {"16666/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16666"}]}
                 cfg = dict(Cmd=svc["command"], Labels=labels, User="10001:10001", Entrypoint=["/usr/local/bin/happy"],
@@ -338,7 +341,8 @@ class Hub(unittest.TestCase):
                           dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
                 restarted = fault == "restart" and "status" in events
                 return wire(dict(Id=CID, Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
-                    State=dict(Status="running", Running=True, Restarting=False, StartedAt="2026-01-02T00:00:00Z",
+                    State=dict(Status="running", Running=True, Restarting=False,
+                               StartedAt="2026-01-03T00:00:00Z" if fault == "check-restarted-library" else "2026-01-02T00:00:00Z",
                                Pid=12, Health={"Status":"healthy"}),
                     HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports),
                     NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management":{}})))
@@ -347,6 +351,13 @@ class Hub(unittest.TestCase):
             if op[:3] == ["container", "exec", CID]:
                 if op[3] == "/usr/bin/stat":
                     return b"3:5\n1:2\n" if fault == "changed-root" else b"3:4\n1:2\n"
+                if op[3] == "/bin/sh" and app["storage"]["REGISTRATION_PROBE"] in op:
+                    if fault == "missing-library":
+                        raise subprocess.CalledProcessError(1, "fixture")
+                    events.append("binding")
+                    path = "/var/lib/happy" if fault == "wrong-library" else "/var/lib/happy-storage"
+                    epoch = "4" if fault == "drifting-library" and events.count("binding") > 1 else "3"
+                    return wire(dict(store="fs-"+"1"*32, owner="2"*64, epoch=epoch*64, mediaRoot=path))
                 if op[3] == "/bin/sh":
                     self.assertEqual(op[-5], "verify-next")
                     self.assertEqual(op[-1], "1:2")
@@ -366,7 +377,7 @@ class Hub(unittest.TestCase):
             path.write_bytes(b"fixture:" + name.encode())
             path.chmod(0o600)
 
-        def engine(argv, env, timeout):
+        def engine(argv, env, timeout, **limits):
             if argv == ["docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]:
                 return json.dumps(LOCAL).encode()
             self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
@@ -470,11 +481,16 @@ class Hub(unittest.TestCase):
         def port():
             self.assertFalse(checking, "status readback must accept its already occupied management port")
 
+        def select_media(*args):
+            if fault == "missing-file-root":
+                raise FileNotFoundError
+            return ("replacement", "1:3") if fault == "different-file-root" else ("fixture", "1:2")
+
         with patch.dict(app["install"].__globals__, {"empty_media": empty, "check_management_port": port}), \
                 patch.dict(os.environ, {}, clear=True), patch("sys.stdin.isatty", return_value=True), \
                 patch("sys.stdout.isatty", return_value=True), patch("subprocess.run", launch), \
                 patch.dict(app["storage"]["check_owner_status"].__globals__, {"host_identity": lambda path: (1, 2)}), \
-                patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": lambda *a: ("fixture", "1:2")}):
+                patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": select_media}):
             args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, fault != "preview", engine)
             if fault in LIVE_FAULTS:
                 out = io.StringIO()
@@ -524,14 +540,17 @@ class Hub(unittest.TestCase):
                 out = io.StringIO()
                 args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, False, engine)
                 with redirect_stdout(out):
-                    if fault == "ok":
-                        app["install"](*args, check_owner_status=True)
+                    if fault in ("ok", "check-library", "check-restarted-library"):
+                        app["install"](*args, check_owner_status=True, check_library=fault.endswith("library"))
                     else:
                         with self.assertRaises((ValueError, FileNotFoundError)):
-                            app["install"](*args, check_owner_status=True)
+                            app["install"](*args, check_owner_status=True, check_library=fault.endswith("-library"))
                 self.assertEqual({item.name: item.read_bytes() for item in private.iterdir()}, before)
-                self.assertTrue(set(events) <= {"status"})
-                self.assertEqual("Sign in" in out.getvalue(), fault == "ok")
+                self.assertTrue(set(events) <= {"status", "binding"})
+                self.assertEqual("Sign in" in out.getvalue(), fault in ("ok", "check-library", "check-restarted-library"))
+                if fault.startswith("check-"):
+                    self.assertEqual(events, ["binding", "status", "binding"])
+                    self.assertIn("library registration only", out.getvalue())
                 if fault == "ok":
                     self.assertEqual(events, ["status"])
                     self.assertIn("login not tested", out.getvalue())

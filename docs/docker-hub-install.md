@@ -26,7 +26,7 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 "${install_happy[@]}" --private-dir /your/private --apply
 ```
 
-安装会核对该发布索引中选定架构的清单；拉取后确认本机镜像是该清单固定的配置摘要（经典存储），或是同一已核准索引且系统与架构一致（containerd 存储），才在镜像内核对文件盘、导入配置和首次建户。核对失败时不进入这些步骤。按提示输入管理员账号、显示名、密码和完整确认编号。密码只在本机隐藏输入。成功后用信任上述 CA 的浏览器打开 <https://localhost:16666> 登录。文件盘已挂载；如需启用文件夹库，另按[文件夹库登记说明](files/owned-folders.md)办理。
+安装会核对该发布索引中选定架构的清单；拉取后确认本机镜像是该清单固定的配置摘要（经典存储），或是同一已核准索引且系统与架构一致（containerd 存储），才在镜像内核对文件盘、导入配置和首次建户。核对失败时不进入这些步骤。按提示输入管理员账号、显示名、密码和完整确认编号。密码只在本机隐藏输入。成功后用信任上述 CA 的浏览器打开 <https://localhost:16666> 登录。文件盘已挂载，但尚未登记文件夹库。如需启用，按下文操作。
 
 此入口只用 `docker-compose.yml` 和 `docker-compose.hub.yml`，不改默认配置。保留项目名、索引引用、架构、路径和私有目录内的安装回执。如果建户和启动后终端断开或未显示完成，但私有目录保留着原安装回执，在同一台主机用原参数只读核对：
 
@@ -35,3 +35,30 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 ```
 
 它只核对原安装回执、正在运行的服务、两处挂载及本地账号模式，不会登录、启动、拉取镜像或重新建户。如果没有原回执、服务未运行或核对失败，请保留已创建的卷和当前状态，检查项目和导入结果，不要删卷、重新建户或直接运行默认的 `docker compose up`。两处挂载不等于两块独立物理磁盘。
+
+
+## 登记独立文件盘并验收
+
+先用原管理员通过上面的 HTTPS 地址登录确认能看到管理台，然后退出。下面是**新安装、尚未登记文件库**才执行的一次性操作。它不会迁移已有文件。已经登记或曾中断的实例直接做只读核对，不重试建库。
+
+1. 用上述原参数运行 `--check-owner-status`，确认安装回执、账号模式和两处原挂载。独占部署，暂停其他容器及宿主机同步对两处目录的写入。在同一个本地 Docker 上取得原项目唯一的 Happy 容器完整 ID；核对 `com.docker.compose.project`、`com.docker.compose.service=happy`、`.Config.Image` 为原仓库摘要，并确认 `docker inspect` 显示应用卷和原文件盘分别挂到 `/var/lib/happy` 和 `/var/lib/happy-storage`。不同目录不保证是不同物理盘。
+2. 按[私有输入要求](files/owned-folders.md)准备一个不在两个数据根下的短期私有目录 `OWNER_DIR`：目录和其中的 `owner.json` 均归容器运行账号 `10001:10001`，权限分别为 `0700` 和 `0600`。文件只含原管理员的 `username` 与 `password`。不要把凭据放进命令行、环境变量或日志。路径必须是绝对路径，不含逗号。若 Docker 使用用户命名空间，还须按其 UID 映射保证容器仍只能由运行账号读取。
+3. 停止上一步核准的完整容器 ID，确认其状态为 `exited` 且退出码为 0。保持应用卷和文件盘在线，核对仍是原挂载。然后用同一索引、同一架构和原容器挂载离线运行 Happy 自己的登记工具。下面以 `amd64` 为例：
+
+   ```bash
+   docker run --rm --interactive --tty --pull never --platform linux/amd64 \
+     --network none --read-only --cap-drop ALL \
+     --security-opt no-new-privileges:true --user 10001:10001 --no-healthcheck \
+     --volumes-from "${SOURCE_ID:?原容器完整ID}" \
+     --mount "type=bind,src=${OWNER_DIR:?短期私有目录},dst=/run/happy-owner,readonly" \
+     --entrypoint /usr/local/bin/happy "${IMAGE:?原镜像完整索引引用}" \
+     folders-enroll --data=/var/lib/happy --media-root=/var/lib/happy-storage \
+     --owner-input=/run/happy-owner/owner.json
+   ```
+
+   只有计划明确显示 `mediaRoot=/var/lib/happy-storage`，才输入这一计划的完整确认 ID。确认输出 `{"status":"enrolled"}` 后移除临时私有输入；只启动原容器（`docker container start "$SOURCE_ID"`），不重建或换标签。退出异常或中断时先保持原容器停止，保留两处目录与回执，不重新登记。
+
+4. 用原参数运行 `"${install_happy[@]}" --private-dir /your/private --check-owner-status --check-library-registration`。它只读核对原镜像引用、两处根、TLS 和应用盘中指向文件盘的登记，并报告登记摘要；**不登录、不读取文件，也不重启**。接着用原管理员登录，在「文件 → 浏览文件夹」里上传一个无敏感内容的测试文件并下载，与原文件比较 SHA-256。然后退出，手动重启**同一个**容器，再执行同一只读核对；登记摘要应不变。重新登录并下载同一文件，SHA-256 必须仍一致。不能只凭容器健康或登记摘要判定文件可用。
+5. 原盘缺失或路径无效时不要启动、不要让 Docker 创建空目录；路径还在但底层盘已换时，原安装回执的根身份校验应拒绝。挂载只读也不能继续。不要在已有部署上拔盘来测试；只在自己的隔离副本分别验证缺盘、另一空盘和只读盘。正常恢复时接回原盘再核对，不能把替代盘或应用卷登记为文件盘。
+
+以上是操作员验收，不是镜像已用真实账号登录或已在目标机器部署的证明。
