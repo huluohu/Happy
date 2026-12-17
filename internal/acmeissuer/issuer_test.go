@@ -114,6 +114,7 @@ type protocolFixture struct {
 	blockOrder                          chan struct{}
 	orderEntered                        chan struct{}
 	authPending                         bool
+	authPollCanceled                    chan struct{}
 	directoryRaw                        string
 	problem                             string
 	swapOrderFinalize                   bool
@@ -135,9 +136,10 @@ func fixture(t *testing.T, b *Broker) *protocolFixture {
 	k, c, p := roots(t)
 	f := &protocolFixture{t: t, nonces: map[string]bool{}, root: c, rootKey: k, issuerRoots: p}
 	f.challenge = httptest.NewServer(b)
+	t.Cleanup(f.challenge.Close)
+	// Join CA handlers before closing the HTTP challenge they may still read.
 	f.server = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
-	t.Cleanup(f.challenge.Close)
 	return f
 }
 func (f *protocolFixture) url(path string) string { return f.server.URL + "/acme/" + path }
@@ -339,6 +341,19 @@ func (f *protocolFixture) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(201)
 		write(order())
 	case authEndpoint:
+		if f.valid && f.authPollCanceled != nil {
+			// The real HTTP proof already succeeded. Keep the next CA read
+			// pending until the issuer's overall request context expires.
+			select {
+			case <-f.authPollCanceled:
+				f.t.Error("unexpected authorization retry after cancellation")
+				return
+			default:
+			}
+			<-r.Context().Done()
+			close(f.authPollCanceled)
+			return
+		}
 		status := "pending"
 		if f.valid && !f.authPending || f.reusedAuthorization {
 			status = "valid"
@@ -781,8 +796,8 @@ func TestProtocolTotalBudgetAndRequestCap(t *testing.T) {
 			a, j := &allowAuthority{}, &memoryJournal{}
 			o := options(t, f, b, a, j)
 			if mode == "timeout" {
-				f.authPending = true
-				o.Timeout = 100 * time.Millisecond
+				f.authPollCanceled = make(chan struct{})
+				o.Timeout = time.Second // Shorter than the transport's per-request timeout.
 			} else {
 				o.MaxRequests = 8
 			}
@@ -791,16 +806,48 @@ func TestProtocolTotalBudgetAndRequestCap(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer c.Close()
+			request := Request{ID: "owned-budget", Binding: Binding{"owner", "session", 1}, Names: []string{"owned.test"}, LeafKey: key(t)}
 			start := time.Now()
-			_, e = c.Issue(context.Background(), Request{ID: "owned-budget", Binding: Binding{"owner", "session", 1}, Names: []string{"owned.test"}, LeafKey: key(t)})
-			if e != ErrUnknown {
+			out, e := c.Issue(context.Background(), request)
+			elapsed := time.Since(start)
+			if e != ErrUnknown || len(out.Chain) != 0 || out.Fingerprint != "" {
 				t.Fatalf("budget bypass %v", e)
 			}
-			if time.Since(start) > time.Second {
-				t.Fatal("total budget exceeded")
+			if mode == "attempts" {
+				f.mu.Lock()
+				n := f.n
+				f.mu.Unlock()
+				if elapsed > time.Second || n > 8 {
+					t.Fatalf("request cap bypass: %d requests after %v", n, elapsed)
+				}
+				return
 			}
-			if mode == "attempts" && f.n > 8 {
-				t.Fatal("request cap bypass")
+			if elapsed < o.Timeout || elapsed > o.Timeout+750*time.Millisecond {
+				t.Fatalf("did not exit on the overall deadline: %v", elapsed)
+			}
+			select {
+			case <-f.authPollCanceled:
+			case <-time.After(time.Second):
+				t.Fatal("CA did not observe cancellation of the pending authorization read")
+			}
+			f.mu.Lock()
+			checks, finalizes := f.checks, f.finalizePosts
+			f.mu.Unlock()
+			if checks != 1 || finalizes != 0 {
+				t.Fatalf("expected one real HTTP proof and no finalization, got %d and %d", checks, finalizes)
+			}
+			req, err := http.NewRequest("GET", f.challenge.URL+"/.well-known/acme-challenge/b3duZWQtY2hhbGxlbmdlLTE", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = "owned.test"
+			response, err := (&http.Client{Timeout: time.Second}).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusNotFound {
+				t.Fatalf("expired challenge still served: %d", response.StatusCode)
 			}
 		})
 	}
