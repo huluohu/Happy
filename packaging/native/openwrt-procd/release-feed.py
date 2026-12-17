@@ -457,10 +457,47 @@ def plan_date(sha):
     return "@" + epoch + " +0000"
 
 
+def require_sealed_download_packages(downloads, seal, files):
+    # Compare the actual upload inputs, not only the router artifact's
+    # source receipt. The seal comes from the read-only collection step.
+    checksums = regular(downloads/"SHA256SUMS.release", 64 << 10)
+    require(seal == sha256(checksums) and checksums.endswith(b"\n"), "Wrong sealed Release downloads")
+    rows = {}
+    for row in checksums[:-1].split(b"\n"):
+        match = re.fullmatch(rb"([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,254})", row)
+        require(match is not None, "Invalid Release checksum row")
+        pin, name = (part.decode("ascii") for part in match.groups())
+        require(name not in rows, "Duplicate Release checksum row")
+        rows[name] = pin
+
+    def unique(items):
+        result = dict(items)
+        require(len(result) == len(items), "Duplicate Release metadata key")
+        return result
+
+    raw = regular(downloads/"release.json", 4 << 20)
+    require(sha256(raw) == rows.get("release.json"), "Wrong sealed Release record")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    router = json.loads(files["openwrt.json"], object_pairs_hook=unique)
+    require(isinstance(doc, dict) and isinstance(doc.get("files"), dict)
+            and doc.get("mode") == "release" and doc.get("openwrtSigned") is True
+            and all(doc.get(k) == router[k] for k in ("version", "sourceCommit", "sourceTree", "products")),
+            "Sealed downloads and signed feed refer to different builds")
+    for path, raw in files.items():
+        name = Path(path).name
+        if not name.endswith((".apk", ".ipk")):
+            continue
+        pin = sha256(raw)
+        require(doc["files"].get(name) == rows.get(name) == pin
+                and sha256(regular(downloads/name)) == pin,
+                "OpenWrt package differs between sealed downloads and feed: "+name)
+
+
 def prepare_publication(tmp, version, sha):
     _, files = publication_input(tmp, version, sha)
     require(regular(tmp/"router"/"openwrt.json", 32768) == files["openwrt.json"],
             "Software feed and release package receipts differ")
+    require_sealed_download_packages(tmp/"downloads", os.environ["DOWNLOAD_SEAL"], files)
     refs, parent = remote_feed()
     check_tag(version, sha)
     commit = commit_feed(parent, version, files, date=plan_date(sha))

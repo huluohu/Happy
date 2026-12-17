@@ -382,6 +382,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           FEED_SHA256: ${{ needs.openwrt.outputs.feed_sha256 }}
+          DOWNLOAD_SEAL: ${{ steps.bundle.outputs.seal }}
           PROTECTED: ${{ github.ref_protected }}
           PUBLISH: 'true'
         run: python3 -IBS packaging/native/openwrt-procd/release-feed.py plan

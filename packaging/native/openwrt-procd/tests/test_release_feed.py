@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import runpy
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,24 @@ SCRIPT = Path(__file__).resolve().parents[1]/"release-feed.py"
 spec = importlib.util.spec_from_file_location("openwrt_release", SCRIPT)
 feed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(feed)
+
+
+def closed_downloads(root, feed_files, *, substitute=None):
+    downloads = root/"downloads"
+    meta = json.loads(feed_files["openwrt.json"])
+    pins = {}
+    for path, raw in feed_files.items():
+        if not path.endswith((".apk", ".ipk")):
+            continue
+        name = Path(path).name
+        data = raw if name != substitute else raw+b"reviewed as part of a different download set"
+        feed.write(downloads/name, data)
+        pins[name] = feed.sha256(data)
+    doc = json.dumps({**meta, "files":pins, "mode":"release", "openwrtSigned":True}).encode()
+    feed.write(downloads/"release.json", doc)
+    seal = "".join(f"{pin}  {name}\n" for name, pin in sorted({**pins, "release.json":feed.sha256(doc)}.items())).encode()
+    feed.write(downloads/"SHA256SUMS.release", seal)
+    return feed.sha256(seal)
 
 
 class PublicFeedReadback(unittest.TestCase):
@@ -465,6 +484,44 @@ class ReleaseFeed(unittest.TestCase):
                     self.assertIn(message, str(error.exception.__cause__ or error.exception))
                     self.assertFalse(outputs.exists())
 
+    def test_plan_refuses_different_but_internally_pinned_downloads_before_external_call(self):
+        source = feed.commit_feed(None,self.v,self.files)
+        feed.git("update-ref","HEAD",source)
+        tree = feed.git("rev-parse", "HEAD^{tree}")
+        self.files["openwrt.json"] = json.dumps(dict(version=self.v,sourceCommit=source,
+            sourceTree=tree,signed=True,products={"amd64":"1"*64,"arm64":"2"*64},
+            files={Path(n).name:feed.sha256(b) for n,b in self.files.items() if n.endswith((".apk",".ipk"))})).encode()
+        for name, raw in self.files.items():
+            feed.write(self.root/"openwrt-feed"/name, raw)
+        feed.write(self.root/"router"/"openwrt.json", self.files["openwrt.json"])
+        pin, _ = feed.bundle(self.root/"openwrt-feed", self.v, source)
+        name = feed.package_name(self.v, "aarch64_generic", "apk")
+        sealed = closed_downloads(self.root, self.files, substitute=name)
+        with patch.dict(os.environ, FEED_SHA256=pin, DOWNLOAD_SEAL=sealed), \
+             patch.object(feed, "remote_feed") as remote, patch.object(feed, "check_tag") as tag, \
+             patch.object(feed, "commit_feed") as commit, patch.object(feed, "output") as out, \
+             self.assertRaisesRegex(ValueError, "OpenWrt package differs between sealed downloads and feed"):
+            feed.prepare_publication(self.root, self.v, source)
+        # Matching metadata alone must also fail if the actual download
+        # was substituted after the collector issued its independent seal.
+        shutil.rmtree(self.root/"downloads")
+        sealed = closed_downloads(self.root, self.files)
+        (self.root/"downloads"/name).write_bytes(b"changed after sealing")
+        with patch.dict(os.environ, FEED_SHA256=pin, DOWNLOAD_SEAL=sealed), \
+             patch.object(feed, "remote_feed") as drift, \
+             self.assertRaisesRegex(ValueError, "OpenWrt package differs between sealed downloads and feed"):
+            feed.prepare_publication(self.root, self.v, source)
+        drift.assert_not_called()
+        with patch.dict(os.environ, FEED_SHA256=pin, DOWNLOAD_SEAL="f"*64), \
+             patch.object(feed, "remote_feed") as wrong_seal, \
+             self.assertRaisesRegex(ValueError, "Wrong sealed Release downloads"):
+            feed.prepare_publication(self.root, self.v, source)
+        wrong_seal.assert_not_called()
+        remote.assert_not_called()
+        tag.assert_not_called()
+        commit.assert_not_called()
+        out.assert_not_called()
+
     def test_planning_is_read_only_and_exactly_reuses_the_intended_signed_bytes(self):
         remote = self.root/"origin.git"
         subprocess.run(["git","init","-q","--bare",str(remote)], check=True)
@@ -484,7 +541,8 @@ class ReleaseFeed(unittest.TestCase):
         pin,_=feed.bundle(folder,self.v,source)
         subprocess.run(["git","-C",str(remote),"fetch","-q","--no-tags",str(self.root),
                         source+":refs/tags/"+self.v],check=True)
-        with patch.dict(os.environ,GIT_ALLOW_PROTOCOL="file",FEED_SHA256=pin):
+        with patch.dict(os.environ,GIT_ALLOW_PROTOCOL="file",FEED_SHA256=pin,
+                        DOWNLOAD_SEAL=closed_downloads(self.root,self.files)):
             with patch.object(feed,"output") as result:
                 feed.prepare_publication(self.root,self.v,source)
                 first={x.args[0]:x.args[1] for x in result.call_args_list}
