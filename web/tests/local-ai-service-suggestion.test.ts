@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   localAIStopSuggestion,
+  localAIIdleSuggestion,
+  localAIIdleQuestion,
   localAIStopSuggestionQuestion,
 } from "../src/local-ai-service-suggestion.ts";
 
@@ -43,4 +45,40 @@ test("one explicitly selected running service may receive a disable-only draft",
     localAIStopSuggestionQuestion("Advice?", "different service"),
     null,
   );
+});
+
+test("only an exact, bounded TCP timeout reply with the opted-in name and baseline is a proposal", () => {
+  const target = { name: "alpha", before: 17 };
+  const row = {
+    action: "suggest-tcp-idle",
+    service: "alpha",
+    before: 17,
+    seconds: 123,
+  };
+  const exact = JSON.stringify(row);
+  for (const seconds of [1, 123, 300])
+    assert.deepEqual(
+      localAIIdleSuggestion(JSON.stringify({ ...row, seconds }), target),
+      { kind: "service.set-tcp-idle", name: "alpha", seconds },
+    );
+  assert.equal(localAIStopSuggestion(exact, target.name), null);
+  assert.equal(
+    localAIIdleQuestion("?", { ...target, name: "another service" }),
+    null,
+  );
+  for (const raw of [
+    ...[0, 301, 17, 1.5, "123", null, true].map((seconds) =>
+      JSON.stringify({ ...row, seconds }),
+    ),
+    JSON.stringify({ ...row, service: "beta" }),
+    JSON.stringify({ ...row, before: 60 }),
+    JSON.stringify({ ...row, enabled: true }),
+    JSON.stringify({ ...row, action: "suggest-disable" }),
+    '{"action":"suggest-disable","service":"alpha"}',
+    exact.replace("{", '{"seconds":45,'),
+    "Answer: " + exact,
+    " ".repeat(256) + exact,
+    exact + exact,
+  ])
+    assert.equal(localAIIdleSuggestion(raw, target), null, raw);
 });

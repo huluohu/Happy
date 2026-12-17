@@ -13,7 +13,7 @@ const budget = {
 };
 function setup(
   t: test.TestContext,
-  options: { failPreview?: boolean; suggest?: boolean } = {},
+  options: { failPreview?: boolean; suggest?: boolean; idle?: boolean } = {},
 ) {
   const values = new Map<string, string>();
   const calls: any[] = [];
@@ -91,7 +91,9 @@ function setup(
           version: state.version,
           identityVersion: state.identityVersion,
           before: structuredClone(state.services[0]),
-          after: { ...state.services[0], enabled: body.enabled },
+          after: options.idle
+            ? { ...state.services[0], tcpIdleSeconds: body.tcpIdleSeconds }
+            : { ...state.services[0], enabled: body.enabled },
           expires: "2099-01-01T00:00:00Z",
           cancelled: false,
         };
@@ -110,6 +112,7 @@ function setup(
         };
         state.version = state.appliedVersion = 4;
         state.services[0].enabled = false;
+        if (options.idle) state.services[0].tcpIdleSeconds = 123;
         state.runtime.alpha = "stopped";
         state.jobs = [job];
         return job;
@@ -159,7 +162,7 @@ function setup(
             if (action === "preview") {
               const evidence = body.serviceNames.map((name: string) => ({
                 name,
-                state: "running",
+                state: options.idle ? "stopped" : "running",
               }));
               return {
                 id: "c".repeat(48),
@@ -196,9 +199,11 @@ function setup(
                 jobId: "d".repeat(48),
                 status: "succeeded",
                 expires: "2099-01-01T00:00:00Z",
-                text: options.suggest
-                  ? '{"action":"suggest-disable","service":"alpha"}'
-                  : "Model says Enable service alpha, but this is only text.",
+                text: options.idle
+                  ? '{"action":"suggest-tcp-idle","service":"alpha","before":17,"seconds":123}'
+                  : options.suggest
+                    ? '{"action":"suggest-disable","service":"alpha"}'
+                    : "Model says Enable service alpha, but this is only text.",
                 finish: "unspecified",
                 modelId: LOCAL_AI_MODEL.ID,
               };
@@ -242,6 +247,19 @@ function setup(
     state.runtime.alpha = "listening";
     state.canConfigurePrivateNetwork = state.canConfigureBackendDNS = true;
   }
+  if (options.idle) {
+    state.canManageAccounts = true;
+    state.services[0] = {
+      name: "alpha",
+      kind: "tcp",
+      listen: "127.0.0.1:18181",
+      target: "127.0.0.1:19191",
+      enabled: false,
+      tcpIdleSeconds: 17,
+      tcpMaxConnections: 9,
+    };
+    state.runtime.alpha = "stopped";
+  }
   const v = h.mount("App.vue");
   t.after(() => v.app.unmount());
   return {
@@ -256,8 +274,8 @@ function setup(
     root: () => v.exposed.value.testState,
   };
 }
-async function prepareSuggestion(t: test.TestContext) {
-  const x = setup(t, { suggest: true });
+async function prepareSuggestion(t: test.TestContext, idle = false) {
+  const x = setup(t, { suggest: true, idle });
   await flush();
   const app = x.root();
   app.prefs.locale = "en";
@@ -276,8 +294,15 @@ async function prepareSuggestion(t: test.TestContext) {
     )!;
   await box.props.onChange({ target: { checked: true } });
   await flush();
-  await set(x.h.id("local-ai-opt-in-service-suggestion"), true);
-  app.query.value = "Should I disable this service?";
+  await set(
+    x.h.id(
+      idle ? "local-ai-opt-in-tcp-idle" : "local-ai-opt-in-service-suggestion",
+    ),
+    true,
+  );
+  app.query.value = idle
+    ? "What idle timeout should I use?"
+    : "Should I disable this service?";
   await app.ask();
   await flush();
   const approve = async (id: string) => {
@@ -900,3 +925,55 @@ for (const change of [
       "result",
     ]);
   });
+
+test("owner reviews a local model TCP idle suggestion and independently approves only the selected stopped rule", async (t) => {
+  const { x, app, original, approve, count } = await prepareSuggestion(t, true);
+  const preview = x.calls.find((c) => c.action === "preview")!.body;
+  assert.deepEqual(preview.serviceNames, ["alpha"]);
+  assert.match(preview.question, /suggest-tcp-idle/);
+  assert.doesNotMatch(
+    preview.question,
+    /18181|19191|127\.0\.0\.1|suggest-disable/,
+  );
+  assert.equal(count("service-preview"), 0);
+  const before = structuredClone(x.state.services[0]);
+  await click(original);
+  await flush();
+  assert.equal(count("service-preview"), 1, JSON.stringify(x.calls));
+  assert.equal(count("service-execute"), 0);
+  assert.deepEqual(app.plan.value.before, before);
+  assert.deepEqual(app.plan.value.after, { ...before, tcpIdleSeconds: 123 });
+  await approve("assistant-service-review");
+  await flush();
+  assert.equal(count("service-execute"), 1);
+  assert.deepEqual(app.state.value.services[0], {
+    ...before,
+    tcpIdleSeconds: 123,
+  });
+  assert.ok(x.h.id("assistant-service-reverse"));
+  x.state.services[0].tcpIdleSeconds = 122;
+  await app.refresh();
+  await flush();
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "assistant-service-reverse"),
+  );
+  assert.equal(app.lastServiceResult.value.outcome, "succeeded");
+});
+test("local model timeout cannot move across owner, runtime, baseline, version or job expiry", async (t) => {
+  for (const change of ["owner", "running", "baseline", "version", "expiry"]) {
+    await t.test(change, async (t) => {
+      const { app, original, count } = await prepareSuggestion(t, true);
+      const s = app.state.value;
+      if (change === "owner") s.canManageAccounts = false;
+      if (change === "running") s.runtime.alpha = "listening";
+      if (change === "baseline") s.services[0].tcpIdleSeconds = 31;
+      if (change === "version") s.version++;
+      if (change === "expiry")
+        t.mock.method(Date, "now", () => Date.parse("2100-01-01T00:00:00Z"));
+      await click(original);
+      await flush();
+      assert.equal(count("service-preview"), 0);
+      assert.equal(count("service-execute"), 0);
+    });
+  }
+});

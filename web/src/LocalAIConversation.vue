@@ -11,12 +11,18 @@ import {
 import ApprovalReview from "./ApprovalReview.vue";
 import type { Locale } from "./preferences";
 import { localAIText } from "./local-ai-locales";
-import { localAISuggestionText } from "./local-ai-service-suggestion-locales";
+import {
+  localAISuggestionText,
+  localAIIdleText,
+} from "./local-ai-service-suggestion-locales";
 import {
   localAIStopSuggestion,
+  localAIIdleQuestion,
+  localAIIdleSuggestion,
+  type IdleTarget,
   localAIStopSuggestionQuestion,
 } from "./local-ai-service-suggestion";
-import type { ServiceIntent } from "./assistant-operation-model";
+import type { AssistantServiceMutation } from "./assistant-operation-model";
 import {
   decodeLocalAICapability,
   LOOPBACK_AI_ID,
@@ -37,14 +43,15 @@ const props = defineProps<{
   context: LocalAIContext | null;
   navigationKey: string;
   locale: Locale;
-  services: readonly { name: string }[];
+  services: readonly { name: string; idle?: number }[];
   request: typeof localAIRequest;
   current: () => LocalAIContext | null;
   liveActive: () => boolean;
   suggestionBlocked?: boolean;
   handoffSuggestion?: (
-    intent: ServiceIntent,
+    intent: AssistantServiceMutation,
     context: LocalAIContext,
+    before?: number,
   ) => boolean;
 }>();
 const emit = defineEmits<{
@@ -61,7 +68,15 @@ const capability = shallowRef<LocalAICapability | null>(null),
   review = shallowRef<LocalAIReview | null>(null);
 const approvedInput = ref("");
 const wantsSuggestion = ref(false);
-let reviewSuggestion: string | null = null;
+const wantsIdle = ref(false);
+const idleTarget = computed<IdleTarget | null>(() => {
+  if (selected.value.length !== 1) return null;
+  const service = props.services.find((s) => s.name === selected.value[0]);
+  return service?.idle ? { name: service.name, before: service.idle } : null;
+});
+const idleText = computed(() => localAIIdleText[props.locale]);
+type Target = string | IdleTarget | null;
+let reviewSuggestion: Target = null;
 const selected = ref<string[]>([]),
   output = ref(""),
   notice = ref(""),
@@ -78,7 +93,7 @@ type Flow = {
   cancelSent?: boolean;
   retired: boolean;
   readAttempted: boolean;
-  suggestionTarget: string | null;
+  suggestionTarget: Target;
   suggestionUsed: boolean;
 };
 const flow = shallowRef<Flow | null>(null);
@@ -116,27 +131,40 @@ const suggestion = computed(() => {
     currentState.value &&
     valid(f.context, epoch) &&
     Date.parse(f.status.expires) > Date.now()
-    ? localAIStopSuggestion(output.value, f.suggestionTarget)
+    ? f.suggestionTarget && typeof f.suggestionTarget !== "string"
+      ? idleTarget.value?.name === f.suggestionTarget.name &&
+        idleTarget.value.before === f.suggestionTarget.before
+        ? localAIIdleSuggestion(output.value, f.suggestionTarget)
+        : null
+      : localAIStopSuggestion(output.value, f.suggestionTarget)
     : null;
 });
-function reviewSuggestionFromAnswer() {
+// A button captured from one answer must not spend its replacement.
+const reviewSuggestionFromAnswer = computed(() => {
   const f = flow.value;
   const next = suggestion.value;
-  if (
-    !f ||
-    !next ||
-    props.suggestionBlocked ||
-    pending.value ||
-    !valid(f.context, epoch) ||
-    f.suggestionUsed ||
-    Date.parse(f.status?.expires ?? "") <= Date.now()
-  )
-    return;
-  // A blocked or stale editor handoff must not spend the local answer.
-  if (!props.handoffSuggestion?.(next, { ...f.context })) return;
-  f.suggestionUsed = true;
-  publish(f);
-}
+  return () => {
+    if (f !== flow.value || next !== suggestion.value) return;
+    if (
+      !f ||
+      !next ||
+      props.suggestionBlocked ||
+      pending.value ||
+      !valid(f.context, epoch) ||
+      f.suggestionUsed ||
+      Date.parse(f.status?.expires ?? "") <= Date.now()
+    )
+      return;
+    // A blocked or stale editor handoff must not spend the local answer.
+    const before =
+      f.suggestionTarget && typeof f.suggestionTarget !== "string"
+        ? f.suggestionTarget.before
+        : undefined;
+    if (!props.handoffSuggestion?.(next, { ...f.context }, before)) return;
+    f.suggestionUsed = true;
+    publish(f);
+  };
+});
 const ready = computed(
   () =>
     props.active &&
@@ -282,11 +310,16 @@ async function prepare(question: string) {
     return;
   }
   const c = props.context!;
-  const target =
-    wantsSuggestion.value && selected.value.length === 1
+  const target = wantsIdle.value
+    ? idleTarget.value
+    : wantsSuggestion.value && selected.value.length === 1
       ? (selected.value[0] ?? null)
       : null;
-  if (target) question = localAIStopSuggestionQuestion(question, target) ?? "";
+  if (target)
+    question =
+      (typeof target === "string"
+        ? localAIStopSuggestionQuestion(question, target)
+        : localAIIdleQuestion(question, target)) ?? "";
   if (!validLocalAIQuestion(question)) {
     notice.value = t.value.questionInvalid;
     return;
@@ -322,7 +355,10 @@ async function prepare(question: string) {
     }
     reviewContext = { ...c };
     reviewSuggestion =
-      target && r.evidence.length === 1 && r.evidence[0]?.state === "running"
+      target &&
+      r.evidence.length === 1 &&
+      r.evidence[0]?.state ===
+        (typeof target === "string" ? "running" : "stopped")
         ? target
         : null;
     review.value = r;
@@ -330,9 +366,20 @@ async function prepare(question: string) {
     error(c, e, err);
   }
 }
+// Changes of eligibility or baseline cannot silently change what was opted into.
+watch(
+  () => idleTarget.value?.before,
+  () => {
+    if (flow.value) return;
+    wantsIdle.value = false;
+    wantsSuggestion.value = false;
+    invalidateDraft();
+  },
+);
 function clearServiceContext() {
   selected.value = [];
   wantsSuggestion.value = false;
+  wantsIdle.value = false;
 }
 function questionOnly() {
   if (flow.value || pending.value || !selected.value.length) return;
@@ -370,6 +417,7 @@ function choose(name: string, event: Event) {
   }
   selected.value = next;
   wantsSuggestion.value = false;
+  wantsIdle.value = false;
   invalidateDraft();
 }
 // Keep the admitted job for explicit readback, never the answer or its
@@ -715,7 +763,15 @@ defineExpose({ prepare, invalidateDraft });
           @change="choose(service.name, $event)"
         />{{ service.name }}</label
       >
-      <label v-if="selected.length === 1">
+      <label v-if="idleTarget"
+        ><input
+          id="local-ai-opt-in-tcp-idle"
+          v-model="wantsIdle"
+          type="checkbox"
+          @change="invalidateDraft"
+        />{{ idleText[0] }} · {{ idleTarget.before }} s</label
+      >
+      <label v-else-if="selected.length === 1">
         <input
           id="local-ai-opt-in-service-suggestion"
           v-model="wantsSuggestion"
@@ -814,7 +870,13 @@ defineExpose({ prepare, invalidateDraft });
         :disabled="!!pending || suggestionBlocked || !handoffSuggestion"
         @click="reviewSuggestionFromAnswer"
       >
-        {{ suggestionText[1] }}: <bdi>{{ suggestion.name }}</bdi>
+        <template v-if="suggestion.kind === 'service.set-tcp-idle'"
+          >{{ idleText[1] }}: <bdi>{{ suggestion.name }}</bdi> ·
+          {{ idleTarget?.before }} s → {{ suggestion.seconds }} s</template
+        >
+        <template v-else
+          >{{ suggestionText[1] }}: <bdi>{{ suggestion.name }}</bdi></template
+        >
       </button>
     </section>
   </section>

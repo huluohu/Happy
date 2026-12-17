@@ -19,7 +19,6 @@ import {
   assistantServiceSelectable,
   resolveAssistantService,
   resolveAssistantServiceStatus,
-  type ServiceIntent,
   type AssistantServiceMutation,
   assistantServiceInverse,
   assistantSameApprovedTCPIdle,
@@ -3043,7 +3042,17 @@ function localAICurrent(): LocalAIContext | null {
 const localAIContext = computed(localAICurrent);
 const localAIServices = computed(() =>
   stateReadStatus.value === "current" && localAIContext.value
-    ? state.value.services.map((s) => ({ name: s.name }))
+    ? state.value.services.map((s) => ({
+        name: s.name,
+        ...(assistantLocalProxyOwner() &&
+        state.value.canWrite === true &&
+        !state.value.writeBlocked &&
+        state.value.appliedVersion === state.value.version &&
+        state.value.runtime?.[s.name] === "stopped" &&
+        assistantTCPIdleAllowed(s)
+          ? { idle: s.tcpIdleSeconds || 60 }
+          : {}),
+      }))
     : [],
 );
 const localAITransport: typeof sendLocalAIRequest = async (
@@ -7616,9 +7625,10 @@ function reviewAssistantServiceReversal() {
   }
   requestAssistantService(intent, true);
 }
-function reviewLocalAIStopSuggestion(
-  intent: ServiceIntent,
+function reviewLocalAIServiceSuggestion(
+  intent: AssistantServiceMutation,
   context: LocalAIContext,
+  before?: number,
 ): boolean {
   const live = localAICurrent();
   if (
@@ -7626,8 +7636,14 @@ function reviewLocalAIStopSuggestion(
     !localAILiveActive() ||
     state.value.canWrite !== true ||
     state.value.writeBlocked ||
-    intent.kind !== "service.set-enabled" ||
-    intent.enabled !== false ||
+    (intent.kind === "service.set-tcp-idle"
+      ? before === undefined ||
+        !localAIServices.value.some(
+          (s) => s.name === intent.name && s.idle === before,
+        )
+      : intent.kind !== "service.set-enabled" ||
+        intent.enabled !== false ||
+        before !== undefined) ||
     live.owner !== context.owner ||
     live.session !== context.session ||
     live.configVersion !== context.configVersion ||
@@ -11954,7 +11970,7 @@ onUnmounted(() => {
           @pending="localAIPending = $event"
           @ready="localAIReady = $event"
           :suggestion-blocked="mutationHeld || stateReadStatus !== 'current'"
-          :handoff-suggestion="reviewLocalAIStopSuggestion"
+          :handoff-suggestion="reviewLocalAIServiceSuggestion"
           @unauthorized="onError(new APIError('unauthorized'))"
         />
         <CloudAIConsent
