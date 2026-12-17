@@ -104,72 +104,24 @@ reports `installed_initialization_required` and leaves Happy stopped with boot
 disabled. The installer does not create a password policy, credentials or an
 owner, nor grant restoration authority.
 
-Before starting, identify the release selected by this installation, not the
-newest name in `/opt/happy/releases` and not a command found on `PATH`. The
-install command's result reports the transaction and status, not the
-release directory. The release review provides the approved manifest for
-the exact archive. If you need to read those fields from your copy, use
-the same independently checksum-verified `$BUNDLE` that passed the helper
-receiver and preflight above. Send only `manifest.json` to standard output;
-do not extract archive paths:
+Before first owner setup, use the exact reviewed installer helper as the
+authorized administrator to identify the currently selected fresh install.
+This verifies the same approved archive, installed release and systemd
+selection without starting Happy or inspecting owner data:
 
 ```sh
-tar --extract --to-stdout --gzip --file "$BUNDLE" -- manifest.json
+"$PRIVATE_DIR/happy-native" review-first-owner \
+  --bundle "$BUNDLE" --bundle-sha256 "$BUNDLE_SHA256"
 ```
 
-Use the approved manifest's `releaseId` as `APPROVED_RELEASE_ID` and the
-`sha256` from its single `files` entry whose `path` is exactly `happy`
-as `PRODUCT_SHA256`. Neither is the archive checksum or the helper checksum.
-Keep the independently approved `HELPER_SHA256`. If the manifest or the
-approval is unavailable or inconsistent, stop. As the authorized
-administrator, compare the approved values to the installed receipt and
-selected activation:
-
-```sh
-/usr/bin/python3 -IBS - "$APPROVED_RELEASE_ID" "$PRODUCT_SHA256" "$HELPER_SHA256" <<'PY'
-import hashlib, json, re, sys
-from pathlib import Path
-
-def load(name):
-    with Path(name).open(encoding="utf-8") as file:
-        return json.load(file)
-
-try:
-    name, product, helper = sys.argv[1:]
-    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or ".." in name
-        or not all(re.fullmatch("[a-f0-9]{64}", pin) for pin in (product, helper))):
-        raise ValueError()
-    receipt = load("/var/lib/happy-native/receipt.json")
-    selected = load("/opt/happy/activation.json")
-    release = receipt["release"]
-    directory = Path("/opt/happy/releases") / (name + "-" + product[:16])
-    if (receipt["retainedData"] is not False or selected["state"] != "selected"
-        or receipt["installID"] != selected["installID"]
-        or release["releaseID"] != name or release["binarySHA256"] != product
-        or release["helperSHA256"] != helper or Path(release["directory"]) != directory
-        or any(release[key] != selected[key] for key in
-               ("releaseID", "binarySHA256", "helperSHA256", "manifestSHA256"))
-        or receipt["unitSHA256"] != selected["unitSHA256"]):
-        raise ValueError()
-    binary = directory / "happy"
-    if not binary.is_file() or binary.resolve(strict=True) != binary:
-        raise ValueError()
-    with binary.open("rb") as file:
-        if hashlib.file_digest(file, "sha256").hexdigest() != product:
-            raise ValueError()
-except (OSError, KeyError, TypeError, ValueError):
-    sys.exit("Selected Happy release is not the reviewed fresh installation.")
-print(f"ABSOLUTE_RELEASE={directory}")
-PY
-```
-
-Continue only on success. Carry just the printed absolute directory to the
-dedicated service user's terminal as `ABSOLUTE_RELEASE`; do not copy the
-private installation receipt or evaluate the output as shell code. This
-check identifies the already selected build; it does not start or approve
-anything. For a portable or already enrolled installation, keep its own
-established executable and data paths rather than using these first-install
-commands.
+Require exit 0 and `status: stopped_fresh_install_reviewed`. Use the
+`serviceUser` in the result. Set `ABSOLUTE_RELEASE` to the parent of its
+`binary` path and `PRODUCT_SHA256` to its `binarySHA256`. Do not substitute
+a program from `PATH`, evaluate the output as shell code or continue after an
+unconfirmed observation. Keep the installation stopped and boot disabled.
+This verifies a fresh installation's selection, not that an owner is absent
+or that you may overwrite existing state. For portable or already enrolled
+installations, keep the established executable and data paths.
 
 As the dedicated service user, while Happy remains stopped and boot disabled,
 [import the independently approved first password policy](password-policy.md#import-a-first-policy-from-an-offline-linux-package)

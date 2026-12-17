@@ -43,6 +43,7 @@ var usage = []struct{ name, args, detail string }{
 	{"diagnose", "", "Read controller observations without changing service state."},
 	{"reconcile", "--transaction ID", "Read the transaction and available settlement actions."},
 	{"settle", "--transaction ID --action ACTION", "Choose only an allowed action: finish-install, finish-uninstall, restore-old-selection, complete-ready, stop-selected, start-selected or leave-stopped.\nOnly finish-install accepts [--bundle FILE --bundle-sha256 SHA256]."},
+	{"review-first-owner", "--bundle FILE --bundle-sha256 HASH", "Check the approved release is selected in a stopped fresh installation with boot disabled. Does not inspect or initialize owner data."},
 	{"check-management-tls", "", "Check the stopped installation's private loopback TLS certificate and CA. Does not enable HTTPS or start the service."},
 	{"check-enrolled-media", "[--registration-sha256 SHA256]", "Verify the enrolled external folder store of an already stopped installation. Supply the independently retained registrationSHA256 from folders-enroll to require that exact registration. Read-only; not disk identity, restore approval or a boot guarantee."},
 	{"backup-app", "", "Back up application data only when stopped and boot-disabled. Mounted user files are excluded."},

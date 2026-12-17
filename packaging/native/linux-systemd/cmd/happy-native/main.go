@@ -51,7 +51,7 @@ func parseCommand(args []string) (command, error) {
 		f.StringVar(&c.ReuseRetained, "reuse-retained", "", "")
 	case "start":
 		f.BoolVar(&c.EnableAtBoot, "enable-at-boot", false, "")
-	case "upgrade":
+	case "upgrade", "review-first-owner":
 		bundle()
 	case "reconcile":
 		f.StringVar(&c.TransactionID, "transaction", "", "")
@@ -113,7 +113,7 @@ func parseCommand(args []string) (command, error) {
 		if c.Bundle == "" || c.Pin == "" || c.ServiceUser == "" || (c.ReuseRetained != "" && !validCLIIdentifier(c.ReuseRetained)) {
 			return c, bad
 		}
-	case "upgrade":
+	case "upgrade", "review-first-owner":
 		if c.Bundle == "" || c.Pin == "" {
 			return c, bad
 		}
@@ -248,6 +248,13 @@ func run(args []string, out io.Writer) int {
 			fmt.Fprintln(out, `{"status":"refused","code":"bundle_verification_failed"}`)
 			return 2
 		}
+	}
+	if c.Name == "review-first-owner" {
+		report, err := native.ReviewFirstOwner(ctx, h, verified)
+		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
+			return 5
+		}
+		return commandExitCode(native.Outcome{}, err)
 	}
 	switch c.Name {
 	case "uninstall":
