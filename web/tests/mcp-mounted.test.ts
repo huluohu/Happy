@@ -88,6 +88,8 @@ function setup(opts: any = {}) {
         (opts.failAfterExecute && calls.some((c) => c.action === "execute")))
     )
       throw Error("unavailable");
+    if (action === "list" && opts.waitList)
+      await new Promise((r) => (release = r));
     if (action === "list")
       return {
         processId,
@@ -1208,6 +1210,186 @@ test("mounted inventory dates the active observation and refresh shows revoked s
       x.mounted.app.unmount();
     }
   }
+});
+
+test("an unconfirmed same-grant revoke does not destroy its one-time credential", async (t) => {
+  const x = setup();
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const earlierCopy = x.host.id("mcp-copy");
+  const before = x.calls.length;
+  await click(x.host.id("mcp-revoke-" + grant));
+  assert.ok(!x.host.nodes().some((n) => n.props.id === "mcp-secret"));
+  await click(earlierCopy);
+  assert.equal(x.copied.length, 0, "hidden credentials cannot be copied");
+  const cancel = x.host
+    .nodes()
+    .find((n) => n.type === "button" && n.text?.includes("Cancel"));
+  assert.ok(cancel);
+  await click(cancel);
+  assert.ok(
+    x.host.nodes().some((n) => n.props.id === "mcp-secret"),
+    "an unsent revoke must preserve the original usable credential",
+  );
+  await click(x.host.id("mcp-copy"));
+  assert.equal(x.copied.length, 1);
+  assert.equal(
+    x.calls.length,
+    before,
+    "review, cancel and copying are all local here",
+  );
+});
+
+for (const ending of [
+  "confirmed",
+  "lost",
+  "expired",
+  "identity",
+  "replacement",
+]) {
+  test(
+    "withheld credential observes the original revoke and authority: " + ending,
+    async (t) => {
+      let wall = 0;
+      class ReviewClock extends Date {
+        static now() {
+          return wall;
+        }
+      }
+      const x = setup({
+        observedAt: "2098-12-31T23:59:59.997Z",
+        revokeError: ending === "lost" ? "connection_unknown" : undefined,
+        globals: {
+          performance: { now: () => 0 },
+          Date: ReviewClock,
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+        },
+      });
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      await execute(x);
+      const oldCopy = x.host.id("mcp-copy");
+      if (ending === "replacement") {
+        const a = {
+          id: grant,
+          planId: id,
+          names: ["alpha"],
+          expires: expiry,
+          configVersion: 4,
+          status: "active",
+        };
+        const b = {
+          ...a,
+          id: "7".repeat(48),
+          planId: "6".repeat(48),
+          names: ["beta"],
+        };
+        x.setItems([a, b]);
+        await click(x.host.id("mcp-refresh"));
+      }
+      await click(x.host.id("mcp-revoke-" + grant));
+      const reviewNode = x.host.id("mcp-review");
+      const cancel = x.host
+        .nodes()
+        .find(
+          (n) =>
+            reviewNode.contains(n) &&
+            n.type === "button" &&
+            n.text?.includes("Cancel"),
+        );
+      const oldConfirm = x.host
+        .nodes()
+        .find(
+          (n) =>
+            reviewNode.contains(n) &&
+            n.type === "button" &&
+            n.props.class === "danger",
+        );
+      assert.ok(cancel && oldConfirm);
+      assert.ok(
+        !text(x).includes(x.credential.token),
+        "the same-grant review withholds the credential",
+      );
+      const before = x.calls.length;
+      if (ending === "confirmed" || ending === "lost") {
+        await click(oldConfirm);
+        const observed = x.calls.slice(before).map((entry) => entry.action);
+        assert.deepEqual(
+          observed,
+          ending === "lost" ? ["list", "revoke"] : ["list", "revoke", "list"],
+        );
+        assert.equal(
+          x.recoveries.at(-1)?.pending?.grant.id,
+          ending === "lost" ? grant : undefined,
+        );
+      } else if (ending === "expired") {
+        wall = 127; // Deliberately do not run the expiry timer before cancelling.
+        await click(cancel);
+        assert.equal(x.calls.length, before);
+      } else if (ending === "identity") {
+        x.mounted.props.context = {
+          ...x.mounted.props.context,
+          identityVersion: 2,
+          session: "8".repeat(64),
+        };
+        await flush();
+        await click(cancel);
+        await click(oldConfirm);
+        assert.ok(
+          x.calls.slice(before).every((entry) => entry.action === "list"),
+        );
+      } else {
+        await click(cancel);
+        await click(x.host.id("mcp-revoke-" + "7".repeat(48)));
+        await click(oldConfirm);
+        assert.equal(
+          x.calls.length,
+          before,
+          "a detached confirmation cannot revoke a different current grant",
+        );
+        assert.ok(text(x).includes("beta"));
+        return;
+      }
+      assert.ok(!text(x).includes(x.credential.token));
+      await click(oldCopy);
+      assert.equal(x.copied.length, 0);
+      assert.ok(!JSON.stringify(x.calls).includes(x.credential.token));
+      assert.ok(!JSON.stringify(x.recoveries).includes(x.credential.token));
+    },
+  );
+}
+
+test("a delayed same-grant revoke preflight cannot submit after owner authority is withheld", async (t) => {
+  const opts = { waitList: false };
+  const x = setup(opts);
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const oldCopy = x.host.id("mcp-copy");
+  await click(x.host.id("mcp-revoke-" + grant));
+  opts.waitList = true;
+  const before = x.calls.length;
+  const attempt = execute(x);
+  await flush();
+  assert.equal(x.calls.at(-1)?.action, "list");
+  assert.ok(!text(x).includes(x.credential.token));
+  x.mounted.props.blocked = true;
+  await flush();
+  x.mounted.props.blocked = false;
+  opts.waitList = false;
+  x.resolve();
+  await attempt;
+  await flush();
+  assert.deepEqual(
+    x.calls.slice(before).map((entry) => entry.action),
+    ["list"],
+  );
+  assert.equal(x.recoveries.at(-1), null);
+  assert.ok(!text(x).includes(x.credential.token));
+  await click(oldCopy);
+  assert.equal(x.copied.length, 0);
 });
 
 test("cancelling an unrelated revoke review preserves the current uncollected connector", async (t) => {

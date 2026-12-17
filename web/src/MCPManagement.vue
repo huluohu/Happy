@@ -108,6 +108,30 @@ let alive = true,
   reviewGeneration = 0,
   secretGeneration = 0;
 const owner = computed(() => props.state.canManageMCPGrants === true);
+const credentialWithheld = computed(
+  () =>
+    !!secret.value &&
+    [approval.revokeGrant, reduction.revokeGrant].some(
+      (grant) => grant?.id === secret.value?.grantId,
+    ),
+);
+const renderedReview = ref(0);
+const reviewActions = computed(() => {
+  const epoch = renderedReview.value;
+  const target = reviewer.value;
+  const plan = target.review;
+  const grant = target.revokeGrant;
+  const same = () =>
+    renderedReview.value === epoch &&
+    target === reviewer.value &&
+    target.review === plan &&
+    target.revokeGrant === grant;
+  return {
+    execute: () => (same() ? execute() : undefined),
+    cancel: () => (same() ? cancel() : undefined),
+  };
+});
+
 const externalPanel = ref<InstanceType<typeof ExternalMCPPanel>>();
 function prepareAssistantRead() {
   return (
@@ -426,6 +450,7 @@ function deliveredCredentialRetired(value: MCPList): boolean {
 async function read() {
   if (!current() || reading.value || busy.value) return;
   const s = capture();
+  retireElapsedCredential();
   // A manual refresh supersedes the prior observation even when a
   // concurrent owner state read makes its replacement unusable.
   list.value = null;
@@ -516,6 +541,7 @@ async function preview() {
       return;
     }
     approval.preview(plan);
+    renderedReview.value++;
     await nextTick();
     if (valid(s) && focusEpoch === epoch)
       document.getElementById("mcp-review")?.focus();
@@ -550,9 +576,10 @@ function canRevoke(item: MCPGrant) {
 }
 function prepareRevoke(item: MCPGrant) {
   if (!canRevoke(item)) return;
-  // Reviewing a different grant cannot consume this one-time credential.
-  if (secret.value?.grantId === item.id) clearSecret();
+  // Reviewing only withholds a matching credential; no revocation has
+  // been sent, and there is no server route to reissue this one-time value.
   (approval.unknown ? reduction : approval).revoke(item);
+  renderedReview.value++;
   error.value = false;
   notice.value = "";
   const s = capture(),
@@ -570,7 +597,8 @@ async function cancel() {
     plan = target.review;
   busy.value = true;
   // Cancelling retires local confirmation even if the server does not
-  // acknowledge cleanup. Preserve the transport error without restoring it.
+  // acknowledge cleanup. Never reveal a withheld credential past its expiry.
+  retireElapsedCredential();
   target.invalidate();
   emit("pending", true);
   try {
@@ -660,7 +688,10 @@ async function execute() {
     target.dispatch(key, process);
     // The active row was observed before this revoke. Once dispatched it
     // cannot answer a later service lookup, even if the receipt is lost.
-    if (grant) list.value = null;
+    if (grant) {
+      if (secret.value?.grantId === grant.id) clearSecret();
+      list.value = null;
+    }
     dispatched = true;
     publish();
   };
@@ -782,12 +813,15 @@ async function execute() {
     report(e, s);
   } finally {
     if (owns(s)) {
+      retireElapsedCredential();
       busy.value = false;
       emit("pending", false);
       await finishReceiptView(
         l,
         s,
-        secret.value ? "mcp-credential" : "mcp-heading",
+        secret.value && !credentialWithheld.value
+          ? "mcp-credential"
+          : "mcp-heading",
         refreshNeeded,
       );
     }
@@ -848,7 +882,13 @@ async function check(extra = false) {
   }
 }
 async function copyCredential() {
-  if (!current() || !secret.value || copying.value || retireElapsedCredential())
+  if (
+    !current() ||
+    !secret.value ||
+    copying.value ||
+    retireElapsedCredential() ||
+    credentialWithheld.value
+  )
     return;
   const value = secret.value.serialized,
     seq = secretGeneration,
@@ -872,7 +912,7 @@ async function copyCredential() {
   }
 }
 async function discard() {
-  if (!current() || copying.value) return;
+  if (!current() || copying.value || credentialWithheld.value) return;
   const s = capture(),
     l = lease("mcp-secret");
   clearSecret();
@@ -1071,6 +1111,7 @@ onUnmounted(() => {
       </form>
       <ApprovalReview
         v-if="reviewer.canExecute"
+        :key="renderedReview"
         review-id="mcp-review"
         :locale="locale"
         :busy="busy || blocked || state.writeBlocked"
@@ -1079,8 +1120,8 @@ onUnmounted(() => {
         :version="context.configVersion"
         :execute-label="reviewer.review ? copy.create : copy.revoke"
         :intent="reviewer.review ? undefined : 'danger'"
-        @execute="execute"
-        @cancel="cancel"
+        :onExecute="reviewActions.execute"
+        :onCancel="reviewActions.cancel"
       >
         <template #impact
           ><p data-orb-avoid>
@@ -1181,7 +1222,7 @@ onUnmounted(() => {
         </ul>
       </details>
       <section
-        v-if="secret"
+        v-if="secret && !credentialWithheld"
         id="mcp-secret"
         class="surface"
         aria-labelledby="mcp-credential"
