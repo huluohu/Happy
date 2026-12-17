@@ -151,7 +151,7 @@ def install(root, project, port, image, *, apply=False, resume_start=False, chec
             (not apply and not resume_start and not (check_owner_status and check_owner_login)))
     require(re.fullmatch(MOUNT.PROJECT, project) and re.fullmatch(IMAGE, image) and 1024 <= port <= 65535)
     require(expect_tcp_rule is None or check_owner_login)
-    base = root / "docker-compose.yml"
+    base = root / "docker/compose/source.yml"
     require(os.pathsep not in str(base) and "\n" not in str(base) and "\r" not in str(base))
     volume = project + "_happy_data"
     require(re.fullmatch(MOUNT.VOLUME, volume))

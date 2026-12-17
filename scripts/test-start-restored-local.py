@@ -203,7 +203,8 @@ class RestoreStart(unittest.TestCase):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(output), patch.object(self.mod.MOUNT.time, "sleep") as wait:
             work = Path(tmp)
-            for name in ("docker-compose.yml", "docker-compose.restore.yml"):
+            (work / "docker/compose/compat").mkdir(parents=True)
+            for name in ("docker/compose/source.yml", "docker/compose/compat/restore.yml"):
                 shutil.copyfile(ROOT / name, work / name)
             if archive_fault is not None:
                 options.archive = str(work / "fixture.tar.gz")

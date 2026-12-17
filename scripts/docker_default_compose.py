@@ -4,7 +4,7 @@ import re
 
 def default_compose_argv(root, project):
     assert re.fullmatch(r'happy-docker-test-[a-f0-9]{12}', project), 'not an owned fixture project'
-    return ['docker', 'compose', '-p', project, '-f', str(root / 'docker-compose.yml')]
+    return ['docker', 'compose', '--project-directory', str(root), '-p', project, '-f', str(root / 'docker/compose/source.yml')]
 
 
 def check_default_config(config, project, port):

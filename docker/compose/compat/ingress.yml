@@ -1,4 +1,4 @@
-# Explicit opt-in. Combine with docker-compose.yml AND network-demo.yml.
+# Explicit opt-in. Combine with docker/compose/source.yml AND network-demo.yml.
 # This publishes only a host loopback business port; not the management API.
 services:
   happy:

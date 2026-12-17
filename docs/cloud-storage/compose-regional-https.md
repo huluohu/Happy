@@ -4,7 +4,7 @@
 
 1. 先按默认 Compose 完成首位管理员登记、备份、升级或恢复，再停下该默认项目（不删数据卷）。默认升级和启动恢复工具仍核对单数据卷。已切到 HTTPS 配置的项目，可用后面的冷备入口先备份。保留备份和原镜像以便回退。
 2. 在数据卷和项目目录之外新建专用 HAPPY_REGIONAL_INPUT 绝对目录，提前配置成容器运行用户（默认 UID 10001）所有、权限 0700。放入仅容器用户可读的 management-tls.json（0600，[格式说明](../native-management-https.md)）及只含公开 CA 的 ca.pem。证书必须覆盖 localhost。为各网盘单独放入 0600 的官方应用密钥文件；容器侧变量只指向 /run/happy-cloud/ 下对应文件，不写密钥文本。恢复时另行准备这些私有输入，不把它们复制进 Happy 数据卷。
-3. 选择不与宿主及其他容器重叠的私有 HAPPY_REGIONAL_MANAGEMENT_CIDR，用同一项目名和 HAPPY_PORT 继续。保留首装或恢复生成的固定镜像／卷配置。额外合并 docker-compose.regional-https.yml，先执行 docker compose config -q，再 docker compose up -d --no-build --wait。不要使用删除数据卷的参数。只在受信任本机打开 https://localhost:<端口>。切换前处理旧 Compose 网络，不能沿用与配置不匹配的子网。
+3. 选择不与宿主及其他容器重叠的私有 HAPPY_REGIONAL_MANAGEMENT_CIDR，用同一项目名和 HAPPY_PORT 继续。保留首装或恢复生成的固定镜像／卷配置。仅针对已获核准的旧区域配置：从根目录将 docker/compose/compat/regional-https.yml 叠加到 docker/compose/source.yml；所有 Compose 命令显式指定 --project-directory "$PWD"，先执行 docker compose config -q，再 docker compose up -d --no-build --wait。不要使用删除数据卷的参数。只在受信任本机打开 https://localhost:<端口>。切换前处理旧 Compose 网络，不能沿用与配置不匹配的子网。
 4. 未配置的平台保持关闭。单独核对各平台是否允许为这套程序登记 HTTPS 回调。Google Picker、百度和 Dropbox 各需官方应用配置。此配置不启用 Dropbox 写入、OneDrive 原生配置或后台同步，也不是网盘真账号验收。
 
 离线试装包的验收以随包《Compose-验收范围.md》为准，不能代替真实网盘账号、NAS 或 OpenWrt 的验证。

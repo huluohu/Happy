@@ -15,9 +15,9 @@ python3 docker/enroll-google-upload-journal.py /private/happy-google-journal YOU
 保存输出绑定值，与原目录一起记录。值不是 Google 凭据，不可用其他目录重新生成该值作为恢复手段。设置 `HAPPY_GOOGLE_DRIVE_COMPOSE_JOURNAL` 为原目录、`HAPPY_GOOGLE_DRIVE_COMPOSE_UPLOAD_BINDING` 为原绑定值。按顺序合并三个 Compose 文件，沿用原项目名：
 
 ```sh
-export COMPOSE_FILE=docker-compose.yml:docker-compose.regional-https.yml:docker-compose.google-upload.yml
-docker compose config -q
-docker compose up -d --wait
+export COMPOSE_FILE=docker/compose/source.yml:docker/compose/compat/regional-https.yml:docker/compose/compat/google-upload.yml
+docker compose --project-directory "$PWD" config -q
+docker compose --project-directory "$PWD" up -d --wait
 ```
 
 每次只允许一个进程持有原日志。丢失、另建、复制替换、改成只读、改文件夹或换应用 ID 时，不得强行开启写入。先退回区域只读配置。替换、手动编辑或删除记录会丢失判断历史；不要对记录目录做普通文件级回滚或拷贝恢复。宿主或文件系统迁移改变原目录身份时，写入会停用，不能把另一份目录视为等价。修改只读配置和上传配置前先停止原实例，不要并行运行。

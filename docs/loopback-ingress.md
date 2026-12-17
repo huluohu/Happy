@@ -10,8 +10,8 @@
 
 ```sh
 python3 scripts/check-ingress-profile.py
-docker compose --profile loopback-ingress -f docker-compose.yml -f docker-compose.network-demo.yml -f docker-compose.ingress.yml build
-docker compose --profile loopback-ingress -f docker-compose.yml -f docker-compose.network-demo.yml -f docker-compose.ingress.yml up -d --wait
+docker compose --profile loopback-ingress --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/network-demo.yml -f docker/compose/compat/ingress.yml build
+docker compose --profile loopback-ingress --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/network-demo.yml -f docker/compose/compat/ingress.yml up -d --wait
 ```
 
 预检是只读配置/版本检查，不创建资源或批准业务。启动适配器也不会批准服务；后续须在Happy界面预览并确认。适配器无管理API/管理凭据/数据卷，只从固定入口连接Happy固定地址；不是绕过账户/审批的第二控制面。

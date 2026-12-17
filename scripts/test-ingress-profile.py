@@ -15,9 +15,9 @@ class IngressProfileTests(unittest.TestCase):
     def setUpClass(cls):
         root = Path(__file__).resolve().parent.parent
         env = dict(os.environ, HAPPY_PORT='16666', HAPPY_INGRESS_PORT='18085')
-        cls.config = json.loads(subprocess.check_output(['docker','compose','--profile','loopback-ingress',
-            '-f',str(root/'docker-compose.yml'),'-f',str(root/'docker-compose.network-demo.yml'),
-            '-f',str(root/'docker-compose.ingress.yml'),'config','--format','json'],env=env,timeout=30))
+        cls.config = json.loads(subprocess.check_output(['docker','compose','--project-directory',str(root),'--profile','loopback-ingress',
+            '-f',str(root/'docker/compose/source.yml'),'-f',str(root/'docker/compose/compat/network-demo.yml'),
+            '-f',str(root/'docker/compose/compat/ingress.yml'),'config','--format','json'],env=env,timeout=30))
 
     def test_real_reviewed_profile_is_accepted(self):
         validate(self.config)

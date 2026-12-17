@@ -6,10 +6,10 @@
 
 - 将现有数据、审批、证书输入、保险库和记录放在一个专用绝对路径下。容器内外使用**相同路径**，保留既有审批引用。不挂载家目录，也不在环境变量或 Compose 中填写密钥。停止使用同一数据或资料的其他 Happy 实例。
 - 专用根、数据目录为 `10001:10001`、0700；私有文件为 0600，不用符号链接。在根下新建同属主属组的 0600 文件 `.happy-acme-root`，只写一行 `happy-private-acme-v1`。标记不授予续签权限。
-- 使用你控制的、无外网且不发布端口的网络空间；可用以下独立 Compose。镜像须已在本机、已核验且提供 `/bin/busybox`。
+- 使用你控制的、无外网且不发布端口的网络空间；可用以下独立 Compose（从仓库根目录运行；已有部署保持原工作目录及项目名）。镜像须已在本机、已核验且提供 `/bin/busybox`。
 
 ```sh
-docker compose -f docker-compose.acme-namespace.yml up -d
+docker compose --project-directory "$PWD" -f docker/standalone/acme/namespace.yml up -d
 ```
 
 将持有者镜像 ID 放入 `HAPPY_ACME_NAMESPACE_IMAGE`。操作者可给自有 CA、上游和验证客户端设置 `--network container:happy-acme-loopback`；Happy 不会接管它们。

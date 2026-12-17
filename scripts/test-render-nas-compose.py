@@ -121,9 +121,10 @@ class RenderNASCompose(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             copied = pathlib.Path(temp)
             (copied / 'scripts').mkdir()
+            (copied / 'docker/compose').mkdir(parents=True)
             shutil.copy(ROOT / 'scripts/render-nas-compose.py', copied / 'scripts')
-            source = (ROOT / 'docker-compose.yml').read_text()
-            (copied / 'docker-compose.yml').write_text(
+            source = (ROOT / 'docker/compose/source.yml').read_text()
+            (copied / 'docker/compose/source.yml').write_text(
                 source.replace('127.0.0.1:', '0.0.0.0:')
             )
             result = render('--revision', REVISION, '--arch', 'amd64', root=copied)

@@ -30,7 +30,7 @@ PAYLOAD = (
 )
 
 
-PACKAGE_INPUTS = (*PAYLOAD, "docker-compose.yml", "scripts/render-nas-compose.py",
+PACKAGE_INPUTS = (*PAYLOAD, "docker/compose/source.yml", "scripts/render-nas-compose.py",
                   "scripts/package-nas-trial.py")
 
 
@@ -264,7 +264,8 @@ def package(args):
     with tempfile.TemporaryDirectory(prefix="happy-qnap-render-") as render_root:
         directory = Path(render_root)
         (directory / "scripts").mkdir()
-        for name in ("docker-compose.yml", "scripts/render-nas-compose.py"):
+        (directory / "docker/compose").mkdir(parents=True)
+        for name in ("docker/compose/source.yml", "scripts/render-nas-compose.py"):
             (directory / name).write_bytes(committed[name])
         renderer = [sys.executable, "-B", str(directory / "scripts/render-nas-compose.py"),
                     "--revision", args.revision, "--arch", args.arch, "--port", str(args.port)]

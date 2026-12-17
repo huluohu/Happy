@@ -7,7 +7,10 @@ mode=
 if [ "$#" -gt 1 ]; then fail 'usage: enroll-regional-files.sh [--check]'; fi
 if [ "$#" -eq 1 ]; then [ "$1" = --check ] || fail 'usage: enroll-regional-files.sh [--check]'; mode=$1; fi
 cd "$(dirname "$0")/.."
-container=$(docker compose ps --all --quiet happy) || fail folders_instance_lookup_failed
+# Legacy single-volume helpers do not select the Hub project automatically.
+: "${COMPOSE_FILE:=$PWD/docker/compose/source.yml}"
+export COMPOSE_FILE
+container=$(docker compose --project-directory "$PWD" ps --all --quiet happy) || fail folders_instance_lookup_failed
 case "$container" in ''|*[!a-f0-9]*) fail folders_needs_one_existing_instance;; esac
 [ "${#container}" -eq 64 ] || fail folders_needs_one_existing_instance
 inspect() { docker container inspect --format '{{.Id}}|{{.Image}}|{{.State.Running}}|{{.State.StartedAt}}' "$container"; }
@@ -19,7 +22,7 @@ image=${rest%%|*}
 hash=${image#sha256:}
 case "$hash" in ''|*[!a-f0-9]*) fail folders_requires_pinned_image;; esac
 [ "${#hash}" -eq 64 ] || fail folders_requires_pinned_image
-[ "$(docker compose ps --all --quiet happy)" = "$container" ] && [ "$(inspect)" = "$captured" ] || fail folders_source_changed
+[ "$(docker compose --project-directory "$PWD" ps --all --quiet happy)" = "$container" ] && [ "$(inspect)" = "$captured" ] || fail folders_source_changed
 if [ "$mode" = --check ]; then
   printf '%s\n' 'Stopped regional project and mount layout verified; no changes.'
   exit 0

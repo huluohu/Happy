@@ -90,7 +90,7 @@ class ComposeRestoreOrchestration(unittest.TestCase):
                     script = Path(argv[2])
                     self.assertEqual(script, scratch / "operator-upgrade/docker/upgrade-local.py")
                     copied_root = script.parent.parent
-                    self.assertTrue((copied_root / "docker-compose.yml").is_file())
+                    self.assertTrue((copied_root / "docker/compose/source.yml").is_file())
                     self.assertEqual(script.with_name("install-local.py").read_bytes(),
                                      (self.ROOT / "docker/install-local.py").read_bytes())
                     self.assertEqual(argv[3:],
@@ -139,8 +139,8 @@ class ComposeRestoreOrchestration(unittest.TestCase):
                     if argv[:2] == ['docker', 'compose']:
                         self.assertEqual(extra_env, {'HAPPY_RESTORE_VOLUME': volume,
                                                      'HAPPY_RESTORE_IMAGE': self.IMAGE, 'HAPPY_PORT': '23456'})
-                        self.assertNotEqual(argv[3], self.SOURCE_PROJECT)
-                        self.assertEqual(argv[8:], ['down', '--remove-orphans'])
+                        self.assertNotEqual(argv[5], self.SOURCE_PROJECT)
+                        self.assertEqual(argv[10:], ['down', '--remove-orphans'])
                         calls.append('down')
                         return b''
                     if argv[:3] == ['docker', 'volume', 'inspect']:

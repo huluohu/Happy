@@ -32,7 +32,7 @@ class PackageNASTrial(unittest.TestCase):
         self.output = self.archive.parent / "Happy-QNAP-x86_64-Preview.zip"
         self.builder = self.archive.parent / 'source'
         self.builder.mkdir()
-        for relative in ('THIRD_PARTY_NOTICES.md', 'docker-compose.yml',
+        for relative in ('THIRD_PARTY_NOTICES.md', 'docker/compose/source.yml',
                          'docker/receive-private-file.sh', 'docker/verify-nas-engine.py',
                          'docker/verify-nas-runtime.py', 'docker/verify-restore-mount.py',
                          'docs/password-policy.md', 'scripts/verify-nas-image.py',

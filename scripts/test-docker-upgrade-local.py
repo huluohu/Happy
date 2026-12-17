@@ -83,7 +83,8 @@ class UpgradeLocal(unittest.TestCase):
             root = Path(tmp)
             parser = os.environ.get("HAPPY_COMPOSE_PARSER")
             if parser:
-                shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
+                (root / "docker/compose").mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / "docker/compose/source.yml", root / "docker/compose/source.yml")
 
             pin = root / f"docker-compose.local-{PROJECT}.yml"
             def expected_pin(image):
@@ -104,7 +105,7 @@ class UpgradeLocal(unittest.TestCase):
             def parsed_pin():
                 result = subprocess.run(
                     [parser, "--project-directory", str(root), "-p", PROJECT, "-f",
-                     str(root / "docker-compose.yml"), "-f", str(pin), "config", "--format", "json"],
+                     str(root / "docker/compose/source.yml"), "-f", str(pin), "config", "--format", "json"],
                     env={"PATH": os.defpath, "COMPOSE_DISABLE_ENV_FILE": "1", "HAPPY_PORT": str(PORT)},
                     check=True, capture_output=True, text=True, timeout=15,
                 )
@@ -219,7 +220,7 @@ class UpgradeLocal(unittest.TestCase):
                     return OLD + "\n"
                 if argv[:2] == ["sh", str(root / "docker/cold-backup.sh")]:
                     calls.append("backup")
-                    self.assertEqual(env["COMPOSE_FILE"], str(root / "docker-compose.yml"))
+                    self.assertEqual(env["COMPOSE_FILE"], str(root / "docker/compose/source.yml"))
                     state["status"] = "exited" if fault != "backup-still-running" else "running"
                     state["changed"] = fault == "source-mount-changed"
                     if fault == "pin-changed-after-backup":
@@ -231,7 +232,7 @@ class UpgradeLocal(unittest.TestCase):
                         archive.unlink()
                     return f"Private cold archive: {archive}\nSHA-256: {active_digest}\nCaptured instance remains stopped.\n"
                 if argv[:2] == ["docker", "compose"]:
-                    self.assertIn(str(root / "docker-compose.yml"), argv)
+                    self.assertIn(str(root / "docker/compose/source.yml"), argv)
                     commands = [word for word in argv if word in ("ps", "config", "create", "start")]
                     self.assertEqual(len(commands), 1)
                     cmd = commands[0]

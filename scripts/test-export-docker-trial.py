@@ -251,7 +251,8 @@ class ExportContract(unittest.TestCase):
         self.assertEqual(len(stages), 2, 'test the two actual generated executable stages')
         self.log.unlink()
         (self.output / 'docker').mkdir(exist_ok=True)
-        for source in ('docker-compose.yml', 'docker/install-local.py', 'docker/local-image-pin.py', 'docker/verify-restore-mount.py'):
+        for source in ('docker/compose/source.yml', 'docker/install-local.py', 'docker/local-image-pin.py', 'docker/verify-restore-mount.py'):
+            (self.output / source).parent.mkdir(parents=True, exist_ok=True)
             (self.output / source).write_text('mock-source')
         for name in ('docker', 'sha256sum', 'git', 'python3'):
             binary = self.root / name
@@ -308,7 +309,7 @@ class ExportContract(unittest.TestCase):
         stage = self.generated_stages()[1]
         inspect = ['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}}', IMAGE_ID]
         head = ['git', 'rev-parse', '--verify', 'HEAD']
-        files = ('docker-compose.yml', 'docker/install-local.py', 'docker/local-image-pin.py',
+        files = ('docker/compose/source.yml', 'docker/install-local.py', 'docker/local-image-pin.py',
                  'docker/verify-restore-mount.py')
         clean = [cmd for path in files for cmd in (
             ['git', 'hash-object', '--no-filters', '--', path], ['git', 'rev-parse', '--verify', 'HEAD:' + path])]
@@ -333,7 +334,7 @@ class ExportContract(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, mode == '', result.stderr.decode())
                 if mode == '':
                     self.assertEqual((self.output / 'retained-compose-file').read_text(),
-                                     'docker-compose.yml:docker-compose.local-happy-trial.yml')
+                                     'docker/compose/source.yml:docker-compose.local-happy-trial.yml')
                     self.assertEqual((self.output / 'created-image').read_text(), IMAGE_ID)
                     self.assertEqual((self.output / 'retained-docker-env').read_text(), '')
 
@@ -343,7 +344,7 @@ class ExportContract(unittest.TestCase):
             return subprocess.check_output([shutil.which('git'), *args], cwd=self.output).strip().decode()
 
         git('init', '-q')
-        git('add', 'docker-compose.yml', 'docker')
+        git('add', 'docker/compose/source.yml', 'docker')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
             'commit', '-qm', 'owned fixture')
         stage = stage.replace(REVISION, git('rev-parse', 'HEAD'))

@@ -15,6 +15,9 @@ for option do
   esac
 done
 cd "$(dirname "$0")/.."
+# Legacy single-volume helpers do not select the Hub project automatically.
+: "${COMPOSE_FILE:=$PWD/docker/compose/source.yml}"
+export COMPOSE_FILE
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 command -v python3 >/dev/null && command -v sha256sum >/dev/null ||
   fail backup_requires_python3_and_sha256sum
@@ -22,7 +25,7 @@ command -v python3 >/dev/null && command -v sha256sum >/dev/null ||
 if [ "$regional" = true ] && [ ! -r docker/archive-regional-data.py ]; then
   fail backup_regional_archiver_unavailable
 fi
-container=$(docker compose ps --all --quiet happy) || fail backup_instance_lookup_failed
+container=$(docker compose --project-directory "$PWD" ps --all --quiet happy) || fail backup_instance_lookup_failed
 case "$container" in ''|*[!a-f0-9]*) fail backup_requires_one_existing_instance;; esac
 [ "${#container}" -eq 64 ] || fail backup_requires_one_existing_instance
 if [ "${HAPPY_BACKUP_EXPECT_CONTAINER+x}" = x ]; then

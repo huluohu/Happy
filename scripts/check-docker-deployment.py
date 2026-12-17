@@ -184,9 +184,9 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             config['services']['happy']['networks'] = {'default': {'ipv4_address': '172.30.89.2'}, 'business': {'ipv4_address': '172.30.88.2'}, 'ingress_transport': {'ipv4_address': '172.30.86.2'}}
             config['services']['ingress'] = {'image': project + '-ingress:local', 'pull_policy': 'never', 'platform': 'linux/' + architecture}
         override.write_text(json.dumps(config))
-        compose = ['docker', 'compose', '-p', project, '-f', str(root / 'docker-compose.yml'), '-f', str(override)]
+        compose = ['docker', 'compose', '--project-directory', str(root), '-p', project, '-f', str(root / 'docker/compose/source.yml'), '-f', str(override)]
         if args.loopback_ingress:
-            compose = ['docker', 'compose', '--profile', 'loopback-ingress', '-p', project, '-f', str(root / 'docker-compose.yml'), '-f', str(root / 'docker-compose.network-demo.yml'), '-f', str(root / 'docker-compose.ingress.yml'), '-f', str(override)]
+            compose = ['docker', 'compose', '--project-directory', str(root), '--profile', 'loopback-ingress', '-p', project, '-f', str(root / 'docker/compose/source.yml'), '-f', str(root / 'docker/compose/compat/network-demo.yml'), '-f', str(root / 'docker/compose/compat/ingress.yml'), '-f', str(override)]
     def dc(*arguments, data=None, timeout=120):
         return execute(compose + list(arguments), data, timeout)
     cold_archive = []
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         if args.verify_cold_restore:
             from docker_upgrade_cold_restore import capture_upgrade_backup
             cold_archive.append(capture_upgrade_backup(
-                execute, root, Path(temporary), (root / 'docker-compose.yml', override), project,
+                execute, root, Path(temporary), (root / 'docker/compose/source.yml', override), project,
             ))
         config['services']['happy']['image'] = args.image
         pending = override.with_suffix('.pending')

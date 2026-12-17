@@ -54,7 +54,7 @@ class Hub(unittest.TestCase):
             reference = IMAGE.replace("/happy@", "/"+name+"@")
             with self.subTest(reference=reference):
                 _, settings = app["selection"](reference, "arm64", PROJECT, MEDIA)
-                self.assertEqual(settings["HAPPY_HUB_IMAGE"], reference)
+                self.assertEqual(settings["HAPPY_HUB_REPOSITORY"] + "@sha256:" + settings["HAPPY_HUB_INDEX"], reference)
         for name in ("happy___home", "happy-__home", "happy..home", "extra/happy", "x"*248):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 app["selection"](IMAGE.replace("/happy@", "/"+name+"@"), "amd64", PROJECT, MEDIA)
@@ -273,6 +273,41 @@ class Hub(unittest.TestCase):
                 app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), True, run)
             if var:
                 self.assertFalse(events)
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_single_hub_model_preserves_legacy_project_and_service_hash(self):
+        # Exact former Hub overlay, combined with the relocated, unchanged source template.
+        # There is no second managed file; this fixture exists only inside a private temp dir.
+        old = """services:
+  happy:
+    build: !reset null
+    image: ${HAPPY_HUB_IMAGE:?Expected a reviewed Docker Hub index digest}
+    platform: linux/${HAPPY_HUB_ARCH:?Expected amd64 or arm64}
+    pull_policy: never
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "old.yml"
+            overlay.write_text(old)
+            for arch in ("amd64", "arm64"):
+                for port in ("16666", "18923"):
+                    with self.subTest(arch=arch, port=port):
+                        argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
+                        self.assertEqual(argv.count("-f"), 1)
+                        env = {k: v for k, v in os.environ.items() if not k.startswith(("HAPPY_", "COMPOSE_"))}
+                        env.update(settings, HAPPY_HUB_IMAGE=IMAGE, HAPPY_COMPOSE_MODE="happy-storage-template",
+                                   HAPPY_PORT=port, HAPPY_STORAGE_SUBNET="172.30.93.0/24")
+                        prefix = [os.environ["HAPPY_COMPOSE_PARSER"], "--project-directory", str(ROOT)]
+                        old_args = ["-p", PROJECT, "-f", str(ROOT / "docker/compose/source.yml"), "-f", str(overlay)]
+                        for flags in (("--format", "json"), ("--hash", "happy")):
+                            before = subprocess.check_output([*prefix, *old_args, "config", *flags], cwd=ROOT, env=env, timeout=10)
+                            after = subprocess.check_output([*prefix, *argv[1:], "config", *flags], cwd=ROOT, env=env, timeout=10)
+                            self.assertEqual(before, after)
+                        for key in ("HAPPY_HUB_REPOSITORY", "HAPPY_HUB_INDEX", "HAPPY_STORAGE_DIR"):
+                            absent = {k: v for k, v in env.items() if k != key}
+                            refused = subprocess.run([*prefix, *argv[1:], "config", "--quiet"], cwd=ROOT, env=absent,
+                                                     timeout=10, capture_output=True)
+                            self.assertNotEqual(refused.returncode, 0)
+                            self.assertIn(key.encode(), refused.stderr)
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
     def test_real_render_and_drift(self):
@@ -581,8 +616,8 @@ class Hub(unittest.TestCase):
             override = Path(tmp) / "pin.yml"
             for arch in ("amd64", "arm64"):
                 override.write_bytes(service(ID, arch))
-                raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], "-p", PROJECT,
-                    "-f", str(ROOT / "docker-compose.yml"), "-f", str(override), "config", "--format", "json"],
+                raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], "--project-directory", str(ROOT), "-p", PROJECT,
+                    "-f", str(ROOT / "docker/compose/source.yml"), "-f", str(override), "config", "--format", "json"],
                     env={"COMPOSE_DISABLE_ENV_FILE": "1"}, timeout=10)
                 svc = json.loads(raw)["services"]["happy"]
                 self.assertEqual((svc["image"], svc["platform"], svc["pull_policy"]), (ID, "linux/"+arch, "never"))

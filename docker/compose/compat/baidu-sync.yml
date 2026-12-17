@@ -1,5 +1,5 @@
-# Linux bridge + host-owned callback socket. Use with docker-compose.yml only.
-# Opt-in add-only sync. Use with docker-compose.yml only, not with other Baidu overrides.
+# Linux bridge + host-owned callback socket. Use with docker/compose/source.yml only.
+# Opt-in add-only sync. Use with docker/compose/source.yml only, not with other Baidu overrides.
 services:
   happy:
     command:

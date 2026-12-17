@@ -1,4 +1,4 @@
-# Explicit local-only profile. Default docker-compose.yml stays unchanged.
+# Explicit local-only profile. Default docker/compose/source.yml stays unchanged.
 services:
   happy:
     command:

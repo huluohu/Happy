@@ -57,10 +57,11 @@ python3 docker/upgrade-local.py --source-container <原容器完整ID> --image s
 ## 独立文件目录（可选，仍用这份 Compose）
 
 使用预构建镜像时，按本节准备目录和证书后，先[核对并加载归档](docker-prebuilt.md)，按下文「用已加载的本地镜像启动」完成双挂载核对后才能导入私有输入。
-默认安装不变。要给**新文件夹库**使用独立文件盘，先准备已存在的专用目录；
+这是源码或已有离线镜像实例的兼容流程，不是普通 Hub 首装。要给**新文件夹库**使用独立文件盘，先准备已存在的专用目录；
 目录归容器运行账号 `10001:10001` 所有，权限为 `0700`。在同一 Compose 目录的 `.env` 配置：
 
 ```dotenv
+COMPOSE_FILE=docker/compose/source.yml
 HAPPY_COMPOSE_MODE=happy-storage-template
 HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 ```
@@ -70,7 +71,7 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 默认专用网络为 `172.30.92.0/24`，只有与现有网络冲突时才用 `HAPPY_STORAGE_SUBNET`
 显式选择另一段私有网段。管理端仍只发布到主机回环地址。
 
-首次启用此模式时，保持服务停止；仅源码安装先执行 `docker compose build`。将签给 `localhost` 的管理证书和私钥以 JSON
+首次启用此模式时，保持服务停止；仅源码安装先执行 `docker compose --project-directory "$PWD" build`。将签给 `localhost` 的管理证书和私钥以 JSON
 （字段 `certificatePEM`、`privateKeyPEM`，最多 96 KiB）保存为 `management-tls.json`，
 将对应可信 CA 保存为 `management-ca.pem`（最多 1 MiB）。在主机的私有目录中准备两份文件，
 权限均为 `0600`。**预构建镜像不要执行下面的导入循环**，请改走[离线首装](docker-prebuilt.md)。源码安装将下面的 `/your/private` 换成该目录，不要把私钥放入项目或用户文件盘：
@@ -82,7 +83,7 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
   for name in management-tls.json management-ca.pem; do
     file="/your/private/$name"
     expected=$(sha256sum < "$file") || exit 1
-    docker compose run --rm --no-deps -T --entrypoint /bin/sh happy \
+    docker compose --project-directory "$PWD" run --rm --no-deps -T --entrypoint /bin/sh happy \
       -c "$receiver" -- "$name" "${expected%% *}" < "$file" || exit 1
   done
 )
@@ -110,9 +111,9 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
   file=/your/private/owner-input.json
   expected=$(sha256sum < "$file") || exit 1
   { printf '%s' "${expected%% *}" && cat "$file"; } |
-    docker compose run --rm --no-deps -T --entrypoint /bin/sh happy \
+    docker compose --project-directory "$PWD" run --rm --no-deps -T --entrypoint /bin/sh happy \
       -c "$receiver" -- owner-input.json --sha256-stdin || exit 1
-  docker compose run --rm --no-deps -it happy folders-enroll \
+  docker compose --project-directory "$PWD" run --rm --no-deps -it happy folders-enroll \
     --data=/var/lib/happy --media-root=/var/lib/happy-storage \
     --owner-input=/var/lib/happy/owner-input.json
 )
@@ -128,7 +129,7 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 ### 已登记独立文件库的本地镜像升级
 
 使用 Linux 主机本地 Docker、上面这份 Compose 的标准项目镜像，以及一个与两处数据目录分开的
-私有备份目录（权限 `0700`）。先从 `docker compose ps --quiet happy` 取得原实例，再用
+私有备份目录（权限 `0700`）。先从 `docker compose --project-directory "$PWD" ps --quiet happy` 取得原实例，再用
 `docker container inspect --format '{{.Id}}' <容器ID>` 取得完整 ID。不要先覆盖目前的
 `<项目名>-happy:latest`；将新镜像预先放在另一个本地标签下。
 
@@ -164,7 +165,7 @@ python3 docker/upgrade-storage-local.py --source-container "$SOURCE_ID" \
 ```
 
 该模式只接受两份标准覆盖文件和已加载的完整镜像 ID，不改任何标签。成功升级后，日常命令
-改用 `-f docker-compose.yml -f "$TARGET_PIN"`，保留旧镜像、旧覆盖文件和备份。
+改用 `--project-directory "$PWD" -f docker/compose/source.yml -f "$TARGET_PIN"`，保留旧镜像、旧覆盖文件和备份。
 脚本只比对本地覆盖文件、镜像与部署，不代替两版发行清单的独立核验。
 
 不加 `--apply` 只核对部署结构，不会停止原容器或备份。即使输出 `storage_upgrade_ready`，
@@ -228,7 +229,7 @@ v1 记录仍可做默认检查，但不能用于此核对。缺少启动记录�
 
 ## 按同一版本的 Linux 原生程序分发 Docker 镜像
 
-普通 `docker compose build` 从源码编译。若需让镜像里的 Happy 与 Linux 发行包逐字一致，
+兼容模板上的 `docker compose --project-directory "$PWD" -f docker/compose/source.yml build` 从源码编译。若需让镜像里的 Happy 与 Linux 发行包逐字一致，
 请在**干净的同一份 Git 检出**中完成 `sh scripts/package.sh "$VERSION"` 后，保留
 `bin/packages` 下的原生程序和构建记录。使用已配置的 Buildx，在仓库根目录运行：
 
@@ -363,7 +364,7 @@ _happy_split_checked() (
       "$EXPECTED_STORAGE_DIR" "$IMAGE_ID" "$APPROVED_PAIR_SHA256" "$ARCH" </dev/null
   }
   checked=$(verify_target) || exit 1
-  compose=(docker --host "${checked%% *}" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
+  compose=(docker --host "${checked%% *}" compose -p "$PROJECT" --project-directory "$PWD" -f docker/compose/source.yml -f "$PIN")
   "${compose[@]}" config --format json </dev/null |
     python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
       --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \

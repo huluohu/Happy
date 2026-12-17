@@ -102,7 +102,7 @@ def upgrade(root, project, port, source, image, *, apply=False, restart_source_o
     # explicit independently mounted library uses paired recovery, not this
     # script's single-volume backup/recreate path.
     require(os.getenv("HAPPY_COMPOSE_MODE", "happy-loopback-template") in ("", "happy-loopback-template"))
-    base = root / "docker-compose.yml"
+    base = root / "docker/compose/source.yml"
     require(os.pathsep not in str(base) and "\n" not in str(base) and "\r" not in str(base))
     volume = project + "_happy_data"
     require(re.fullmatch(MOUNT.VOLUME, volume))

@@ -7,7 +7,7 @@
 1. 确认当前 Compose 项目、原数据卷和授权目录都正确。在原项目运行以下命令取得数据卷指纹，不要为备份副本重新生成：
 
    ```sh
-   docker compose -f docker-compose.yml -f docker-compose.baidu-local-relay.yml \
+   docker compose --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/baidu-local-relay.yml \
      exec -T happy /usr/local/bin/happy baidu-compose-data-fingerprint /var/lib/happy
    ```
 
@@ -15,7 +15,7 @@
 3. 用同一项目名、原 `happy_data` 和本机回调助手，把只读覆盖文件换成手动上传覆盖文件：
 
    ```sh
-   docker compose -f docker-compose.yml -f docker-compose.baidu-manual-upload.yml up -d --wait
+   docker compose --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/baidu-manual-upload.yml up -d --wait
    ```
 
 重新授权后，选文件、预览目标路径，再确认。**若结果未确认，先用「核对网盘上的同名文件」比对；不要重传或清空记录。** 恢复到另一数据卷时，移除配置中的三个写入字段，再用只读覆盖文件启动。不要用新指纹让备份副本接管旧记录。

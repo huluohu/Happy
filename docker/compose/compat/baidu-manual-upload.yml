@@ -1,5 +1,5 @@
-# Linux bridge + host-owned callback socket. Use with docker-compose.yml only.
-# Does not publish the OAuth callback port or enable Baidu writes.
+# Linux bridge + host-owned callback socket. Use with docker/compose/source.yml only.
+# Opt-in manual add-only upload. Use with docker/compose/source.yml, not the read-only override.
 services:
   happy:
     command:
@@ -21,6 +21,8 @@ services:
       - /run/happy-cloud/baidu.json
       - -baidu-compose-relay
       - /run/happy-baidu-callback
+      - -baidu-compose-manual-pin
+      - ${HAPPY_BAIDU_DATA_FINGERPRINT:?pin the original data volume}
     volumes:
       - type: bind
         source: ${HAPPY_REGIONAL_INPUT:?provide the existing private profile directory}
@@ -31,6 +33,11 @@ services:
       - type: bind
         source: ${HAPPY_BAIDU_RELAY_DIR:?provide a separate private socket directory}
         target: /run/happy-baidu-callback
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HAPPY_BAIDU_JOURNAL_DIR:?provide the original private upload journal}
+        target: /run/happy-baidu-journal
         bind:
           create_host_path: false
     healthcheck:

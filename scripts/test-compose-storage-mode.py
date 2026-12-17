@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-CANDIDATE = ROOT / "docker-compose.yml"
+CANDIDATE = ROOT / "docker/compose/source.yml"
 PROJECT = "happy-layout-test"
 
 
@@ -24,7 +24,7 @@ def render(storage=None, *, unconfigured=False, override=None, port="16666", sub
         env["HAPPY_STORAGE_SUBNET"] = subnet
     executable = os.getenv("HAPPY_COMPOSE_PARSER")
     launcher = [executable] if executable else ["docker", "compose"]
-    command = launcher + ["-p", PROJECT, "-f", str(CANDIDATE)]
+    command = launcher + ["--project-directory", str(ROOT), "-p", PROJECT, "-f", str(CANDIDATE)]
     if override is not None:
         command += ["-f", str(override)]
     return json.loads(subprocess.check_output(

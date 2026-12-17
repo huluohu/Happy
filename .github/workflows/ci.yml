@@ -137,7 +137,15 @@ jobs:
         with:
           go-version-file: .go-version
           cache: false
-      - run: docker compose config -q
+      - run: docker compose --project-directory "$PWD" -f docker/compose/source.yml config -q
+      - name: Keep the Hub single-file model and existing project equivalent
+        run: |
+          parser="$RUNNER_TEMP/happy-compose-parser"
+          printf '%s\n' '#!/bin/sh' 'exec docker compose "$@"' > "$parser"
+          chmod 700 "$parser"
+          export HAPPY_COMPOSE_PARSER="$parser"
+          python3 -IB scripts/test-docker-hub-install.py
+          python3 -IB scripts/test-docker-hub-review.py
       - name: Restricted ingress profile and supported runtime preflight
         run: |
           python3 scripts/test-ingress-profile.py

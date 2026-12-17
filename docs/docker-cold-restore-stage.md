@@ -34,7 +34,7 @@ python3 docker/restore-cold-volume.py /private/backup/happy-volume.ABC123 \
 ```sh
 compose_restore() {
   HAPPY_RESTORE_VOLUME="$VERIFIED_NEW_VOLUME" HAPPY_RESTORE_IMAGE="$VERIFIED_IMAGE_ID" HAPPY_PORT=26666 \
-    docker compose -p happy-restore-check -f docker-compose.yml -f docker-compose.restore.yml "$@"
+    docker compose -p happy-restore-check --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/restore.yml "$@"
 }
 check_mount() {
   python3 docker/verify-restore-mount.py \

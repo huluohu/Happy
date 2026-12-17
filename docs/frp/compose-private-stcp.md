@@ -19,14 +19,14 @@ HAPPY_FRP_VISITOR_CREDENTIALS=/私有目录/visitor
 HAPPY_FRP_TARGET_PORT=17443
 ```
 
-3. 在仓库根目录用一个独立项目启用：
+3. 在仓库根目录运行。已有部署请保留原项目名（示例为 `happy-frp`）、原私有环境文件和现有数据路径，不要用大喜主项目名：
 
 ```sh
-docker compose --env-file /私有目录/frp.env -p happy-frp \
-  -f docker-compose.frp-private.yml config -q
+docker compose --project-directory "$PWD" --env-file /私有目录/frp.env -p happy-frp \
+  -f docker/standalone/frp/private.yml config -q
 
-docker compose --env-file /私有目录/frp.env -p happy-frp \
-  -f docker-compose.frp-private.yml up -d --no-build
+docker compose --project-directory "$PWD" --env-file /私有目录/frp.env -p happy-frp \
+  -f docker/standalone/frp/private.yml up -d --no-build
 ```
 
 目标服务必须在连接端的网络命名空间监听 `127.0.0.1:17443`（或所选端口）。访问程序必须在访客的网络命名空间连 `127.0.0.1:17444`。可通过自己的短 Compose 补充文件给可信目标和访问程序分别设 `network_mode: service:frp-connector` 和 `network_mode: service:frp-visitor`，不要给它们挂入 FRP 凭据目录。共享网络命名空间的程序拥有对应角色的回环访问能力，只接入你信任的程序。不能从宿主机、普通桥接容器或其他局域网设备直接访问这两个端口。

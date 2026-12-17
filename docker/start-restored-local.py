@@ -66,8 +66,8 @@ def start_restored(root, args, *, apply=False, resume_start=False, check_owner_s
         require(re.fullmatch(pattern, value))
     require(1 <= args.port <= 65535 and args.source_volume != args.restore_volume)
     require(not check_owner_login or args.port >= 1024)
-    base = root / "docker-compose.yml"
-    restore = root / "docker-compose.restore.yml"
+    base = root / "docker/compose/source.yml"
+    restore = root / "docker/compose/compat/restore.yml"
     env = {key: value for key, value in os.environ.items() if not key.startswith("COMPOSE_")}
     env.update(COMPOSE_PROJECT_NAME=args.project, COMPOSE_DISABLE_ENV_FILE="1", HAPPY_PORT=str(args.port),
                HAPPY_RESTORE_VOLUME=args.restore_volume, HAPPY_RESTORE_IMAGE=args.image)

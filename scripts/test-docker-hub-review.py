@@ -284,7 +284,7 @@ class Review(unittest.TestCase):
             if op[0] == 'compose':
                 if op[-1] == 'happy' and 'ps' in op: return CID.encode()
                 self.assertEqual(op[-3:], ['config', '--format', 'json'])
-                ref = env['HAPPY_HUB_IMAGE']
+                ref = (env['HAPPY_HUB_REPOSITORY'] + '@sha256:' + env['HAPPY_HUB_INDEX'])
                 model = json.loads(wire(models[ref]))
                 if fault == 'render' and ref == new[0]: model['services']['happy']['build'] = {}
                 return wire(model)
@@ -367,7 +367,7 @@ class Review(unittest.TestCase):
                     return b''
                 if op[:1] == ['compose'] and 'create' in op:
                     self.assertEqual(op[-6:], ['create', '--no-build', '--pull', 'never', '--force-recreate', 'happy'])
-                    self.assertEqual(env['HAPPY_HUB_IMAGE'], new[0])
+                    self.assertEqual((env['HAPPY_HUB_REPOSITORY'] + '@sha256:' + env['HAPPY_HUB_INDEX']), new[0])
                     effects.append('create')
                     if issue == 'damaged':
                         archive, = vault.glob('happy-pair.*/media.tgz')

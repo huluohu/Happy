@@ -1,6 +1,6 @@
 # 受控业务网络预览（private-v1）
 
-本阶段在原 Docker 预览基础上增加按服务批准的私网 IPv4 TCP、UDP、HTTP 反代。原 `docker-compose.yml` 保持原样；新版 Dockerfile 将运行底座升级为固定摘要的 Debian13，Node/Go构建摘要保持锁定；没有全局“允许所有网络”开关，不会自动发布业务端口。27 模块与其他平台计划不变。
+本阶段在原 Docker 预览基础上增加按服务批准的私网 IPv4 TCP、UDP、HTTP 反代。兼容源码模板 `docker/compose/source.yml` 的服务模型不变；新版 Dockerfile 将运行底座升级为固定摘要的 Debian13，Node/Go构建摘要保持锁定；没有全局“允许所有网络”开关，不会自动发布业务端口。27 模块与其他平台计划不变。
 
 ## 配置与审批
 
@@ -23,8 +23,8 @@
 以下为**操作者自行选择执行**的部署示例，开发验收不替你执行生产变更。先检查业务网 `172.30.88.0/24` 与管理网 `172.30.89.0/24` 是否和现有网络冲突；如冲突，统一改 IPAM、静态 IP、管理启动策略和服务策略。两网必须分离。
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.network-demo.yml config
-docker compose -f docker-compose.yml -f docker-compose.network-demo.yml up -d --build
+docker compose --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/network-demo.yml config
+docker compose --project-directory "$PWD" -f docker/compose/source.yml -f docker/compose/compat/network-demo.yml up -d --build
 ```
 
 覆盖文件为 Happy 增加 internal 业务桥，固定地址 `172.30.88.2`；将管理桥明确为 `172.30.89.0/24`、Happy 管理 IP 为 `172.30.89.2`，仍只把管理端口发布到宿主 `127.0.0.1`。新增 `-container-management-network 172.30.89.0/24` 在 HTTP 解析前检查实际 socket 的本地目的与远端来源：两端都须在管理网，或两端都为精确回环健康检查。伪造 Host/Origin 不会授权业务网来源。管理监听虽为 Docker 映射保持通配，业务网连接会在 HTTP 处理前被关闭；这不是宿主防火墙。

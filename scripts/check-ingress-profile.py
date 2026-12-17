@@ -22,9 +22,9 @@ def main():
         config = json.loads(raw)
     else:
         root = Path(__file__).resolve().parent.parent
-        config = json.loads(output(['docker','compose','--profile','loopback-ingress',
-            '-f',str(root/'docker-compose.yml'),'-f',str(root/'docker-compose.network-demo.yml'),
-            '-f',str(root/'docker-compose.ingress.yml'),'config','--format','json']))
+        config = json.loads(output(['docker','compose','--project-directory',str(root),'--profile','loopback-ingress',
+            '-f',str(root/'docker/compose/source.yml'),'-f',str(root/'docker/compose/compat/network-demo.yml'),
+            '-f',str(root/'docker/compose/compat/ingress.yml'),'config','--format','json']))
     validate(config)
     if args.stdin:
         print('PASS: reviewed fixed loopback profile configuration only; Docker runtime not checked, no application approval granted')

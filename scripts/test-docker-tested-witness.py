@@ -57,8 +57,8 @@ class FakeWitness:
             }])
         if argv[:2] != ["docker", "compose"]:
             raise AssertionError(argv)
-        self.project = argv[3]
-        command = argv[6 if self.exact_default else 8]
+        self.project = argv[5]
+        command = argv[8 if self.exact_default else 10]
         if command == "config" and "--format" in argv and self.exact_default:
             port = kwargs["env"]["HAPPY_PORT"]
             return self.result({"services": {"happy": {
@@ -176,8 +176,8 @@ class WitnessBoundary(unittest.TestCase):
         self.assertTrue(fake.cleaned)
         for cmd in fake.calls:
             if cmd[:2] == ["docker", "compose"]:
-                self.assertEqual(cmd[4:6], ["-f", str(ENTRY.parent.parent / "docker-compose.yml")])
-                self.assertNotEqual(cmd[6], "-f")
+                self.assertEqual(cmd[6:8], ["-f", str(ENTRY.parent.parent / "docker/compose/source.yml")])
+                self.assertNotEqual(cmd[8], "-f")
         for stage in (2, 3, 4):
             with self.subTest(stage=stage):
                 self.exercise(f"image{stage}", (ValueError, "exact tested image"),

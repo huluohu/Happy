@@ -615,7 +615,7 @@ def upgrade(args, *, execute=run, hub=None):
               "HAPPY_STORAGE_SUBNET": subnet, "HAPPY_PORT": port}
     ambient_matches(wanted)
     env.update(wanted, COMPOSE_DISABLE_ENV_FILE="1", COMPOSE_PROJECT_NAME=project)
-    compose = ["compose", "--project-directory", str(ROOT), "-p", project, "-f", str(ROOT / "docker-compose.yml")]
+    compose = ["compose", "--project-directory", str(ROOT), "-p", project, "-f", str(ROOT / "docker/compose/source.yml")]
     tag = project + "-happy:latest"
     old_image = old["Image"]
     source_pin, target_pin = getattr(args, "source_pin", None), getattr(args, "target_pin", None)

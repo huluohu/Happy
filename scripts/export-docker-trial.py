@@ -119,7 +119,7 @@ trial_project=happy-trial
 [ "$(git rev-parse --verify HEAD)" = "{args.revision}" ] &&
 [ -d docker ] && [ ! -L docker ] &&
 (
-  for trial_source in docker-compose.yml docker/install-local.py docker/local-image-pin.py docker/verify-restore-mount.py; do
+  for trial_source in docker/compose/source.yml docker/install-local.py docker/local-image-pin.py docker/verify-restore-mount.py; do
     [ -f "$trial_source" ] && [ ! -L "$trial_source" ] &&
     trial_actual="$(git hash-object --no-filters -- "$trial_source")" &&
     trial_expected="$(git rev-parse --verify "HEAD:$trial_source")" &&
@@ -135,7 +135,7 @@ unset COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR &&
 export HAPPY_COMPOSE_MODE=happy-loopback-template HAPPY_PORT=16666 COMPOSE_DISABLE_ENV_FILE=1 &&
 DOCKER_HOST="$trial_socket" python3 docker/install-local.py --project "$trial_project" --port 16666 --image "{expected_id}" &&
 DOCKER_HOST="$trial_socket" python3 docker/install-local.py --project "$trial_project" --port 16666 --image "{expected_id}" --apply &&
-export COMPOSE_PROJECT_NAME="$trial_project" COMPOSE_FILE="docker-compose.yml:docker-compose.local-${{trial_project}}.yml"
+export COMPOSE_PROJECT_NAME="$trial_project" COMPOSE_FILE="docker/compose/source.yml:docker-compose.local-${{trial_project}}.yml"
 ```
 
 Stop on any error. If apply was interrupted, inspect the saved installation

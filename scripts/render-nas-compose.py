@@ -105,7 +105,7 @@ def main():
         prefix = '/volumeN/shared-folder' if args.target == 'synology' else '/share'
         parser.error(f'storage directory must be a dedicated absolute child of {prefix} with canonical path components')
     try:
-        with (ROOT / 'docker-compose.yml').open('rb') as source:
+        with (ROOT / 'docker/compose/source.yml').open('rb') as source:
             raw = source.read(4097)
     except OSError:
         parser.error('cannot read reviewed default Compose')

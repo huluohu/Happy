@@ -1,4 +1,4 @@
-# Third overlay, after docker-compose.yml and docker-compose.regional-https.yml.
+# Third overlay, after docker/compose/source.yml and docker/compose/compat/regional-https.yml.
 # This dedicated journal is never mounted by the default/read-only profiles.
 services:
   happy:

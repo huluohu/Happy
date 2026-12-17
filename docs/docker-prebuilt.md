@@ -37,8 +37,8 @@ happy_load() {
   python3 -IB scripts/pin-docker-native.py --pair "$PAIR_DIR/docker-pair.json" \
     --pair-sha256 "$APPROVED_PAIR_SHA256" --revision "$SOURCE_COMMIT" \
     --repository huluohu/Happy --arch "$ARCH" --image "$IMAGE_ID" --output "$PIN" || return 1
-  docker --host "$happy_socket" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN" config --quiet || return 1
-  happy_compose=(docker --host "$happy_socket" compose -p "$PROJECT" -f docker-compose.yml -f "$PIN")
+  docker --host "$happy_socket" compose -p "$PROJECT" --project-directory "$PWD" -f docker/compose/source.yml -f "$PIN" config --quiet || return 1
+  happy_compose=(docker --host "$happy_socket" compose -p "$PROJECT" --project-directory "$PWD" -f docker/compose/source.yml -f "$PIN")
 }
 happy_load && printf '已核对本地镜像及配置：%s\n' "$IMAGE_ID"
 ```

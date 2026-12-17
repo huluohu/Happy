@@ -33,7 +33,7 @@ class ExactDefaultComposeTest(unittest.TestCase):
     def test_exact_default_is_the_only_compose_file(self):
         root = Path("/fixture")
         self.assertEqual(default_compose_argv(root, PROJECT),
-                         ["docker", "compose", "-p", PROJECT, "-f", "/fixture/docker-compose.yml"])
+                         ["docker", "compose", "--project-directory", "/fixture", "-p", PROJECT, "-f", "/fixture/docker/compose/source.yml"])
         with self.assertRaises(AssertionError):
             default_compose_argv(root, "not-disposable")
 

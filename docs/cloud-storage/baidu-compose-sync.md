@@ -1,11 +1,11 @@
 # 百度网盘：Compose 定时补齐
 
-默认部署和只读配置都不启用上传。仅需单文件上传时，保留手动上传配置。需要定时上传或定时双向补齐时，使用独立的 `docker-compose.baidu-sync.yml` 配置，不与其他百度覆盖文件叠加。
+默认部署和只读配置都不启用上传。仅需单文件上传时，保留手动上传配置。需要定时上传或定时双向补齐时，使用独立的 `docker/compose/compat/baidu-sync.yml` 配置，不与其他百度覆盖文件叠加。
 
 ## 启用
 
 1. 按[手动上传配置](baidu-compose-upload.md)准备本机 HTTPS 管理台、回调、独立上传记录和原数据卷指纹。继续使用同一数据卷与同一原始上传记录，不要为已有任务重新初始化记录。
-2. 把原命令中的 `docker-compose.baidu-manual-upload.yml` 换成 `docker-compose.baidu-sync.yml`。
+2. 把原命令中的 `docker/compose/compat/baidu-manual-upload.yml` 换成 `docker/compose/compat/baidu-sync.yml`。
 3. 在管理台重新授权指定的百度目录，临时选定本地目录时先点「核对网盘账号与目录」，再于 2 分钟内手动启动定时上传或定时双向补齐。核对不会启动任务。保存目录配对不会启动任务。
 
 ## 停止与恢复

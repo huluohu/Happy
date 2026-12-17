@@ -274,8 +274,9 @@ class InstallLocal(unittest.TestCase):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(output):
             root = Path(work)
-            shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
-            base = root / "docker-compose.yml"
+            (root / "docker/compose").mkdir(parents=True)
+            shutil.copyfile(ROOT / "docker/compose/source.yml", root / "docker/compose/source.yml")
+            base = root / "docker/compose/source.yml"
             def render_options():
                 original = "      - happy_data:/var/lib/happy"
                 source = base.read_text()

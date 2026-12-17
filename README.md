@@ -26,25 +26,14 @@
 ## 快速试用
 
 - **Linux 原生**：按[原生版手册](docs/native-operator-guide.md)选择便携版或 systemd 版，不需要 Docker。
-- **Docker 分发**：见 [Docker 快速启动](#docker-快速启动)，可用 Docker Hub、离线镜像或源码。
+- **Docker 分发**：见 [Docker 快速启动](#docker-快速启动)，默认使用 Docker Hub 的单份部署文件。
 - **OpenWrt 原生**：查[构建与兼容说明](packaging/native/openwrt-procd/README.md)。25.12 APK 是新部署的主线；24.10 IPK/opkg 仅供旧固件兼容，[上游已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)，不建议新部署。正式发布后，从对应 Release 选择匹配固件和架构的软件源，先独立核对签名公钥。
 
 ### Docker 快速启动
 
-`main` 是开发预览。Linux 全新安装请三选一：
+`main` 是开发预览。正式镜像发布后，普通用户使用根目录唯一的 `docker-compose.yml`，按 **[Docker Hub 首装](docs/docker-hub-install.md)** 用对应 [GitHub Release](https://github.com/huluohu/Happy/releases) 的完整镜像摘要安装一次即可。应用数据与用户文件分别持久化；到 Happy 管理台配置和启用功能，不为每个功能加一份 Compose。尚无已发布索引时，不要猜镜像名或使用 `latest`。
 
-- **[Docker Hub 首装](docs/docker-hub-install.md)**：从 [GitHub Releases](https://github.com/huluohu/Happy/releases) 复制对应版本和完整双架构索引引用（`@sha256:…`）。无需构建，配置和账号用应用卷，用户文件另挂目录。没有已发布的索引就选其他方式。
-- **[离线首装](docs/docker-prebuilt.md)**：已有两份架构归档和配套清单时，核对后加载本机架构，不拉取、不构建。
-- **[从源码构建](docs/docker.md)**：仅此方式使用下方命令。在完整源码目录运行，默认单卷，需要 Docker Engine 28.0+、Compose v2.24.4+。
-
-已有 Hub 实例只做[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要运行下方命令。
-
-```sh
-docker compose build
-docker compose up -d --wait
-```
-
-在 Docker 主机打开 <http://127.0.0.1:16666>。没有默认密码，按 [首次管理员初始化](docs/docker.md#首次管理员初始化) 登记账号。默认配置将管理端绑定到主机回环地址，不要直接暴露到公网。[旧版 Docker 的端口限制](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)另见官方说明。
+已有 Hub 实例按[更新与核对](docs/docker-advanced.md#docker-hub-更新前核对)操作，不重新建户。从源码构建或维护已验证的旧本地镜像，见[兼容维护指南](docs/docker.md)；这些模板不参与标准 Hub 部署。
 
 ## 当前支持范围
 

@@ -52,7 +52,8 @@ def apply_operator_upgrade(execute, root, scratch, project, port, source, previo
     run_root = scratch / 'operator-upgrade'
     copied = run_root / 'docker'
     copied.mkdir(parents=True, mode=0o700)
-    shutil.copyfile(root / 'docker-compose.yml', run_root / 'docker-compose.yml')
+    (run_root / 'docker/compose').mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(root / 'docker/compose/source.yml', run_root / 'docker/compose/source.yml')
     for filename in ('upgrade-local.py', 'install-local.py', 'local-image-pin.py', 'verify-restore-mount.py', 'cold-backup.sh', 'verify-cold-backup.py'):
         shutil.copyfile(root / 'docker' / filename, copied / filename)
     cmd = [sys.executable, '-B', str(copied / 'upgrade-local.py'),
@@ -95,14 +96,15 @@ def verify_cold_restore(execute, root, scratch, cold_archive, image, source_proj
     scoped = {'HAPPY_RESTORE_VOLUME': volume, 'HAPPY_RESTORE_IMAGE': image, 'HAPPY_PORT': str(restore_port)}
     restore_root = scratch / 'restore-project'
     (restore_root / 'docker').mkdir(mode=0o700, parents=True)
-    for filename in ('docker-compose.yml', 'docker-compose.restore.yml'):
+    (restore_root / 'docker/compose/compat').mkdir(parents=True)
+    for filename in ('docker/compose/source.yml', 'docker/compose/compat/restore.yml'):
         shutil.copyfile(root / filename, restore_root / filename)
     for filename in ('start-restored-local.py', 'install-local.py', 'local-image-pin.py',
                      'verify-restore-mount.py', 'restore-cold-volume.py', 'stage-cold-restore.py',
                      'verify-cold-backup.py'):
         shutil.copyfile(root / 'docker' / filename, restore_root / 'docker' / filename)
-    compose = ['docker', 'compose', '-p', project, '-f', str(restore_root / 'docker-compose.yml'),
-               '-f', str(restore_root / 'docker-compose.restore.yml')]
+    compose = ['docker', 'compose', '--project-directory', str(restore_root), '-p', project, '-f', str(restore_root / 'docker/compose/source.yml'),
+               '-f', str(restore_root / 'docker/compose/compat/restore.yml')]
 
     def dc(*args):
         return execute(compose + list(args), extra_env=scoped)

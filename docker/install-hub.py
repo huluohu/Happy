@@ -54,10 +54,10 @@ def selection(image, arch, project, media):
          and arch in ("amd64", "arm64") and storage["PROJECT"].fullmatch(project), "invalid_selection")
     need(media.startswith("/") and not media.startswith("//") and media not in ("/", "/dev/null")
          and os.path.normpath(media) == media and not any(c in media for c in ',":\n\r\0'), "invalid_directory")
-    return (["compose", "-p", project, "-f", str(ROOT / "docker-compose.yml"),
-             "-f", str(ROOT / "docker-compose.hub.yml")],
-            dict(COMPOSE_DISABLE_ENV_FILE="1", HAPPY_COMPOSE_MODE=storage["MODE"], HAPPY_STORAGE_DIR=media,
-                 HAPPY_HUB_IMAGE=image, HAPPY_HUB_ARCH=arch))
+    return (["compose", "-p", project, "-f", str(ROOT / "docker-compose.yml")],
+            dict(COMPOSE_DISABLE_ENV_FILE="1", HAPPY_STORAGE_DIR=media,
+                 HAPPY_HUB_REPOSITORY=image.split("@", 1)[0], HAPPY_HUB_INDEX=image.rsplit(":", 1)[1],
+                 HAPPY_HUB_ARCH=arch))
 
 
 def empty_media(media):
