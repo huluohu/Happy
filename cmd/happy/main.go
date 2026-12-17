@@ -524,6 +524,12 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "ddns-tencent-observe" {
 		return runTencentObserve(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == passwordPolicyFirstCommand {
+		return runPasswordPolicyFirstInstall(os.Args[2:], os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], passwordPolicyFirstCommand) {
+		return fmt.Errorf("first_password_policy_unavailable")
+	}
 	if len(os.Args) > 1 && os.Args[1] == "password-policy-check" {
 		return runPasswordPolicyCheck(os.Args[2:], os.Stdout)
 	}

@@ -1236,14 +1236,35 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    文件仍可保留，首装检查不读取这些内容或证明其有效。
    两种检查都不代替停服确认、设备授权或启动验收，不改配置，不执行登记。
 
-   对应检查通过、管理员批准后，在有控制终端、Happy 服务仍已停止的前提下准备
-   [首次登记所需私有输入及密码策略](../../../docs/local-identity.md)。不要把密码放进
-   命令、环境变量或历史；以下例子传入的是私有输入文件路径：
+   对应检查通过、管理员批准后，保持服务和自启停用。两版包使用同一个原生首次政策入口，
+   不要求路由器安装 Python。若应用目录尚无状态和政策（允许保留同一账号下的两份私有 TLS 文件），
+   将已独立批准的 `password-policy.json` 放在
+   专用账号持有的另一处 0700 私有目录内，文件模式为 0600。独立核对政策字节的
+   SHA-256。以下 `HAPPY_UID`、`HAPPY_GID` 为前面核准的专用账号数字身份；
+   从同一挂载命名空间记录已核准的应用目录设备、inode 和挂载 ID：
+
+   ```sh
+   APP_STATE=/mnt/happy-data/state
+   APP_MOUNT_ID="$(awk '$5 == "/mnt/happy-data" { print $1; n++ } END { exit !(n == 1) }' /proc/self/mountinfo)"
+   APP_STATE_DEV_INO="$(stat -c '%d:%i' "$APP_STATE")"
+   APP_STATE_ID="$APP_STATE_DEV_INO:$APP_MOUNT_ID:$HAPPY_UID:$HAPPY_GID"
+   start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- \
+     password-policy-install-first --file "$PRIVATE_POLICY_FILE" --sha256 "$APPROVED_POLICY_SHA256" \
+     --data "$APP_STATE" --data-id "$APP_STATE_ID" --confirm import-first-policy-only
+   ```
+
+   只有退出码 0、`first-policy-installed` 和原批准的 SHA-256 都一致才继续。此命令不替换文件，
+   不登记账号、不启动服务，也不触碰文件盘。若已按其他受信程序放入合格政策，保留原文件，
+   先另行核对，不用此首装入口覆盖。不会读取或验证 TLS 内容。遇到不确定回执，保留现场，不要重试覆盖。
+   该操作依赖本章已有的 `start-stop-daemon`、`stat`、真实 procfs，以及两版原厂内核
+   的 mount ID 和 ext4 匿名文件支持。同版程序的普通启动和首次登记在首次创建
+   `state.json.lock` 时会与政策导入互斥；旧程序或人工写入不受该锁约束，因此仍要保持停服和独占维护。
+   服务器仍停用时在同一控制终端做[首次登记](../../../docs/local-identity.md)：
 
    ```sh
    start-stop-daemon -S -c happy:happy -x /usr/sbin/happy -- \
-     --data=/mnt/happy-data/state --identity-action=initialize \
-     --identity-input="$PRIVATE_IDENTITY_INPUT" --password-policy=/mnt/happy-data/state/password-policy.json
+     --data=/mnt/happy-data/state --identity-action=initialize-interactive \
+     --password-policy=/mnt/happy-data/state/password-policy.json
    ```
 
    只在同一终端核对并确认程序给出的计划 ID。再按
