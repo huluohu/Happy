@@ -182,7 +182,11 @@ function setup(options: any = {}) {
       throw Error("direct api forbidden");
     },
     options.transaction,
-    { components: ["./ApprovalReview.vue"], api: { APIError } },
+    {
+      components: ["./ApprovalReview.vue"],
+      api: { APIError },
+      globals: options.timers,
+    },
   );
   const view = host.mount("FTPManagement.vue", {
     state,
@@ -2329,6 +2333,10 @@ async function subjectFixture(
   sibling = false,
   lifetime = 120000,
   suspension?: Promise<void>,
+  timers?: {
+    setTimeout: (callback: () => void, delay: number) => number;
+    clearTimeout: (timer: number) => void;
+  },
 ) {
   const record = await savedFixture();
   const target = {
@@ -2343,7 +2351,9 @@ async function subjectFixture(
   let status: any = { ...target, runId, state: "available" };
   let lost = false,
     before: (() => void) | undefined;
+  const suspensionEntered = Promise.withResolvers<void>();
   const x = setup({
+    timers,
     transaction: async (action: any, current: any) => {
       const once = before;
       before = undefined;
@@ -2373,6 +2383,7 @@ async function subjectFixture(
       if (path === "ftp/account-cancel")
         return { ...target, runId, state: "available" };
       if (path === "ftp/account-suspend") {
+        suspensionEntered.resolve();
         status = { ...target, runId, reviewId, state: "draining" };
         if (suspension) await suspension;
         if (lost) throw Error("unknown");
@@ -2432,6 +2443,7 @@ async function subjectFixture(
     step,
     calls,
     present,
+    suspensionEntered: suspensionEntered.promise,
     lose: () => {
       lost = true;
     },
@@ -2706,8 +2718,40 @@ for (const mode of ["idle", "queue", "sent", "lost"]) {
       let now = Date.now();
       t.mock.method(Date, "now", () => now);
       const reply = Promise.withResolvers<void>();
-      const { x, target, step, calls, present, queue, lose, update, reviewId } =
-        await subjectFixture(t, false, 40, reply.promise);
+      const timers = new Map<number, { at: number; callback: () => void }>();
+      let nextTimer = 0;
+      const {
+        x,
+        target,
+        step,
+        calls,
+        present,
+        queue,
+        lose,
+        update,
+        runId,
+        reviewId,
+        suspensionEntered,
+      } = await subjectFixture(t, false, 40, reply.promise, {
+        setTimeout(callback, delay) {
+          const id = ++nextTimer;
+          timers.set(id, { at: now + delay, callback });
+          return id;
+        },
+        clearTimeout: (id) => {
+          timers.delete(id);
+        },
+      });
+      const expire = () => {
+        // Drive the production expiry callback, not a real timer or a UI flush.
+        const scheduled = [...timers.entries()];
+        assert.equal(scheduled.length, 1);
+        const [id, { at, callback }] = scheduled[0];
+        assert.equal(at - now, 40);
+        now = at + 1;
+        timers.delete(id);
+        callback();
+      };
       const controls = () => [
         x.host.id("ftp-subject-scope"),
         x.host.id("ftp-refresh"),
@@ -2718,10 +2762,21 @@ for (const mode of ["idle", "queue", "sent", "lost"]) {
       if (mode === "sent" || mode === "lost") {
         if (mode === "lost") lose();
         const pending = step("suspend");
-        await flush();
+        // Vue settling does not await the WebCrypto digest before dispatch.
+        assert.equal(
+          await Promise.race([
+            suspensionEntered.then(() => true),
+            pending.then(() => false),
+          ]),
+          true,
+        );
         assert.equal(calls().length, 3);
-        now += 41;
-        await new Promise((r) => setTimeout(r, 65));
+        assert.deepEqual(calls().at(-1), {
+          path: "ftp/account-suspend",
+          body: { ...target, runId, reviewId, confirm: true },
+        });
+        expire();
+        await flush();
         assert.ok(controls().every((n) => n.props.disabled));
         reply.resolve();
         await pending;
@@ -2744,10 +2799,7 @@ for (const mode of ["idle", "queue", "sent", "lost"]) {
           now += 41;
         });
         await step("suspend");
-      } else {
-        now += 41;
-        await new Promise((r) => setTimeout(r, 65));
-      }
+      } else expire();
       await flush();
       assert.ok(controls().every((n) => !n.props.disabled));
       assert.ok(
