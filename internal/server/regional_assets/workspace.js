@@ -3532,13 +3532,22 @@
             const mismatch=()=>add(output,"p",t(expected?.scheduled?"baiduScheduledCheckWrongName":"baiduManualRecoveryMismatch")).dataset.baiduManualRecoveryMismatch="";
             if(expected&&(files.length!==1||files[0].name!==expected.name||(!expected.scheduled&&files[0].size!==expected.size))){mismatch();return;}
             const digests=[];
-            for(const file of files){
+            try {
+              for(const file of files){
+                if(!current()||selected!==selection)return;
+                const bytes=new Uint8Array(await file.arrayBuffer());
+                try {
+                  if(!current()||selected!==selection)return;
+                  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+                  digests.push({name:file.name,sha256,size:file.size});
+                } finally {bytes.fill(0)}
+              }
+            } catch {
               if(!current()||selected!==selection)return;
-              const bytes=new Uint8Array(await file.arrayBuffer());
-              try {
-                const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
-                digests.push({name:file.name,sha256,size:file.size});
-              } finally {bytes.fill(0)}
+              reselect=true;
+              picker.value="";
+              add(output,"p",t("baiduCompare-unverified")).dataset.baiduVerifyUnconfirmed="";
+              return;
             }
             if(!current()||selected!==selection)return;
             if(expected&&!expected.scheduled&&digests[0].sha256!==expected.sha256){mismatch();return;}

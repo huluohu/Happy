@@ -4012,6 +4012,19 @@ async function scenario(kind){
     picker.files=[{name:"original.txt",size:originalBody.length,arrayBuffer:async()=>originalBody.slice().buffer}];
     picker.listeners.change();
     const run=q("baidu-verify-file-run");
+    if(kind.localReadFault){
+      const selected=picker.files[0];
+      picker.files=[{...selected,arrayBuffer:async()=>{throw Error("local file moved");}}];
+      picker.listeners.change();
+      await run.click();
+      assert.ok(q("baidu-verify-unconfirmed"));
+      assert.deepEqual(postRoutes(),[]);
+      await run.click();
+      assert.deepEqual(postRoutes(),[]);
+      picker.files=[selected];
+      picker.listeners.change();
+      assert.equal(q("baidu-verify-unconfirmed"),null);
+    }
     const checking=run.click();
     if(kind.lateReceipt){
       await checking;
@@ -4877,6 +4890,7 @@ for(const lateReceipt of ["grant","missing","job","source","active","unreadable"
   test("Baidu scheduled pair with delayed read-only verdict: "+lateReceipt,()=>scenario({verify:"equal",lateReceipt}));
 }
 test("Baidu cold exact receipt: equal remote bytes still require a separate manual confirm",()=>scenario({verify:"equal"}));
+test("Baidu cold exact receipt: unreadable local file requires reselection without a request",()=>scenario({verify:"equal",localReadFault:true}));
 test("Baidu cold exact receipt: delayed equality cannot outlive a stopped local record",()=>scenario({verify:"equal",stopDuringVerification:true}));
 
 test("Baidu saved review does not submit when a replacement was observed before confirmation",()=>scenario({verify:"equal",suspendStart:"before"}));
