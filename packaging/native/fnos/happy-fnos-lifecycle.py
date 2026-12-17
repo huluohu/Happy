@@ -150,7 +150,7 @@ def media_registration(held, edges, preflight, review, uid, gid, *, inputs=None,
     return digest
 
 
-def read_media_selection(held, edges, preflight, app, uid, gid, inputs):
+def read_media_selection(held, edges, preflight, app, uid, gid, inputs, *, require_settled_owner=False):
     data = preflight.components(app["path"]) + ("state",)
     name = "file-folders-enrolled-v1.json"
     try:
@@ -164,6 +164,8 @@ def read_media_selection(held, edges, preflight, app, uid, gid, inputs):
     # A staged folder enrollment is unresolved even alongside a final
     # registration. Do not follow, promote or remove any staging entry.
     names = os.listdir(state)
+    if require_settled_owner:
+        preflight.need("state.json.identity-pending" not in names, "unfinished owner enrollment")
     preflight.need(not any(entry.startswith(".folders-enrollment-") for entry in names),
                    "unfinished folder enrollment")
     if name not in names:
@@ -205,7 +207,7 @@ def upgrade_media(held, edges, preflight, roles, app, uid, gid, inputs):
     # another TRIM grant as a fallback or infer a new grant from an archive.
     info = os.fstat(roles[0][1])
     root = {"path": app, "dev": info.st_dev, "ino": info.st_ino}
-    selected = read_media_selection(held, edges, preflight, root, uid, gid, inputs)
+    selected = read_media_selection(held, edges, preflight, root, uid, gid, inputs, require_settled_owner=True)
     if selected is None:
         return ()
     path, state, _ = selected

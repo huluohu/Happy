@@ -1,5 +1,6 @@
 """Stopped upgrade readback: model mount changes, never mount a filesystem."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -56,6 +57,95 @@ class UpgradeMounts(unittest.TestCase):
             lifecycle["private_dir"](media_fd, os.geteuid(), os.getegid())
             lifecycle["writable_media"](preflight, media_fd, state_fd)
             lifecycle["check_library_mounts"](preflight, state, state_fd, media, media_fd)
+
+    def test_bundled_upgrade_hooks_refuse_unfinished_owner_enrollment(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        package = project.out / "Happy"
+        target = package / "app"
+        app, cfg = (project.root / role for role in ("app", "config"))
+        for directory in (app, cfg):
+            directory.mkdir(mode=0o700)
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": ""}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix+"UID": str(os.getuid()), prefix+"GID": str(os.getgid()),
+                        prefix+"USERNAME": "happy_fnos", prefix+"GROUPNAME": "happy_fnos"})
+        entry = str(target/"libexec/happy-fnos-lifecycle.py")
+        main = runpy.run_path(entry)["main"]
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+             patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            lifecycle = app/"happy-lifecycle"
+            marker = lifecycle/"worker.stopped"
+            stopped = marker.stat()
+            state = app/"state"
+            state.mkdir(mode=0o700)
+            enrolled = state/"state.json.identity-required"
+            enrolled.write_bytes(b"happy-identity-required-v1\\n")
+            enrolled.chmod(0o600)
+            owner = state/"state.json"
+            owner.write_bytes(b"owned existing enrollment fixture")
+            owner.chmod(0o600)
+            pending = state/"state.json.identity-pending"
+            payload = b"owned unfinished enrollment fixture"
+            listdir, fsync = os.listdir, os.fsync
+
+            def add_pending():
+                pending.write_bytes(payload)
+                pending.chmod(0o600)
+
+            def observations(fault):
+                def observe(path):
+                    if fault == "unreadable" and isinstance(path, int) and os.path.samestat(
+                            os.fstat(path), state.stat()):
+                        raise PermissionError("owned simulated state listing denial")
+                    return listdir(path)
+
+                def barrier(fd):
+                    fsync(fd)
+                    if fault == "late" and os.path.samestat(os.fstat(fd), lifecycle.stat()) and not pending.exists():
+                        competing = os.open(lifecycle, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                        try:
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        finally:
+                            os.close(competing)
+                        add_pending()
+                return observe, barrier
+
+            for action in ("upgrade_init", "upgrade_callback"):
+                self.assertEqual((package/"cmd"/action).read_bytes(), (Path(__file__).parents[1]/"cmd/hook").read_bytes())
+                for fault in ("initial", "dangling", "late", "unreadable", "clean"):
+                    if fault == "initial":
+                        add_pending()
+                    if fault == "dangling":
+                        pending.symlink_to("not-present")
+                    initial = pending.lstat() if fault in ("initial", "dangling") else None
+                    observe, barrier = observations(fault)
+                    with self.subTest(action=action, fault=fault), patch("sys.argv", [entry, action]), \
+                         patch("os.listdir", side_effect=observe), patch("os.fsync", side_effect=barrier):
+                        with self.assertRaises(SystemExit) as result:
+                            runpy.run_path(entry, run_name="__main__")
+                        self.assertEqual(result.exception.code, 0 if fault == "clean" else 1)
+                    if initial is not None:
+                        self.assertTrue(os.path.samestat(initial, pending.lstat()))
+                    if fault in ("initial", "late"):
+                        self.assertEqual(pending.read_bytes(), payload)
+                        pending.unlink()
+                    elif fault == "dangling":
+                        self.assertEqual(os.readlink(pending), "not-present")
+                        pending.unlink()
+                    else:
+                        self.assertFalse(os.path.lexists(pending))
+                    self.assertEqual(stopped, marker.stat())
+                    self.assertEqual(owner.read_bytes(), b"owned existing enrollment fixture")
+                    self.assertFalse(list(cfg.iterdir()))
+            process.assert_not_called()
 
     def test_uninstall_hook_checks_registered_location_without_opening_disconnected_media(self):
         project = fixture["Project"]()

@@ -278,6 +278,9 @@ does not create shares, add privileges or open an external management port.
   path for an existing installation. No installation or configuration hook
   starts Happy.
   Upgrade, configuration and pre-removal hooks require a known stopped state.
+  Both upgrade hooks refuse an unfinished owner enrollment. Preserve the
+  private identity journal and use the existing owner recovery path before
+  attempting to upgrade; do not remove the journal to proceed.
   Before accepting a package replacement or removal, the hooks also sync
   the lifecycle directory under the transition lock and recheck the same
   stopped record. If this fails, keep the package stopped and resolve the
