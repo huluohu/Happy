@@ -252,10 +252,10 @@ class ReleasePreview(unittest.TestCase):
         self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', race)
         self.assertIn('python3 -B scripts/core-race.py --lane "$LANE"', race)
         candidate = jobs(self.candidate)
-        self.assertEqual(set(candidate), {"eligible", "core-race", "native-quality", "candidate"})
+        self.assertEqual(set(candidate), {"eligible", "core-race", "native-quality", "web-quality", "candidate"})
         self.assertIn("needs: eligible", candidate["core-race"])
         self.assertIn("uses: ./.github/workflows/core-race.yml", candidate["core-race"])
-        self.assertIn("needs: [eligible, core-race, native-quality]", candidate["candidate"])
+        self.assertIn("needs: [eligible, core-race, native-quality, web-quality]", candidate["candidate"])
         self.assertIn("needs.eligible.result == 'success'", candidate["candidate"])
         self.assertIn("needs.core-race.result == 'success'", candidate["candidate"])
         self.assertIn("sh scripts/check.sh --hosted-core-complete", candidate["candidate"])
@@ -268,7 +268,7 @@ class ReleasePreview(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/core-race.yml", ci["core-race"])
         self.assertIn("needs: checks", ci["docker-preview"])
 
-    def test_native_quality_is_an_independent_public_preview_gate_not_a_release_input(self):
+    def test_independent_quality_jobs_are_public_preview_gates_not_release_inputs(self):
         candidate = jobs(self.candidate)
         self.assertIn("native-quality", candidate, "missing same-run native checker")
         quality = candidate["native-quality"]
@@ -286,6 +286,24 @@ class ReleasePreview(unittest.TestCase):
         exact = 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'
         self.assertLess(quality.index(exact), quality.index("sh packaging/native/linux-systemd/check.sh"))
         self.assertEqual(quality.count("sh packaging/native/linux-systemd/check.sh"), 1)
+
+        web = candidate["web-quality"]
+        self.assertIn("needs: eligible", web)
+        self.assertIn("runs-on: ubuntu-24.04", web)
+        self.assertIn("permissions:\n      contents: read", web)
+        self.assertIn("ref: ${{ github.sha }}", web)
+        self.assertIn("persist-credentials: false", web)
+        self.assertIn("node-version-file: .node-version", web)
+        self.assertIn("package-manager-cache: false", web)
+        npm_setup = ('          test "$(npm --version)" = 11.19.1\n'
+                     '          npm ci --ignore-scripts\n'
+                     '        working-directory: web')
+        self.assertIn(npm_setup, web)
+        self.assertIn(npm_setup, candidate["candidate"])
+        self.assertEqual(re.findall(r"uses: actions/[^\n]+", web),
+                         re.findall(r"uses: actions/(?:checkout|setup-node)[^\n]+", candidate["candidate"]))
+        self.assertLess(web.index(exact), web.index("sh scripts/check.sh --hosted-preview-web-only"))
+        self.assertNotRegex(web, r"continue-on-error|environment:|outputs:|upload-artifact|secrets|write|publish:")
 
         def guard(block):
             expression = block.split("    if:", 1)[1].split("\n    runs-on:", 1)[0].strip()
@@ -307,28 +325,32 @@ class ReleasePreview(unittest.TestCase):
                       else repr(context[token]) for token in tokens]
             return eval(" ".join(values).strip(), {"__builtins__": {}})
 
-        native_guard, candidate_guard = guard(quality), guard(candidate["candidate"])
+        native_guard, web_guard, candidate_guard = guard(quality), guard(web), guard(candidate["candidate"])
         results = ("success", "failure", "skipped", "cancelled", "")
         scenarios = product((False, True), ("false", "true", "null", '"false"'), (False, True),
-                            results, results, results)
-        for preview, private_json, cancelled, eligible, core, native in scenarios:
+                            results, results, results, results)
+        for preview, private_json, cancelled, eligible, core, native, frontend in scenarios:
             context = {"inputs.main_preview": preview, "repo.private_json": private_json, "cancelled()": cancelled,
                        "needs.eligible.result": eligible, "needs.core-race.result": core,
-                       "needs.native-quality.result": native}
+                       "needs.native-quality.result": native, "needs.web-quality.result": frontend}
             split = preview and private_json == "false"
             with self.subTest(context=context):
-                self.assertEqual(allowed(native_guard, context), split and not cancelled and eligible == "success")
+                for expression in (native_guard, web_guard):
+                    self.assertEqual(allowed(expression, context), split and not cancelled and eligible == "success")
                 self.assertEqual(allowed(candidate_guard, context),
                                  not cancelled and eligible == core == "success"
-                                 and native == ("success" if split else "skipped"))
+                                 and native == frontend == ("success" if split else "skipped"))
         check = candidate["candidate"].split("      - name: Security gates", 1)[0]
-        self.assertIn("if: needs.native-quality.result == 'skipped'\n"
+        self.assertIn("if: needs.native-quality.result == 'skipped' && needs.web-quality.result == 'skipped'\n"
                       "        run: sh scripts/check.sh --hosted-core-complete\n", check)
-        self.assertIn("if: needs.native-quality.result == 'success'\n"
+        self.assertIn("if: needs.native-quality.result == 'success' && needs.web-quality.result == 'success'\n"
                       "        run: |\n"
                       f"          {exact}\n"
-                      "          sh scripts/check.sh --hosted-preview-core-and-native-complete\n", check)
-        self.assertNotIn("upload-artifact", check)
+                      "          sh scripts/check.sh --hosted-preview-core-native-web-complete\n", check)
+        upload = candidate["candidate"].index("upload-artifact")
+        for step in ("      - name: Security gates", "      - name: Build unsigned review artifacts",
+                     "          sh scripts/check.sh --hosted-preview-core-native-web-complete"):
+            self.assertLess(candidate["candidate"].index(step), upload)
 
     def test_only_the_public_preview_check_mode_omits_the_completed_native_check(self):
         script = (WORKFLOWS.parents[1] / "scripts/check.sh").read_text()
@@ -341,7 +363,7 @@ sh() {
   fi
 }
 node() { printf 'node:%s\n' "$*"; }
-npm() { printf 'npm:%s\n' "$*"; }
+npm() { printf 'npm:%s\n' "$*"; [ "$*" != "${FAIL_NPM:-}" ]; }
 python3() { printf 'python:%s\n' "$*"; }
 '''
         with tempfile.TemporaryDirectory() as scratch:
@@ -352,15 +374,17 @@ python3() { printf 'python:%s\n' "$*"; }
             gofmt.write_text("#!/bin/sh\nexit 0\n")
             gofmt.chmod(0o700)
 
-            def command(*args):
+            def command(*args, fail_npm=""):
                 return subprocess.run(["sh", "-c", fixture + script, "fixture", *args],
-                                      cwd=root, env=dict(os.environ, FAKE_SDK=str(root / "sdk")),
+                                      cwd=root, env=dict(os.environ, FAKE_SDK=str(root / "sdk"), FAIL_NPM=fail_npm),
                                       capture_output=True, text=True)
 
             local = command()
             hosted = command("--hosted-core-complete")
             preview = command("--hosted-preview-core-and-native-complete")
-            for observed in (local, hosted, preview):
+            web = command("--hosted-preview-web-only")
+            after_combined_checks = command("--hosted-preview-core-native-web-complete")
+            for observed in (local, hosted, preview, web, after_combined_checks):
                 self.assertEqual(observed.returncode, 0, observed.stderr)
             native = "sh:packaging/native/linux-systemd/check.sh"
             self.assertIn(native, local.stdout.splitlines())
@@ -369,6 +393,15 @@ python3() { printf 'python:%s\n' "$*"; }
             self.assertEqual(hosted.stdout.splitlines().count(native), 1)
             self.assertEqual(preview.stdout.splitlines(), [l for l in hosted.stdout.splitlines() if l != native])
             self.assertEqual(command("--hosted-preview-core-and-native-complete", "--extra").returncode, 2)
+            source_checks = ["npm:run format", "npm:run lint", "npm:run typecheck", "npm:test"]
+            self.assertEqual(web.stdout.splitlines(), source_checks)
+            self.assertEqual(after_combined_checks.stdout.splitlines(),
+                             [line for line in preview.stdout.splitlines() if line not in source_checks])
+            self.assertIn("npm:run build", after_combined_checks.stdout.splitlines())
+            failed = command("--hosted-preview-web-only", fail_npm="run lint")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(failed.stdout.splitlines(), source_checks[:2])
+            self.assertEqual(command("--hosted-preview-web-only", "--extra").returncode, 2)
             self.assertEqual(command("--unknown").returncode, 2)
 
     def test_ci_quality_runs_in_parallel_but_required_checks_fail_closed(self):

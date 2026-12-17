@@ -97,14 +97,41 @@ jobs:
           fi
           sh packaging/native/linux-systemd/check.sh
 
+  # This read-only source check needs neither compiled programs nor web/dist.
+  web-quality:
+    needs: eligible
+    if: >-
+      !cancelled() && inputs.main_preview && toJSON(github.event.repository.private) == 'false' &&
+      needs.eligible.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the current workflow source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: |
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts
+        working-directory: web
+      - run: sh scripts/check.sh --hosted-preview-web-only
+
   candidate:
-    needs: [eligible, core-race, native-quality]
+    needs: [eligible, core-race, native-quality, web-quality]
     if: >-
       !cancelled() && needs.eligible.result == 'success' && needs.core-race.result == 'success' &&
       ((inputs.main_preview && toJSON(github.event.repository.private) == 'false' &&
-        needs.native-quality.result == 'success') ||
+        needs.native-quality.result == 'success' && needs.web-quality.result == 'success') ||
        ((!inputs.main_preview || toJSON(github.event.repository.private) != 'false') &&
-        needs.native-quality.result == 'skipped'))
+        needs.native-quality.result == 'skipped' && needs.web-quality.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     outputs:
@@ -152,13 +179,13 @@ jobs:
             /usr/bin/stat -f -c 'Go test temporary filesystem: %T' "${TMPDIR:-/tmp}"
           fi
       - env: *openwrt_first_policy_actor
-        if: needs.native-quality.result == 'skipped'
+        if: needs.native-quality.result == 'skipped' && needs.web-quality.result == 'skipped'
         run: sh scripts/check.sh --hosted-core-complete
       - env: *openwrt_first_policy_actor
-        if: needs.native-quality.result == 'success'
+        if: needs.native-quality.result == 'success' && needs.web-quality.result == 'success'
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          sh scripts/check.sh --hosted-preview-core-and-native-complete
+          sh scripts/check.sh --hosted-preview-core-native-web-complete
       - name: Security gates
         run: |
           (cd web && npm audit --audit-level=high)

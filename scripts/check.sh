@@ -2,14 +2,23 @@
 set -eu
 # Hosted mode runs only the non-core races here. Require the exact same-run
 # core inventory before success. Public previews may skip the local Linux
-# check only after their separately required same-run native-quality passes.
-case "$#:${1-}" in
-  0:|1:--hosted-core-complete|1:--hosted-preview-core-and-native-complete) ;;
+# and web source checks only after the separate same-run jobs pass.
+mode=${1-}
+case "$#:$mode" in
+  0:|1:--hosted-core-complete|1:--hosted-preview-core-and-native-complete|\
+  1:--hosted-preview-web-only|1:--hosted-preview-core-native-web-complete) ;;
   *)
-    printf '%s\n' 'Usage: sh scripts/check.sh [--hosted-core-complete | --hosted-preview-core-and-native-complete]' >&2
+    printf '%s\n' 'Usage: sh scripts/check.sh [--hosted-core-complete | --hosted-preview-core-and-native-complete | --hosted-preview-web-only | --hosted-preview-core-native-web-complete]' >&2
     exit 2
     ;;
 esac
+web_source_checks() {
+  (cd web && npm run format && npm run lint && npm run typecheck && npm test)
+}
+if [ "$mode" = --hosted-preview-web-only ]; then
+  web_source_checks
+  exit 0
+fi
 sdk_root=$(sh scripts/go.sh env GOROOT)
 unformatted=$("$sdk_root/bin/gofmt" -l cmd internal web/embed.go)
 if [ -n "$unformatted" ]; then printf '%s\n' "$unformatted"; exit 1; fi
@@ -24,7 +33,10 @@ node web/node_modules/prettier/bin/prettier.cjs --check \
   internal/core/business_auth_ui/messages.json internal/core/business_auth_ui/theme-names.generated.json
 # Generated CSS is byte-checked above. Go-template HTML is parsed/executed by the
 # Go page tests; Prettier's HTML parser does not support its conditional attributes.
-(cd web && npm run format && npm run lint && npm run typecheck && npm test && npm run build)
+if [ "$mode" != --hosted-preview-core-native-web-complete ]; then
+  web_source_checks
+fi
+(cd web && npm run build)
 dependencies=$(sh scripts/go.sh list -deps ./cmd/... ./internal/... ./web)
 for dependency in $dependencies; do
   case "$dependency" in
@@ -47,6 +59,7 @@ fi
 # qualification tag is never executed, and no service/account/install runs.
 python3 -B scripts/test-native-packages.py
 python3 -B scripts/test-package-output-preflight.py
-if [ "${1-}" != --hosted-preview-core-and-native-complete ]; then
-  sh packaging/native/linux-systemd/check.sh
-fi
+case "$mode" in
+  --hosted-preview-core-and-native-complete|--hosted-preview-core-native-web-complete) ;;
+  *) sh packaging/native/linux-systemd/check.sh ;;
+esac
