@@ -297,8 +297,7 @@ test("formal secret bridge cannot be repurposed to a dry run, another job or ano
   }
 });
 
-test("short-lived trial image artifact follows successful Docker gates with exact bounded files", () => {
-  const source = readFileSync(new URL("ci.yml", root), "utf8");
+function assertTrialArtifact(source: string) {
   const preview = source.slice(source.indexOf("  docker-preview:"));
   assert.match(preview, /needs: checks/);
   assert.match(
@@ -322,8 +321,32 @@ test("short-lived trial image artifact follows successful Docker gates with exac
   const tail = preview.slice(exportStep);
   const gates = preview.slice(0, exportStep);
   assert.equal((gates.match(/\bif:/g) || []).length, 1);
+  const beforeBuild = preview.slice(0, build);
+  assert.match(
+    beforeBuild,
+    /^ {6}- run: docker compose --project-directory "\$PWD" -f docker\/compose\/source\.yml config -q$/m,
+  );
+  const hubGate = beforeBuild
+    .split(/^ {6}- /m)
+    .find((step) =>
+      step.startsWith(
+        "name: Keep the Hub single-file model and existing project equivalent\n",
+      ),
+    );
+  assert.ok(
+    hubGate,
+    "the public single-Compose contract is required before build",
+  );
+  for (const command of [
+    'parser="$RUNNER_TEMP/happy-compose-parser"',
+    `printf '%s\\n' '#!/bin/sh' 'exec docker compose "$@"' > "$parser"`,
+    'chmod 700 "$parser"',
+    'export HAPPY_COMPOSE_PARSER="$parser"',
+    "python3 -IB scripts/test-docker-hub-install.py",
+    "python3 -IB scripts/test-docker-hub-review.py",
+  ])
+    assert.ok(hubGate.split("\n").includes("          " + command), command);
   for (const gate of [
-    "docker compose config -q",
     "python3 scripts/test-ingress-profile.py",
     "python3 scripts/check-ingress-profile.py",
     'python3 scripts/check-docker-private-files.py --image "$(cat "$RUNNER_TEMP/happy-built-image.id")"',
@@ -376,7 +399,37 @@ test("short-lived trial image artifact follows successful Docker gates with exac
       (name) => "            ${{ runner.temp }}/happy-docker-trial/" + name,
     ),
   );
-  assert.match(source, /python3 -B scripts\/test-export-docker-trial.py/);
+  assert.match(
+    gates,
+    /^ {6}- run: python3 -B scripts\/test-export-docker-trial\.py$/m,
+  );
+}
+
+test("short-lived trial image artifact follows successful Docker gates with exact bounded files", () => {
+  assertTrialArtifact(workflow("ci.yml"));
+});
+
+test("Docker trial workflow contract detects lost Compose checks or an expanded artifact", () => {
+  const source = workflow("ci.yml");
+  for (const [before, after] of [
+    ["-f docker/compose/source.yml config -q", "config -q"],
+    ["export HAPPY_COMPOSE_PARSER=", "# export HAPPY_COMPOSE_PARSER="],
+    [
+      "python3 -IB scripts/test-docker-hub-install.py",
+      "# python3 -IB scripts/test-docker-hub-install.py",
+    ],
+    [
+      "python3 -IB scripts/test-docker-hub-review.py",
+      "# python3 -IB scripts/test-docker-hub-review.py",
+    ],
+    ["happy-docker-trial/LOAD.md", "happy-docker-trial/**"],
+  ]) {
+    const changed = source.replace(before, after);
+    assert.notEqual(changed, source);
+    assert.throws(() => assertTrialArtifact(changed), {
+      code: "ERR_ASSERTION",
+    });
+  }
 });
 
 test("official grpc interoperability remains an explicit required nested-module gate", () => {
