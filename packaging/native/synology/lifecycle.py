@@ -776,6 +776,15 @@ def locked_removal_grant(app, lock, hook, pin, target, *, upgrading):
             # Match check_fresh_slot without treating any name as approval.
             if upgrading and hook in ("preupgrade", "preuninst"):
                 current = os.listdir(directory)
+                # The first owner and the separately reviewed package-user
+                # setup helpers can leave incomplete inputs for recovery.
+                # Use the held roster: a dangling entry is not absence.
+                if any(n in ("state.json.identity-pending", ".initial-management-ca.pending",
+                             ".initial-management-tls.pending") or re.fullmatch(r"\.policy-[0-9a-f]{32}", n)
+                       for n in current):
+                    print("Happy upgrade refused: review the pending first setup with the installed package "
+                          "before upgrading. Keep Happy stopped.", file=sys.stderr)
+                    raise ValueError("pending first setup")
                 if any(n.startswith(".launch-") for n in current):
                     print("Happy upgrade refused: review the pending manual launch with the installed package "
                           "before upgrading. Keep Happy stopped.", file=sys.stderr)

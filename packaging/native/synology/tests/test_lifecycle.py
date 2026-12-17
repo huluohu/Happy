@@ -69,8 +69,21 @@ class Lifecycle(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertFalse(self.output.exists())
 
-    def install(self):
-        self.scripts = self.prepare()/"scripts"
+    def install(self, *, packaged=False):
+        stage = self.prepare()
+        self.scripts = stage/"scripts"
+        if packaged:
+            self.fixture.stage = stage
+            self.fixture.review = self.output/"review.json"
+            result = self.fixture.run_build(spk.sha(self.fixture.review.read_bytes()))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with tarfile.open(self.fixture.out, "r:") as archive:
+                for script in self.scripts.iterdir():
+                    member = archive.getmember("scripts/"+script.name)
+                    raw = archive.extractfile(member).read()
+                    self.assertEqual(member.mode, 0o755)
+                    self.assertEqual(raw, script.read_bytes())
+                    script.write_bytes(raw)
         target = self.base/"target"
         self.var = self.base/"var"
         (target/"bin").mkdir(parents=True)
@@ -1266,6 +1279,87 @@ exec /bin/sleep 40
         self.assertFalse(os.path.lexists(self.app/"active"))
         self.assertFalse((self.app/"worker-started").exists())
         self.assertEqual(self.invoke("status"), 3)
+
+    def test_interrupted_first_setup_blocks_packaged_upgrade_pre_hooks(self):
+        self.install(packaged=True)
+        hooks = ("preupgrade", "preuninst")
+        for hook in hooks:
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        cases = ("state.json.identity-pending", ".policy-"+"a"*32,
+                 ".initial-management-ca.pending", ".initial-management-tls.pending")
+        payload = b"retain interrupted first setup"
+        for name in cases:
+            marker = self.app/name
+            for dangling in (False, True):
+                if dangling:
+                    marker.symlink_to("missing-recovery")
+                else:
+                    marker.write_bytes(payload)
+                    marker.chmod(0o600)
+                before = marker.lstat()
+                for hook in hooks:
+                    with self.subTest(name=name, dangling=dangling, hook=hook):
+                        result = subprocess.run([self.scripts/hook],
+                                                env=dict(self.env, SYNOPKG_PKG_STATUS="UPGRADE"),
+                                                capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, 4)
+                        self.assertEqual(result.stdout, b"")
+                        self.assertEqual(result.stderr,
+                                         b"Happy upgrade refused: review the pending first setup with the "
+                                         b"installed package before upgrading. Keep Happy stopped.\n")
+                self.assertTrue(os.path.samestat(before, marker.lstat()))
+                if dangling:
+                    self.assertEqual(os.readlink(marker), "missing-recovery")
+                else:
+                    self.assertEqual(marker.read_bytes(), payload)
+                self.assertEqual(self.invoke("stop"), 0)
+                self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+                self.assertFalse((self.app/"enable").exists())
+                self.assertFalse((self.app/"worker-started").exists())
+                marker.unlink()
+        # A finished first policy is not a pending enrollment. An operator
+        # can upgrade before enrolling, and must still be able to enroll later.
+        policy = self.app/"password-policy.json"
+        policy.write_text("{}")
+        policy.chmod(0o600)
+        for hook in hooks:
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        self.enroll()
+        grant = self.app/"enable"
+        original = grant.lstat()
+        for hook in hooks:
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        self.assertTrue(os.path.samestat(original, grant.lstat()))
+        self.assertEqual(grant.read_text(), self.digest+"\n")
+
+    def test_upgrade_rechecks_first_setup_after_initial_admission(self):
+        self.install(packaged=True)
+        self.enroll()
+        marker = self.app/"state.json.identity-pending"
+        point = "        removal_grant(app, lock, hook, pin, check)\n"
+        for name in ("preupgrade", "preuninst"):
+            hook = self.scripts/name
+            original = hook.read_text()
+            self.assertEqual(original.count(point), 1)
+            hook.write_text(original.replace(point, point+
+                            '        (app/"state.json.identity-pending").symlink_to("missing-recovery")\n'))
+            with self.subTest(hook=name):
+                self.assertEqual(self.invoke(name, "UPGRADE"), 4)
+                self.assertEqual(os.readlink(marker), "missing-recovery")
+                self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+                self.assertFalse((self.app/"worker-started").exists())
+            marker.unlink()
+
+    def test_upgrade_cannot_confirm_unreadable_stopped_state(self):
+        self.install(packaged=True)
+        self.enroll()
+        self.app.chmod(0o300)
+        self.addCleanup(self.app.chmod, 0o700)
+        for hook in ("preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 4)
+        self.app.chmod(0o700)
+        self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+        self.assertFalse((self.app/"worker-started").exists())
 
     def test_pending_folder_enrollment_blocks_both_packaged_upgrade_pre_hooks(self):
         self.install()
