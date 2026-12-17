@@ -879,21 +879,42 @@ async function discard() {
   notice.value = "cleared";
   await restore(l, "mcp-heading", s);
 }
-const draftContext = computed(() =>
+const draftAuthority = computed(() =>
   JSON.stringify([
     props.context.owner,
     props.context.session,
     props.context.identityVersion,
-    props.context.configVersion,
     owner.value,
   ]),
 );
 watch(
-  [() => props.active, draftContext],
-  ([active, context], [, before]) => {
-    const changedScope = !!serviceFilter.value && context !== before;
+  [() => props.active, draftAuthority, () => props.context.configVersion],
+  ([active, authority, version], [wasActive, oldAuthority, oldVersion]) => {
+    const changedAuthority = authority !== oldAuthority;
+    const changedContext = changedAuthority || version !== oldVersion;
+    const changedScope = !!serviceFilter.value && changedContext;
+    // This owner's completed lookup already fetched the whole inventory.
+    // Drop the old service filter on a configuration-only change, then
+    // re-observe that same authorized inventory under the new configuration.
+    const renewSettledLookup =
+      active &&
+      wasActive &&
+      changedScope &&
+      !changedAuthority &&
+      !props.blocked &&
+      !props.state.writeBlocked &&
+      !reading.value &&
+      !busy.value &&
+      !copying.value &&
+      !secret.value &&
+      !approval.canExecute &&
+      !reduction.canExecute &&
+      !approval.unknown &&
+      !reduction.unknown &&
+      list.value?.available === true &&
+      list.value.configVersion === oldVersion;
     if (!active || changedScope) clearFilter();
-    if (context !== before) {
+    if (changedContext) {
       // Matching labels need not identify the same service in a new scope.
       selected.value = [];
       ttl.value = "300";
@@ -913,6 +934,14 @@ watch(
     emit("pending", false);
     // Never carry an assistant's service lookup into another grant scope.
     if (current() && !changedScope) void read();
+    else if (renewSettledLookup) {
+      const s = capture();
+      // Parent props and state-read freshness can settle after this watcher.
+      void nextTick(() => {
+        if (valid(s) && !props.blocked && !props.state.writeBlocked)
+          void read();
+      });
+    }
   },
   { flush: "sync" },
 );

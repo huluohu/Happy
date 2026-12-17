@@ -71,7 +71,10 @@ function setup(t: test.TestContext, opts: any = {}) {
       value = {
         processId: pid,
         observedAt: "2026-11-18T00:00:00Z",
-        available: true,
+        available: opts.available ?? true,
+        ...(opts.available === false
+          ? { reason: "mcp_native_local_required" }
+          : {}),
         configVersion: opts.version ?? 0,
         items: opts.items ?? [],
       };
@@ -398,6 +401,97 @@ for (const change of [
     },
   );
 }
+
+test("completed service grant lookup refreshes unfiltered inventory on a new configuration", async (t) => {
+  const old = accessRow(31, ["alpha"]);
+  const next = { ...accessRow(32, ["beta"]), configVersion: 1 };
+  const opts = { items: [old], version: 0, waitList: false };
+  const x = setup(t, opts);
+  await serviceStatus(x);
+  await click(x.h.id("assistant-service-grants"));
+  assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + old.id]);
+  const oldRevoke = x.h.id("mcp-revoke-" + old.id);
+
+  opts.items = [next];
+  opts.version = 1;
+  opts.waitList = true;
+  x.state.version = 1;
+  x.state.services.push({ name: "beta", kind: "tcp", enabled: false });
+  const updating = x.root().refresh();
+  await updating;
+  await flush();
+
+  assert.deepEqual(
+    inventoryIds(x),
+    [],
+    "old rows cannot survive configuration change",
+  );
+  assert.ok(
+    !x.h.nodes().some((n) => n.props.id === "mcp-grants-clear-service"),
+  );
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list"],
+  );
+  x.release();
+  await flush();
+  assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + next.id]);
+  await click(oldRevoke);
+  assert.ok(!x.h.nodes().some((n) => n.props.id === "mcp-review"));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list", "list"],
+  );
+});
+
+for (const change of ["identity", "write-blocked"]) {
+  test(
+    "completed service grant lookup does not requery across " + change,
+    async (t) => {
+      const row = accessRow(33, ["alpha"]);
+      const x = setup(t, { items: [row] });
+      await serviceStatus(x);
+      await click(x.h.id("assistant-service-grants"));
+      assert.deepEqual(inventoryIds(x), ["mcp-revoke-" + row.id]);
+
+      x.state.version++;
+      if (change === "identity") x.state.identityVersion++;
+      else x.state.writeBlocked = true;
+      await x.root().refresh();
+      await flush();
+
+      assert.deepEqual(inventoryIds(x), []);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list"],
+      );
+      assert.ok(
+        !x.h.nodes().some((n) => n.props.id === "mcp-grants-clear-service"),
+      );
+    },
+  );
+}
+
+test("known unavailable native MCP has no automatic inventory request on configuration change", async (t) => {
+  const x = setup(t, { available: false });
+  await serviceStatus(x);
+  await click(x.h.id("assistant-service-grants"));
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+  assert.deepEqual(inventoryIds(x), []);
+  assert.ok(x.h.nodes().some((n) => n.props.id === "mcp-grants-clear-service"));
+
+  x.state.version++;
+  await x.root().refresh();
+  await flush();
+  assert.deepEqual(
+    x.calls.map((c) => c.action),
+    ["list"],
+  );
+  assert.deepEqual(inventoryIds(x), []);
+});
 
 test("a fresh explicit lookup in MCP never uses the previous grant after a failed read", async (t) => {
   const opts = { items: [accessRow(1, ["alpha"])], waitList: false };
