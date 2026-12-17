@@ -100,9 +100,20 @@ const wording: Record<Locale, readonly string[]> = {
     "Agnoski relegon",
   ],
 };
+const emptyGuide: Record<Locale, string> = {
+  "zh-Hans":
+    "还没有服务。点击「配置服务」，从已授权的端口对添加一项；保存后再启动。",
+  "zh-Hant":
+    "還沒有服務。點選「設定服務」，從已授權的連接埠組合新增一項；儲存後再啟動。",
+  "lzh-Hant": "尚無役。請入「設諸役」，擇已允之雙埠添一役；藏之乃啟。",
+  en: "No services yet. Open Configure services, add a service using an approved port pair, then save before starting it.",
+  fr: "Aucun service. Ouvrez Configurer les services, ajoutez un service avec une paire de ports autorisée, puis enregistrez avant de le démarrer.",
+  eo: "Ankoraŭ neniu servo. Malfermu Agordi servojn, aldonu servon kun aprobita pordparo, kaj konservu antaŭ ol startigi ĝin.",
+};
 const copy = computed(() => wording[props.locale]);
 const msg = computed(() => messages[props.locale]);
-const rows = shallowRef<Row[]>();
+const rows = shallowRef<Row[] | null>();
+const unavailable = Symbol("unavailable worker manager");
 const review = shallowRef<Review>();
 const busy = ref(false);
 const failed = ref(false);
@@ -184,7 +195,7 @@ async function request(
     body: body ? JSON.stringify(body) : undefined,
     signal,
   });
-  if (!body && res.status === 404) return [];
+  if (!body && res.status === 404) return unavailable;
   const byteCount = Number(res.headers.get("Content-Length"));
   if (
     res.status !== 200 ||
@@ -245,6 +256,10 @@ async function refresh() {
     const payload = await request(life.signal);
     if (scope !== life || life.signal.aborted || configurationReadRequired)
       return;
+    if (payload === unavailable) {
+      rows.value = null;
+      return;
+    }
     if (!Array.isArray(payload) || payload.length > 8)
       throw Error("invalid status");
     const next = payload.map((item) => row(item));
@@ -405,7 +420,8 @@ onUnmounted(() => {
       {{ msg.refresh }}
     </button>
     <p v-if="failed" role="status">{{ frpPeerCopy[locale][3] }}</p>
-    <p v-else-if="rows?.length === 0">{{ copy[2] }}</p>
+    <p v-else-if="rows === null">{{ copy[2] }}</p>
+    <p v-else-if="rows?.length === 0">{{ emptyGuide[locale] }}</p>
     <ul v-else-if="rows">
       <li v-for="r in rows" :key="r.id">
         <bdi>{{ r.id }}</bdi

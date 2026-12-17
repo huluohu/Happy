@@ -13,6 +13,7 @@ for (const loseReceipt of [false, true]) {
       const revisionB = "2".repeat(32);
       const stopped = "3".repeat(32);
       const plan = "4".repeat(32);
+      let available = true;
       const calls: { method: string; body?: unknown }[] = [];
       const rows = [
         {
@@ -60,6 +61,7 @@ for (const loseReceipt of [false, true]) {
                   ? JSON.parse(init.body)
                   : undefined;
               calls.push({ method, body });
+              if (!available) return new Response(null, { status: 404 });
               let payload: unknown = rows;
               if (path.endsWith("/preview")) {
                 assert.deepEqual(body, {
@@ -124,7 +126,18 @@ for (const loseReceipt of [false, true]) {
           "unknown",
         );
         assert.equal(host.id("frp-ordinary-stop-alpha").props.disabled, true);
+        available = false;
         await click(host.id("frp-ordinary-refresh"));
+        assert.equal(
+          host.nodes().some((node) => node.text === "Acknowledge readback"),
+          false,
+        );
+        available = true;
+        await click(host.id("frp-ordinary-refresh"));
+        assert.equal(
+          host.nodes().some((node) => node.text === "Acknowledge readback"),
+          true,
+        );
         assert.equal(
           host.id("frp-ordinary-state-alpha").props["data-state"],
           "stopped",
@@ -135,7 +148,7 @@ for (const loseReceipt of [false, true]) {
         );
         assert.deepEqual(
           calls.map((c) => c.method),
-          ["GET", "POST", "POST", "GET"],
+          ["GET", "POST", "POST", "GET", "GET"],
         );
       } else {
         assert.equal(
@@ -345,4 +358,69 @@ test("saving an owned FRP selection replaces a status read begun before the save
     calls.filter((r) => r.path === path && r.method === "POST").length,
     1,
   );
+});
+
+test("first use distinguishes an unavailable worker manager from an empty approved profile", async (t) => {
+  const owner = "a".repeat(64);
+  const session = "b".repeat(64);
+  const base = "/api/frp-peer/ordinary-tcp";
+  let available = false;
+  const calls: string[] = [];
+  const host = harness(async () => assert.fail("unexpected API"), undefined, {
+    components: ["./FRPOrdinaryTCPPanel.vue", "./FRPOrdinaryTCPConfig.vue"],
+    api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
+    globals: {
+      AbortSignal,
+      TextDecoder,
+      fetch: async (path: string, init: RequestInit) => {
+        assert.equal(init.method, "GET");
+        calls.push(path);
+        if (path === base && !available)
+          return new Response(null, { status: 404 });
+        assert.ok(path === base || path === base + "/config");
+        const bytes = new TextEncoder().encode(
+          JSON.stringify(
+            path === base
+              ? []
+              : {
+                  available: true,
+                  blocked: false,
+                  revision: "1".repeat(32),
+                  grants: [
+                    { id: "alpha", relayPort: 24441, targetPort: 24451 },
+                  ],
+                  rows: [],
+                },
+          ),
+        );
+        return new Response(bytes, {
+          headers: {
+            "Content-Length": String(bytes.length),
+            "Content-Type": "application/json",
+          },
+        });
+      },
+    },
+  });
+  const mounted = host.mount("FRPOrdinaryTCPPanel.vue", {
+    owner,
+    session,
+    locale: "zh-Hans",
+  });
+  t.after(() => mounted.app.unmount());
+  await flush();
+  assert.ok(
+    host.nodes().some((node) => node.text?.includes("--frp-ordinary-profile")),
+  );
+  available = true;
+  await click(host.id("frp-ordinary-refresh"));
+  assert.ok(
+    host.nodes().some((node) => node.text?.includes("从已授权的端口对添加")),
+  );
+  assert.ok(
+    !host.nodes().some((node) => node.text?.includes("--frp-ordinary-profile")),
+  );
+  await click(host.id("frp-ordinary-config-open"));
+  assert.equal(host.id("frp-ordinary-config-add").props.disabled, false);
+  assert.deepEqual(calls, [base, base, base + "/config"]);
 });
