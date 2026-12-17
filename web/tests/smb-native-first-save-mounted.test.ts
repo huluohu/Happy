@@ -564,3 +564,61 @@ test("interrupted dedicated migration stays legacy until a fresh explicit confir
     },
   );
 });
+
+test("SMB first setup can review again only after an exact unchanged read; it never replays the lost save", async () => {
+  const newID = "f".repeat(48);
+  let reviews = 0;
+  let phase = ready;
+  await mounted(
+    ({ route, body }) => {
+      if (route === "setup") return json(phase);
+      if (route === "setup/review")
+        return ++reviews === 1
+          ? approved()
+          : json({
+              ...ready,
+              state: undefined,
+              reviewId: newID,
+              expires: new Date(Date.now() + 30_000).toISOString(),
+            });
+      if (reviews === 1) {
+        assert.deepEqual(body, exactConfirm.body);
+        phase = { ...ready, port: ready.port + 1 };
+        return json({ code: "smb_setup_unknown" }, 503);
+      }
+      assert.deepEqual(body, { ...exactConfirm.body, reviewId: newID });
+      phase = saved;
+      return json(saved);
+    },
+    async ({ click, calls, node }) => {
+      await click("first-read");
+      await click("first-review");
+      const old = node("first-confirm")?.props.onClick;
+      await click("first-confirm");
+      await click("first-read");
+      assert.ok(!node("first-review"));
+      phase = ready;
+      await click("first-read");
+      assert.equal(node("first-result")?.props["data-state"], "unknown");
+      assert.ok(node("first-review"));
+      await old();
+      await click("first-review");
+      await old();
+      assert.deepEqual(calls, [
+        get,
+        exactReview,
+        exactConfirm,
+        get,
+        get,
+        exactReview,
+      ]);
+      assert.ok(node("first-confirm"));
+      await click("first-confirm");
+      assert.equal(node("first-result")?.props["data-state"], "confirmed");
+      assert.deepEqual(calls.slice(-2), [
+        { ...exactConfirm, body: { ...exactConfirm.body, reviewId: newID } },
+        get,
+      ]);
+    },
+  );
+});

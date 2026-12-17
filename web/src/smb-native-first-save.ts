@@ -25,12 +25,14 @@ export function useNativeSMBFirstSave(
   const approval = shallowRef<Approval>();
   const pending = ref(false);
   const outcome = ref<Outcome>();
+  const readyRecheck = ref(false);
+  let firstAttempt: Approval | undefined;
   const canReview = computed(
     () =>
       (view.value?.state === "ready" ||
         view.value?.state === "legacy" ||
         (view.value?.state === "saved" && !!view.value.workspace)) &&
-      !outcome.value &&
+      (!outcome.value || (outcome.value === "unknown" && readyRecheck.value)) &&
       !pending.value &&
       !approval.value,
   );
@@ -52,6 +54,8 @@ export function useNativeSMBFirstSave(
       current.abort.abort();
     }
     clearApproval();
+    readyRecheck.value = false;
+    if (!uncertain) firstAttempt = undefined;
     pending.value = false;
     view.value = undefined;
     outcome.value = uncertain ? "unknown" : undefined;
@@ -88,6 +92,7 @@ export function useNativeSMBFirstSave(
     if (!op) return;
     clearApproval();
     const unknown = outcome.value === "unknown";
+    readyRecheck.value = false;
     view.value = undefined;
     if (!unknown) outcome.value = undefined;
     try {
@@ -96,7 +101,17 @@ export function useNativeSMBFirstSave(
         view.value = unknown && fresh === null ? undefined : fresh;
         // An exact old V2 readback proves no active migration. A new
         // review is allowed, never a replay of the lost execution.
-        if (unknown && fresh?.state === "legacy") outcome.value = undefined;
+        if (unknown && !firstAttempt && fresh?.state === "legacy")
+          outcome.value = undefined;
+        // A ready read describes the present, not the fate of a delayed POST.
+        // A deliberate fresh review replaces the old token on the server.
+        readyRecheck.value =
+          unknown &&
+          !!firstAttempt &&
+          fresh?.state === "ready" &&
+          fresh.port === firstAttempt.port &&
+          fresh.revision === firstAttempt.revision &&
+          sameNativeSMBWorkspace(fresh.workspace, firstAttempt.workspace);
       }
     } catch {
       if (op.live() && !unknown) outcome.value = "unavailable";
@@ -117,6 +132,8 @@ export function useNativeSMBFirstSave(
       return;
     const op = begin("review");
     if (!op) return;
+    const reconcilingFirst = readyRecheck.value;
+    readyRecheck.value = false;
     try {
       const reviewed = await reviewNativeSMBSetup(
         op.authority,
@@ -126,6 +143,7 @@ export function useNativeSMBFirstSave(
       if (!op.live()) return;
       const remaining = reviewed.deadline - Date.now();
       if (
+        (reconcilingFirst && reviewed.reviewId === firstAttempt?.reviewId) ||
         reviewed.port !== ready.port ||
         !!reviewed.dedicatedMigration !== (ready.state === "legacy") ||
         !sameNativeSMBWorkspace(reviewed.workspace, ready.workspace) ||
@@ -133,15 +151,17 @@ export function useNativeSMBFirstSave(
         remaining > 120_000
       ) {
         view.value = undefined;
-        outcome.value = "unavailable";
+        if (!reconcilingFirst) outcome.value = "unavailable";
         return;
       }
+      firstAttempt = undefined;
+      outcome.value = undefined;
       approval.value = reviewed;
       timer = setTimeout(clearApproval, remaining);
     } catch {
       if (op.live()) {
         view.value = undefined;
-        outcome.value = "unavailable";
+        if (!reconcilingFirst) outcome.value = "unavailable";
       }
     } finally {
       op.finish();
@@ -165,6 +185,7 @@ export function useNativeSMBFirstSave(
     }
     const op = begin("confirm");
     if (!op) return;
+    if (reviewed.revision === 0) firstAttempt = reviewed;
     clearApproval();
     view.value = undefined;
     try {
@@ -178,6 +199,7 @@ export function useNativeSMBFirstSave(
       );
       if (!op.live()) return;
       if (result.state === "conflict") {
+        firstAttempt = undefined;
         outcome.value = "conflict";
         return;
       }
@@ -197,6 +219,7 @@ export function useNativeSMBFirstSave(
         sameNativeSMBWorkspace(fresh.workspace, result.workspace)
       ) {
         view.value = fresh;
+        firstAttempt = undefined;
         outcome.value = reviewed.dedicatedMigration
           ? "migrated"
           : fresh.state === "revoked"
