@@ -120,6 +120,17 @@ class RestoreStatePreflightTests(unittest.TestCase):
             if fault == "policy-alias":
                 (state / "password-policy.json").unlink()
                 (state / "password-policy.json").symlink_to(state / "state.json")
+            if fault == "first-prerequisites":
+                for n in ("password-policy.json", "management-tls.json", "management-ca.pem"):
+                    prep = state / n
+                    prep.write_bytes(b"opaque prepared material")
+                    prep.chmod(0o600)
+            retained_state = state / "state.json"
+            if fault == "old-state":
+                retained_state.write_bytes(b"retained application data")
+                retained_state.chmod(0o600)
+            if fault == "old-state-alias":
+                retained_state.symlink_to(root / "absent")
             if fault == "pending":
                 (state / "state.json.identity-pending").write_text("synthetic never read")
             if fault == "pending-alias":
@@ -237,6 +248,8 @@ uci() { [ "$*" = "-q get happy.main.enabled" ] && echo 0; }
 timeout() {
     case "$*" in
         "-k 1 1 /bin/sh -c :") shift 3; "$@" ;;
+        '-k 1 3 ubus call service list {"name":"happy"}')
+            [ "$QA_ACTIVATION" != registered ] && printf '%s\n' '{}' ;;
         "-k 1 8 sha256sum /proc/self/fd/3")
             if [ -f "$QA_MOUNT_CALLS" ]; then
                 : > "$QA_MOUNT_CALLS.hash"
@@ -260,6 +273,9 @@ timeout() {
                         cp -p "$file" "$file.next" && mv "$file.next" "$file" || return 1 ;;
                 esac
                 if [ "$QA_ACTIVATION" = pending-on-hash ]; then : > "$QA_PENDING_PATH"; fi
+                if [ "$QA_ACTIVATION" = old-state-on-hash ]; then
+                    printf '%s' 'retained application data' > "$state_dir/state.json"
+                fi
             fi
             shift 3; "$@" ;;
         *) return 91 ;;
@@ -422,7 +438,27 @@ printf '%s\\n' 'split {APP} {FILES}'
             elif fault == "folders-stage-link":
                 self.assertTrue(staged_registration.is_symlink())
                 self.assertEqual(staged_registration.readlink(), root / "absent")
+            if fault in ("old-state", "old-state-on-hash"):
+                self.assertEqual(retained_state.read_bytes(), b"retained application data")
+            elif fault == "old-state-alias":
+                self.assertEqual(retained_state.readlink(), root / "absent")
+            elif fault == "first-prerequisites":
+                for n in ("password-policy.json", "management-tls.json", "management-ca.pem"):
+                    self.assertEqual((state / n).read_bytes(), b"opaque prepared material")
             return result
+
+    def test_first_install_is_not_authority_to_reuse_existing_application_state(self):
+        for arch in ("x86_64", "aarch64"):
+            for ipk in (False, True):
+                for fault in ("old-state", "old-state-alias", "old-state-on-hash", "first-prerequisites", None):
+                    with self.subTest(arch=arch, ipk=ipk, fault=fault):
+                        actual = self.invoke(fault, recover=False, arch=arch, ipk=ipk, elf="exact")
+                        if fault in ("first-prerequisites", None):
+                            self.assertEqual(actual.returncode, 0, actual.stderr)
+                            self.assertIn("first-install preflight passed", actual.stdout)
+                        else:
+                            self.assertEqual((actual.returncode, actual.stdout), (1, ""), actual.stderr)
+                            self.assertIn("existing application state", actual.stderr)
 
     def test_matching_pin_from_another_apk_is_not_target_approval(self):
         # Keep the hash exactly right for the supplied file, including the
@@ -491,12 +527,14 @@ printf '%s\\n' 'split {APP} {FILES}'
                     self.assertNotIn("unresolved operator fixture", result.stderr)
 
     def test_apk_merge_receipt_guard_does_not_change_independent_modes(self):
-        for args in ({"recover": False, "elf": "exact"},
-                     {"recover": False, "elf": "exact", "ipk": True},
+        for args in ({"recover": False, "elf": "exact", "ipk": True},
                      {"recover": True}):
             with self.subTest(args=args):
                 result = self.invoke("apk-merge-init", **args)
                 self.assertEqual(result.returncode, 0, result.stderr)
+        first_apk = self.invoke("apk-merge-init", recover=False, elf="exact")
+        self.assertEqual((first_apk.returncode, first_apk.stdout), (1, ""))
+        self.assertIn("unresolved Happy APK merge", first_apk.stderr)
 
     def test_disabled_restore_rechecks_after_last_elf_hash(self):
         for arch in ("x86_64", "aarch64"):

@@ -227,6 +227,7 @@ no_stage() { set -- "$1"/.folders-enrollment-*; [ "$#" = 1 ] && absent "$1"; }
 fresh() {
 	absent "$1/state.json.identity-pending" && no_stage "$1" || refuse 'unfinished enrollment'
 	absent "$1/state.json.identity-required" || refuse 'already enrolled'
+	absent "$1/state.json" || refuse 'existing application state; not a fresh installation'
 	absent "$1/file-folders-enrolled-v1.json" && absent "$1/private-folders-v1" &&
 		absent "$2/private-files-v1" || refuse 'old file library'
 }
@@ -437,13 +438,13 @@ if [ "$check_mode" = split-recovery ]; then
 	fi
 	printf 'Happy split-recovery configuration and mounts passed for %s; UI files and service were not tested.\n' "$abi"
 else
-	fresh "$state" "$files"
+	[ -n "$ipk" ] || check_first_apk_idle || exit 1
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'committed or effective activation changed during inspection'
 	roots
 	ids=$(root_ids) && [ "$ids" = "$fresh_ids" ] || refuse 'first-install roots changed'
 	mounts_ok
-	[ -n "$ipk" ] || check_first_apk_idle || exit 1
+	fresh "$state" "$files"
 	if [ -n "$elf" ]; then
 		printf 'Installed Happy matches the independently approved ELF.\n'
 	fi
