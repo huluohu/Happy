@@ -173,8 +173,19 @@ async function scenario(kind){
   const reviewTicket="b".repeat(48);
   const inboundRequests=[];
   let inboundStarted=false,inboundReceipt;
-  const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel, consentPolls=[];
-  let reviewID="c".repeat(43), begins=0;
+  const changedCallback=kind==="cold-app-callback-changed";
+  const replacedFinish=kind==="cold-app-finish-review-replaced";
+  const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel||
+    changedCallback||replacedFinish, consentPolls=[];
+  const initialDirectoryCallback="http://127.0.0.1:36217/baidu-callback";
+  let directoryCallback=initialDirectoryCallback;
+  const authorizeURL=()=>{
+    const query=new URLSearchParams({authorization_type:"directory",response_type:"code",
+      scope:"basic,netdisk",redirect_uri:directoryCallback,client_id:"owned-preview",
+      state:(begins===1?"s":"w").repeat(43)});
+    return "https://pan.baidu.com/union/oauth/authorize?"+query;
+  };
+  let reviewID=grantB, begins=0;
   let awaiting=false, callbackReady=false, holdFinishStatus=false, releaseFinishStatus;
   const priorStatus=prior==="late"||terminal==="post-window-active"?Promise.withResolvers():null;
   const reopening=typeof kind==="object"?kind.reopen:null;
@@ -464,7 +475,7 @@ async function scenario(kind){
       (journalReceipt?.partialRestart||journalReceipt?.afterEmpty)&&route==="pair-schedule/start"||
       inbound&&route==="schedule/start"||
       localJob&&route==="pair-schedule/local-stop"||
-      coldConsent&&["begin","directory/finish","directory/cancel"].includes(route)||
+      coldConsent&&["directory/begin-reviewed","directory/finish","directory/cancel"].includes(route)||
       savedRestart&&["pair-preset/forget","pair-schedule/start"].includes(route)||
       orphan&&["device-batch/preview","device-batch/commit","verify-file"].includes(route)||
       handoff&&["download","export"].includes(route)||
@@ -568,10 +579,11 @@ async function scenario(kind){
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
       const response=result({...((disconnecting||handoff||batch||modeFixture)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+        baiduDirectoryCallback:directoryCallback,
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
-          ...(!callbackReady?{baiduPendingUrl:"https://pan.baidu.com/union/oauth/authorize?authorization_type=directory"}:{})}:{})});
+          ...(!callbackReady?{baiduPendingUrl:authorizeURL()}:{})}:{})});
       if(holdOriginal&&delayedOriginal===true)return new Promise(resolve=>{
         delayedOriginal=()=>resolve(response);
       });
@@ -908,22 +920,30 @@ async function scenario(kind){
         return result({result:"equal"});
       }
       return result({code:"cloud_storage_grant_expired"},410);
-    case "begin":
+    case "directory/begin-reviewed":{
       assert.ok(coldConsent&&!grant&&!awaiting);
-      assert.deepEqual(JSON.parse(init.body),{});
+      const request=JSON.parse(init.body);
+      if(changedCallback&&request.callback!==directoryCallback){
+        assert.deepEqual(request,{folder:setupFolder,callback:initialDirectoryCallback});
+        return result({code:"baidu_setup_profile_changed"},412);
+      }
+      assert.deepEqual(request,{folder:setupFolder,callback:directoryCallback});
       awaiting=true;
       if(++begins===2)reviewID="d".repeat(43);
-      return result({folder:"/approved"});
+      return result({folder:setupFolder,url:authorizeURL(),baiduDirectoryReview:reviewID});
+    }
     case "directory/cancel":
       assert.ok(retiredCancel,"only retired cancel test allows this closed route");
-      assert.equal(JSON.parse(init.body).review,"c".repeat(43));
+      assert.deepEqual(JSON.parse(init.body),{review:grantB});
+      assert.notEqual(reviewID,grantB);
       return result({code:"cloud_storage_operation_refused"},409);
     case "directory/finish":
       assert.ok(coldConsent&&!grant&&awaiting&&callbackReady);
       assert.deepEqual(JSON.parse(init.body),{review:reviewID});
-      grant=grantB;
+      grant=reviewID;
       awaiting=false;
-      return result({connected:true});
+      return result({available:true,authorized:true,connected:true,directory:true,folder:setupFolder,
+        baiduDirectoryCallback:directoryCallback,baiduDirectoryGrant:grant,baiduScheduleUpload:true});
     case "schedule/start":{
       const payload=JSON.parse(init.body);
       inboundRequests.push(payload);
@@ -3487,7 +3507,7 @@ async function scenario(kind){
       finishRead();
       await pending;
       assert.notEqual(status()?.dataset.baiduPresetLocalResult,"matched");
-      assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/begin","POST"]]);
+      assert.deepEqual(traces.filter(([,m])=>m==="POST"),[["/api/cloud-storage/baidu/directory/begin-reviewed","POST"]]);
     }else{
       await pending;
       const pass=["available","readonly","mounted"].includes(localProbe);
@@ -3641,12 +3661,12 @@ async function scenario(kind){
     await control("begin").click();await tick();
     callbackReady=true;
     await consentPolls.shift()();
-    assert.deepEqual(posts(),["begin"]);
+    assert.deepEqual(posts(),["directory/begin-reviewed"]);
     await control("finish").click();await tick();
     totals();
     assert.equal(grant,grantB);
     assert.equal(button("start"),null);
-    assert.deepEqual(posts(),["begin","directory/finish"]);
+    assert.deepEqual(posts(),["directory/begin-reviewed","directory/finish"]);
     await button("use").click();
     assert.equal(folderReads,2);
     permitStart=true;
@@ -3655,7 +3675,7 @@ async function scenario(kind){
     await fresh.click();
     await fresh.listeners.click();
     await poll();
-    assert.deepEqual(posts(),["begin","directory/finish","pair-schedule/start"]);
+    assert.deepEqual(posts(),["directory/begin-reviewed","directory/finish","pair-schedule/start"]);
     if(terminal==="wrong-account"){
       totals();
       assert.equal(receipt().dataset.state,"complete");
@@ -3675,8 +3695,22 @@ async function scenario(kind){
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),[]);
     const oldForget=button("forget");
+    if(changedCallback)directoryCallback=initialDirectoryCallback+"-new";
     await control("begin").click();
     await tick();
+    if(changedCallback){
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"]);
+      assert.equal(begins,0,"the stale callback did not open a review");
+      assert.equal(control("finish"),null,"a profile mismatch cannot authorize or start");
+      assert.equal(grant,null);
+      assert.equal(button("start"),null);
+      await control("begin").click();
+      assert.equal(begins,1,"only a new explicit review uses the newly displayed callback");
+      assert.ok(control("finish")?.disabled);
+      assert.deepEqual(postRoutes(),Array(2).fill("/api/cloud-storage/baidu/directory/begin-reviewed"));
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     let finish=control("finish");
     if(retiredCancel){
       const oldCancel=finish.parent.children.find(n=>n.textContent===env.window.happyRegionalTranslate("baiduDirectoryCancel"));
@@ -3688,7 +3722,7 @@ async function scenario(kind){
       finish=control("finish");
       assert.equal(reviewID,"d".repeat(43));
       await oldCancel.listeners.click();
-      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/begin"],
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/begin-reviewed"],
         "obsolete cancel cannot submit a stale review action");
       assert.ok(finish.isConnected,"obsolete cancel cannot repaint the fresh explicit review");
       callbackReady=true;
@@ -3700,25 +3734,49 @@ async function scenario(kind){
       assert.equal(finish.disabled,false);
       await finish.click();
       await tick();
-      assert.equal(grant,grantB);
+      assert.equal(grant,reviewID);
       assert.ok(button("use"));
       assert.equal(button("start"),null,"archived pair remains unstarted after the new explicit authorization");
-      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/begin",
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/begin-reviewed",
         "/api/cloud-storage/baidu/directory/finish"]);
       assert.deepEqual(unexpected,[]);
       return;
     }
     assert.equal(finish.disabled,true,"pre-callback confirmation is still blocked");
-    assert.ok(finish.parent.children.some(node=>node.tag==="a"&&node.href.startsWith("https://pan.baidu.com/union/oauth/authorize?")&&node.rel==="noopener noreferrer"));
+    const authorization=finish.parent.children.find(node=>node.tag==="a");
+    assert.ok(authorization?.href.startsWith("https://pan.baidu.com/union/oauth/authorize?"));
+    assert.equal(authorization.rel,"noopener noreferrer");
+    const query=new URL(authorization.href).searchParams;
+    assert.deepEqual(Object.fromEntries(query),{authorization_type:"directory",response_type:"code",scope:"basic,netdisk",
+      redirect_uri:directoryCallback,client_id:"owned-preview",state:"s".repeat(43)});
+    assert.notEqual(query.get("state"),reviewID,"opaque OAuth state is not the UI review proof");
     await finish.listeners.click();
-    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin"]);
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"]);
     callbackReady=true;
     assert.ok(consentPolls.length,"active pending consent is polled locally");
     await consentPolls.shift()();
     assert.equal(finish.disabled,false);
     assert.equal(finish.parent.children.some(node=>node.tag==="a"),false,"consumed link is retired");
     assert.equal(button("start"),null);
-    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin"],"callback alone never exchanges or starts");
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"],"callback alone never exchanges or starts");
+    if(replacedFinish){
+      reviewID="d".repeat(43);
+      const old=finish;
+      await old.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"]);
+      assert.equal(grant,null,"the old Finish cannot consume a replacement ready review");
+      assert.equal(old.isConnected,false);
+      finish=control("finish");
+      assert.ok(finish?.isConnected&&!finish.disabled);
+      await old.listeners.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"]);
+      await finish.click();
+      assert.equal(grant,reviewID);
+      assert.equal(button("start"),null);
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(detachedFinish){
       holdFinishStatus=true;
       const attempt=finish.click();
@@ -3727,7 +3785,7 @@ async function scenario(kind){
       assert.equal(finish.isConnected,false);
       releaseFinishStatus();
       await attempt;
-      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin"],"detached confirmation cannot exchange credentials after its status request");
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"],"detached confirmation cannot exchange credentials after its status request");
       assert.equal(grant,null);
       assert.deepEqual(unexpected,[]);
       return;
@@ -3801,7 +3859,7 @@ async function scenario(kind){
           assert.match(getReceipt().textContent,expired?/重新授权/:/核对本机/);
           if(expired)assert.ok(control("begin")?.isConnected);
           assert.equal(section.querySelector("[data-schedule-start]"),null);
-          assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish",
+          assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish",
             "/api/cloud-storage/baidu/schedule/start"],"refresh cannot restart or renew");
         }
         if(kind==="cold-inbound-fresh")assert.notEqual(feedback.textContent,env.window.happyRegionalTranslate("baiduPresetStartOutcomeUnknown"));
@@ -3824,7 +3882,7 @@ async function scenario(kind){
     await button("use").click();
     assert.ok(button("start"),"only an explicit fresh saved-pair review offers Start");
     assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"idle");
-    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish"]);
+    assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
     if(savedRestart){
       permitStart=true;
       const start=button("start");
@@ -3883,7 +3941,7 @@ async function scenario(kind){
         assert.equal(typeof releaseForget,"function");
         if(hashing){digestGate();await hashing;}
         await start.listeners.click();
-        const expected=["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish","/api/cloud-storage/baidu/pair-preset/forget"];
+        const expected=["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish","/api/cloud-storage/baidu/pair-preset/forget"];
         assert.deepEqual(postRoutes(),expected,"a Forget in progress retires the earlier launch confirmation");
         assert.equal(start.isConnected,false);
         assert.equal(forget.isConnected,false);
@@ -3923,7 +3981,7 @@ async function scenario(kind){
       assert.equal(panel.querySelector("[data-schedule-receipt]").dataset.state,"waiting");
       assert.equal(button("use"),null);
       assert.equal(button("forget"),null);
-      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/begin","/api/cloud-storage/baidu/directory/finish",
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish",
         "/api/cloud-storage/baidu/pair-schedule/start"],"explicit start reuses the original preset with the new reviewed grant exactly once");
       pairReceipt=completedPair;
       for(const refresh of intervals)await refresh();
@@ -4806,6 +4864,8 @@ test("Baidu partial scheduled receipt preserves verified upload and never retrie
 }));
 
 test("Baidu cold archived pair needs fresh explicit consent then a new manual start review",()=>scenario("cold-app-consent"));
+test("Baidu cold Begin refuses a changed registered callback before a new explicit review",()=>scenario("cold-app-callback-changed"));
+test("Baidu cold Finish cannot consume a replacement ready review",()=>scenario("cold-app-finish-review-replaced"));
 
 test("Baidu cold saved pair: missing original local folder remains paused with local guidance",()=>scenario({reopen:"missing"}));
 test("Baidu cold saved pair: moved original local folder remains paused with local guidance",()=>scenario({reopen:"moved"}));
