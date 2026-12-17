@@ -20,6 +20,23 @@ python3 -IB docker/review-hub-update.py \
 
 `hub_references_match_only` **只说明两套引用与现场观测相符**。未验证这两版的配置迁移、文件库兼容及成对恢复；没有升级授权，也没有 `--apply`。
 
+### Docker Hub 双挂载升级
+
+仅限上述首装方式、已登记管理员及独立文件盘、两版镜像均已在本地的 Linux 实例。先暂停写入，独占项目，准备与两个挂载分离的绝对路径备份目录（本人所有、权限 `0700`，可容纳完整双备份）。保留首装私有目录和所有回执。用相同参数预检：
+
+```sh
+python3 -IB docker/upgrade-hub.py \
+  --source-container "${SOURCE_ID:?}" --project happy-home \
+  --storage-dir /srv/happy-files --private-dir /your/private --arch amd64 \
+  --source "${OLD_IMAGE:?}" "${OLD_VERSION:?}" "${OLD_COMMIT:?}" \
+  --target "${NEW_IMAGE:?}" "${NEW_VERSION:?}" "${NEW_COMMIT:?}" \
+  --private-parent /your/backup
+```
+
+启用了挂载媒体目录的 V9 文件库还须按下文追加同一套 `--mounted-catalog-verifier` 和 SHA256 参数。预检不检查数据兼容。只有在隔离副本上独立验证过这两个版本之间的恢复及兼容性后，才在上面的命令末尾加 `--apply`。工具重新核对旧版和新版，确认原管理员已登记，再停机，校验应用卷与文件盘的成对冷备并打印恢复记录目录，最后用新索引原地替换容器。不构建、不拉取、不改标签。
+
+`hub_upgrade_healthy` 表示健康检查、挂载根、登记信息、原 TLS 和管理员登记状态通过；私有目录会另存按新索引命名的下次升级回执。**还需本人用原管理员登录并打开升级前的已知文件**，确认后再恢复写入。如中断或没有成功回执，保留原始数据、两版镜像、备份和记录，不要重试或自动回滚。拿到记录目录时用 `python3 -IB docker/upgrade-storage-local.py --inspect-recovery "$RECEIPT"` 只读核对；按下文可附加 `--check-running-roots`。启动过的新版本可能已经写入，不能直接切回旧镜像。
+
 ## 本地升级
 
 从新目录升级时，不要直接执行 `docker compose up`，否则目录名可能被当成新项目名。用

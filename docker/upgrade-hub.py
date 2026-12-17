@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Upgrade a reviewed Docker Hub split installation. No pull, rebuild, retag or automatic retry."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+review = runpy.run_path(str(Path(__file__).with_name('review-hub-update.py')))
+st, hub, ca, need = (review[key] for key in ('st', 'hub', 'ca', 'need'))
+
+
+class HubPins:
+    """Bind the cold-upgrade transaction to the exact live observations, never a saved review."""
+
+    def __init__(self, args, execute):
+        self.args, self.execute = args, execute
+        binding = {}
+        review['review'](args.source_container, args.project, args.arch, args.storage_dir, args.private_dir,
+                         args.source, args.target, execute, binding=binding)
+        self.docker = binding['docker']
+        self.before, self.observe, self.local = binding['before'], binding['observe'], binding['local']
+        self.receipt, self.verifier = binding['receipt'], binding['verifier']
+        self.old, self.new = ids = self.before[:2]
+        self.source = args.project, args.storage_dir, self.old
+        self.choices = dict(zip(ids, binding['choices']))
+        self.items = dict(zip(ids, (args.source, args.target)))
+        self.refs = {iid: item[0] for iid, item in self.items.items()}
+        self.descriptors = dict(zip(ids, self.before[-2:]))
+        self.recovery = {}
+        for name, iid in zip(('source', 'target'), ids):
+            chain = self.descriptors[iid]
+            self.recovery[name] = self.refs[iid]
+            self.recovery[name + 'Descriptor'] = chain[1] if chain else None
+        self.next = review['successor'](args.private_dir, args.project, args.target[0])
+        self.inputs = ca['inputs'](self.next, True).split()
+        self.saved = ca['snapshot'](self.receipt)
+        self.engine = self.before[3].split()[1].rsplit(':', 1)[0]
+        self.generation = self.before[3].split()[3]
+        _, self.port, self.subnet, _, _ = st['topology'](self.before[2], args.source_container, 'running')
+
+    def image_info(self, iid):
+        need(self.local(self.items[iid]) == (iid, self.descriptors[iid]), 'hub_image_changed')
+        return iid, self.args.arch
+
+    def check_model(self, model, iid):
+        expected = self.before[7]
+        service = {**expected['services']['happy'], 'image': self.refs[iid]}
+        need(model == {**expected, 'services': {'happy': service}}, 'hub_model_changed')
+
+    def check_container(self, live, iid, app, media):
+        review['check_specs'](live, app, media)
+        key = 'source' if iid == self.old else 'target'
+        need(st['hub_matches']({'hub': self.recovery}, key, live), 'hub_container_changed')
+
+    def verify_owner(self, cid, iid):
+        args = self.args
+        _, env = st['docker_connection'](self.execute)
+        proof, stamp = self.before[3:5]
+        root = proof.split()[2].split(':', 1)[1]
+        network = args.project + '_happy_storage_management'
+        expected_network = self.before[2]['NetworkSettings']['Networks'][network]['NetworkID']
+
+        def call(*op):
+            return self.execute([*self.docker, *op], env, 15)
+
+        def verify(roots):
+            live = st['singular'](call('container', 'inspect', cid))
+            _, _, _, app, media = st['topology'](live, cid, 'running')
+            self.check_container(live, iid, app, media)
+            need(live['Image'] == iid and roots == self.before[6]
+                 and live['NetworkSettings']['Networks'][network]['NetworkID'] == expected_network
+                 and st['upgrade_volume_generation'](call, app, args.project) == self.generation
+                 and ca['snapshot'](self.receipt) == self.saved
+                 and ca['inputs'](self.next, True).split() == self.inputs, 'hub_installation_changed')
+            need(call('container', 'exec', cid, '/bin/sh', '-c', self.verifier, '--', 'verify-next',
+                      *self.inputs, stamp, root) == b'', 'original_tls_not_confirmed')
+
+        service = self.engine, args.project, args.storage_dir, self.port, self.subnet
+        result = st['check_owner_status'](cid, iid, execute=self.execute,
+                                          installation=dict(service=service, verify_roots_and_tls=verify))
+        need(result['status'] == 'owner_enrolled_login_not_checked', 'owner_not_enrolled')
+
+    def before_stop(self, roots, engine, started, generation):
+        need(roots == self.before[6] and engine == self.engine and generation == self.generation
+             and started == self.before[2]['State']['StartedAt'], 'hub_source_changed')
+        self.verify_owner(self.args.source_container, self.old)
+        need(self.observe() == self.before, 'hub_source_changed')
+
+    def finish(self, cid):
+        self.verify_owner(cid, self.new)
+        args = self.args
+        token = args.target[0].split(':')[-1]
+        key, root = hub['fresh']['media_selection'](args.storage_dir, self.new, token)
+        proof = f'{self.docker[-1]} {self.engine}:{key} {args.project}:{root} {self.generation}'
+        # Write a distinct next-hop receipt; retain the initial receipt for recovery.
+        ca['receipt']('save', self.next, proof, self.before[4], args.project, self.new,
+                      token, args.storage_dir, *self.inputs)
+
+
+def upgrade(args, *, execute=st['run']):
+    pins = HubPins(args, execute)
+    args.image = pins.new
+    args.resume_on_backup_refusal = False
+    return st['upgrade'](args, execute=execute, hub=pins)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for key in ('source-container', 'project', 'arch', 'storage-dir', 'private-parent'):
+        parser.add_argument('--' + key, required=True)
+    parser.add_argument('--private-dir', type=Path, required=True)
+    for key in ('source', 'target'):
+        parser.add_argument('--' + key, nargs=3, metavar=('INDEX', 'VERSION', 'COMMIT'), required=True)
+    parser.add_argument('--mounted-catalog-verifier')
+    parser.add_argument('--mounted-catalog-verifier-sha256')
+    parser.add_argument('--apply', action='store_true', help='Stop, back up and replace after independent compatibility verification')
+    args = parser.parse_args()
+    try:
+        print(json.dumps(upgrade(args)))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
+            subprocess.SubprocessError):
+        sys.exit('Hub upgrade incomplete. Keep both roots, backup and receipts. Inspect state; do not retry or reinitialize.')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,4 +1,8 @@
 """Controlled Docker responses; optional stock Compose parser, no Engine or registry."""
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+import io
+import tarfile
 import hashlib
 import json
 import os
@@ -114,6 +118,12 @@ class Review(unittest.TestCase):
     def test_indexed_comparison(self):
         for fault in ('ok', 'bad-config-size', 'bad-config-type', 'bad-config-digest', 'index-as-config'):
             self.compare(True, fault)
+
+    @unittest.skipUnless(parser, 'set HAPPY_COMPOSE_PARSER for stock Compose')
+    def test_hub_upgrade(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        for modern in (False, True):
+            self.compare(modern, 'upgrade')
 
     def compare(self, modern, issue='ok'):
         for arch in ('amd64', 'arm64'):
@@ -283,6 +293,10 @@ class Review(unittest.TestCase):
                 data = raw[op[-1]]
                 return data + b'\n' if fault == ('index' if op[-1] in models else 'manifest') else data
             self.fail(op)
+        if fault == 'upgrade':
+            self.cutover(execute, media, private, arch, old, new, candidate, child(new[0]) if modern else None)
+            return
+
         def check():
             return review['review'](CID, PROJECT, arch, media, private, old, new, execute)
         if fault in ('ok', 'reordered'):
@@ -300,6 +314,133 @@ class Review(unittest.TestCase):
         else:
             with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                 check()
+
+
+    def cutover(self, read, media, private, arch, old, new, candidate, manifest):
+        module = runpy.run_path(str(ROOT/'docker/upgrade-hub.py'))
+        st = module['st']
+        pair = st['PAIR']
+        pack = runpy.run_path(str(ROOT/'scripts/test-cold-storage-pair.py'))['pack']
+        src, _ = pack(private, 'a', b'known-file', upgrade_epoch='3')
+        with tarfile.open(src/'app.tgz') as fh:
+            reg = fh.extractfile('./file-folders-enrolled-v1.json').read()
+        target = 'b'*64
+        for issue in ('preview', 'owner', 'app', 'media', 'drift', 'wrong-ref', 'damaged',
+                      'lost-start', 'tls-change', 'ok'):
+            vault = private.parent / ('vault-' + issue)
+            vault.mkdir(mode=0o700)
+            effects = []
+            args = SimpleNamespace(source_container=CID, project=PROJECT, arch=arch, storage_dir=media,
+                                   private_dir=private, source=old, target=new, apply=issue != 'preview', private_parent=str(vault))
+
+            def execute(argv, env, timeout, **kw):
+                op = argv[3:]
+                replaced = 'create' in effects
+                cid = target if replaced else CID
+                if op[:2] == ['container', 'inspect']:
+                    self.assertEqual(op[-1], cid)
+                    obj = json.loads(read([*argv[:3], 'container', 'inspect', '--format', review['FIELDS'], CID],
+                                          env, timeout))
+                    state = obj['State']
+                    state.update(Dead=False, Paused=False, OOMKilled=False, Error='', ExitCode=0)
+                    if replaced:
+                        obj.update(Id=target, Image=candidate, ImageManifestDescriptor=manifest)
+                        obj['Config']['Image'] = 'other:latest' if issue == 'wrong-ref' else new[0]
+                        state['StartedAt'] = '2026-12-03T00:00:00Z'
+                        if 'start' not in effects:
+                            state.update(Running=False, Pid=0, Status='created', StartedAt=st['ZERO_STARTED'])
+                    elif 'stop' in effects:
+                        state.update(Running=False, Pid=0, Status='exited', FinishedAt='2026-12-02T00:00:00Z')
+                    return formatted(op[3], obj) if '--format' in op else wire([obj])
+                if op[:2] == ['container', 'exec']:
+                    self.assertEqual(op[2], cid)
+                    if 'owner-enrollment-status' in op:
+                        return b'owner_recovery_required\n' if issue == 'owner' else b'owner_enrolled_login_not_checked\n'
+                    if 'verify-next' in op and replaced and issue == 'tls-change':
+                        raise ValueError('changed TLS')
+                    if st['REGISTRATION_PROBE'] in op:
+                        return reg
+                if op[:2] == ['container', 'ls'] or op[:1] == ['compose'] and 'ps' in op:
+                    return cid.encode()
+                if op == ['container', 'stop', '--time', '15', CID]:
+                    effects.append('stop')
+                    return b''
+                if op[:1] == ['compose'] and 'create' in op:
+                    self.assertEqual(op[-6:], ['create', '--no-build', '--pull', 'never', '--force-recreate', 'happy'])
+                    self.assertEqual(env['HAPPY_HUB_IMAGE'], new[0])
+                    effects.append('create')
+                    if issue == 'damaged':
+                        archive, = vault.glob('happy-pair.*/media.tgz')
+                        archive.write_bytes(b'broken')
+                    return b''
+                if op == ['container', 'start', target]:
+                    effects.append('start')
+                    if issue == 'lost-start':
+                        raise subprocess.TimeoutExpired('start', 60)
+                    return b''
+                if issue == 'drift' and effects and op[:2] == ['image', 'inspect'] and op[-1] == new[0]:
+                    raise ValueError('changed')
+                return read(argv, env, timeout)
+
+            def capture(argv, env, out, *a, **kw):
+                self.assertIn(CID+':ro', argv)
+                role = 'app' if argv[argv.index('-C')+1] == st['STATE'] else 'media'
+                effects.append(role)
+                if issue == role:
+                    raise subprocess.TimeoutExpired('tar', 900)
+                out.write((src/(role+'.tgz')).read_bytes())
+
+            original = os.stat
+            def fixture_stat(path, **kw):
+                row = original(path, **kw)
+                if path == media:
+                    return SimpleNamespace(st_dev=row.st_dev, st_ino=row.st_ino, st_mode=0o40700,
+                                           st_uid=10001, st_gid=10001)
+                return row
+
+            with self.subTest(issue=issue), patch.object(pair.restore, 'copy_bounded_readback', capture), \
+                    patch.object(os, 'stat', fixture_stat), redirect_stdout(io.StringIO()):
+                if issue == 'preview':
+                    self.assertEqual(module['upgrade'](args, execute=execute)['status'], 'storage_upgrade_ready')
+                    self.assertEqual(effects, [])
+                    continue
+                successor = review['successor'](private, PROJECT, new[0])
+                self.assertFalse(successor.exists())
+                if issue == 'ok':
+                    result = module['upgrade'](args, execute=execute)
+                    self.assertEqual(result['status'], 'hub_upgrade_healthy')
+                    self.assertFalse(result['loginChecked'] or result['userFileChecked'])
+                    token = new[0].split(':')[-1]
+                    proof = hub['ca']['receipt']('read', successor, '', '', PROJECT, candidate, token,
+                                                 media, *hub['ca']['inputs'](successor, False).split())
+                    key, _ = hub['fresh']['media_selection'](media, candidate, token)
+                    self.assertIn(ENGINE + ':' + key, proof)
+                else:
+                    with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                        module['upgrade'](args, execute=execute)
+                    self.assertFalse(successor.exists())
+                if issue == 'owner':
+                    self.assertEqual(effects, [])
+                    continue
+                expected = ['stop', 'app', 'media', 'create', 'start']
+                if issue in ('app', 'media'):
+                    self.assertEqual(effects, expected[:expected.index(issue)+1])
+                    continue
+                self.assertEqual(effects, expected[:{'drift':3, 'wrong-ref':4, 'damaged':4}.get(issue, 5)])
+                receipt, = vault.glob('happy-storage-upgrade.*')
+                intent = json.loads((receipt/'intent.json').read_bytes())
+                self.assertEqual(intent['hub']['target'], new[0])
+                if issue in ('ok', 'lost-start'):
+                    recovered = st['inspect_recovery'](str(receipt), execute=execute, approved=(target, candidate))
+                    self.assertEqual(recovered['liveRoots']['status'], 'both_roots_observed')
+                    out = vault/'restore'
+                    out.mkdir(mode=0o700)
+                    restored = pair.stage(str(vault/intent['pair']), intent['manifestSHA256'], str(out))
+                    self.assertEqual((restored/'app/state.json').read_bytes(), b'app-known-file')
+                    self.assertEqual((restored/('media/private-files-v1/b-'+'1'*32)).read_bytes(), b'known-file')
+                    self.assertEqual(effects, expected)
+                if issue == 'drift':
+                    self.assertIn('sourceObservation', st['inspect_recovery'](str(receipt), execute=execute))
 
 
 if __name__ == '__main__':

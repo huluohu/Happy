@@ -316,6 +316,13 @@ def check_stop_epoch(start, finish):
     need(engine_timestamp(start) <= engine_timestamp(finish), "source_epoch_unavailable")
 
 
+def hub_matches(plan, key, obj):
+    ref = plan["hub"][key]
+    return (isinstance(ref, str) and re.fullmatch(r"docker\.io/[a-z0-9_-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}", ref)
+            and obj["Config"]["Image"] in (ref, ref[10:])
+            and obj.get("ImageManifestDescriptor") == plan["hub"][key + "Descriptor"])
+
+
 def observe_stopped_source(plan, location, execute):
     """An absent pending record says nothing about a replacement or the safety of retrying."""
     source, app, media = plan["source"], plan["app"], plan["media"]
@@ -334,7 +341,8 @@ def observe_stopped_source(plan, location, execute):
         state = obj["State"]
         need(project == plan["project"] and "https://localhost:" + port == plan["origin"]
              and obj["Image"] == plan["originalImage"]
-             and reference in (obj["Image"], project + "-happy", project + "-happy:latest")
+             and (hub_matches(plan, "source", obj) if "hub" in plan else
+                  reference in (obj["Image"], project + "-happy", project + "-happy:latest"))
              and state["StartedAt"] == start and state["FinishedAt"] == finish
              and all(state.get(k) is False for k in ("Dead", "Paused", "OOMKilled", "Running", "Restarting"))
              and type(state["Pid"]) is int and type(state["ExitCode"]) is int
@@ -441,6 +449,7 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, app
             check_volume_root(obj)
             av, mv = PAIR.fs_record(obj)
             need(obj["Id"] == target and obj["Image"] == plan["image"]
+                 and ("hub" not in plan or hub_matches(plan, "target", obj))
                  and cfg["Labels"]["com.docker.compose.project"] == plan["project"]
                  and cfg["Labels"]["com.docker.compose.service"] == "happy"
                  and flag_value(cfg["Cmd"], "-management-origin") == plan["origin"]
@@ -582,7 +591,7 @@ def check_owner_status(cid, image, *, execute=None, installation=None):
     return {"status": reply[:-1].decode("ascii"), "container": cid, "image": image}
 
 
-def upgrade(args, *, execute=run):
+def upgrade(args, *, execute=run, hub=None):
     need(sys.platform == "linux" and PAIR.IDS.fullmatch(args.source_container)
          and PAIR.IMAGES.fullmatch(args.image), "use_full_local_ids")
     parent = PAIR.private_parent(args.private_parent)
@@ -610,14 +619,20 @@ def upgrade(args, *, execute=run):
     tag = project + "-happy:latest"
     old_image = old["Image"]
     source_pin, target_pin = getattr(args, "source_pin", None), getattr(args, "target_pin", None)
-    pinned = source_pin is not None or target_pin is not None
-    if pinned:
+    file_pins = source_pin is not None or target_pin is not None
+    pinned = file_pins or hub is not None
+    if hub is not None:
+        need(not file_pins and docker == hub.docker and (project, media_path, old_image) == hub.source,
+             "unexpected_hub_installation")
+    elif file_pins:
         need(source_pin and target_pin and source_pin != target_pin, "both_distinct_pins_required")
         need(old["Config"]["Image"] == old_image, "expected_immutable_source")
     else:
         need(old["Config"]["Image"] in (tag, tag.removesuffix(":latest")), "not_a_standard_compose_source")
 
     def image_info(ref):
+        if hub is not None:
+            return hub.image_info(ref)
         img = singular(call("image", "inspect", ref))
         need(img["Os"] == "linux" and img["Architecture"] in ("amd64", "arm64")
              and img["Config"]["User"] == UID and img["Config"]["Entrypoint"] == ["/usr/local/bin/happy"],
@@ -639,13 +654,17 @@ def upgrade(args, *, execute=run):
              and not any(overlap(path, Path(m["Source"])) for m in (app, media)), "unsafe_image_pin")
         return PIN.snapshot(path)
 
-    if pinned:
+    if file_pins:
         for iid, path in ((old_image, source_pin), (image, target_pin)):
             saved = snapshot(path)
             need(saved is not None and saved[1] == PIN.service(iid, arch), "unexpected_image_pin")
             pins[iid] = (path, saved)
 
     def compose_for(iid):
+        if hub is not None:
+            cmd, settings = hub.choices[iid]
+            env.update(settings)
+            return cmd
         if not pinned:
             return compose
         for path, saved in pins.values():
@@ -677,20 +696,25 @@ def upgrade(args, *, execute=run):
         need(PAIR.IDS.fullmatch(cid), "expected_one_project_service")
         return cid
 
+    def reference(iid):
+        return hub.refs[iid] if hub is not None else iid
+
     def render(iid):
         model = PAIR.read_json(call(*compose_for(iid), "config", "--format", "json"))
         validate_render(model, project, port, subnet, media_path, old["Config"]["Cmd"], old["Config"]["Healthcheck"]["Test"])
         if pinned:
             svc = model["services"]["happy"]
-            need("build" not in svc and svc["image"] == iid and svc["platform"] == "linux/" + arch
+            need("build" not in svc and svc["image"] == reference(iid) and svc["platform"] == "linux/" + arch
                  and svc["pull_policy"] == "never", "unexpected_pinned_render")
+        if hub is not None:
+            hub.check_model(model, iid)
         return model
 
     def rendered():
         target_model = render(image)
         if pinned:
             source_model = render(old_image)
-            source_model["services"]["happy"]["image"] = image
+            source_model["services"]["happy"]["image"] = reference(image)
             need(source_model == target_model and images_match(), "pinned_deployment_changed")
         return target_model
 
@@ -714,9 +738,12 @@ def upgrade(args, *, execute=run):
     def check(cid, image_id, status, *, require_healthy=True):
         nonlocal live_roots
         live = inspect(cid)
+        if hub is not None:
+            hub.check_container(live, image_id, app, media)
         need(live["Image"] == image_id and topology(live, cid, status, require_healthy=require_healthy) == expected
              and host_identity(media_path) == host_stamp
-             and (not pinned or (live["Config"]["Image"] == image_id and live["Config"]["Cmd"] == old["Config"]["Cmd"]))
+             and (not pinned or ((hub is not None or live["Config"]["Image"] == image_id)
+                 and live["Config"]["Cmd"] == old["Config"]["Cmd"]))
              and selected(image_id) == cid, "deployment_changed")
         if status == "running":
             roots = observe_live_bind(call, cid, media_path, host_stamp)
@@ -773,6 +800,8 @@ def upgrade(args, *, execute=run):
         options = catalog_options(verifier, verifier_sha, parent, app, media)
         need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         verify_app_volume()
+        if hub is not None:
+            hub.before_stop(live_roots, engine, started, original_created)
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
         need(stopped["StartedAt"] == started, "source_restarted")
@@ -829,6 +858,8 @@ def upgrade(args, *, execute=run):
                 "pair": pair.name, "manifestSHA256": digest}
         if options:
             plan["mountedCatalogSHA256"] = verifier_sha
+        if hub is not None:
+            plan["hub"] = hub.recovery
         save_record(location, "intent.json", plan)
         PAIR.sync_dir(parent)
         print(json.dumps({"status": "storage_upgrade_backup_verified", "path": str(pair), "receipt": str(location),
@@ -862,6 +893,10 @@ def upgrade(args, *, execute=run):
         save_record(location, "start-pending.json",
                     {"version": 2, "phase": "start_pending", "target": target, "manifestSHA256": digest,
                      "intentSHA256": hashlib.sha256(record_bytes(plan)).hexdigest()})
+        if hub is not None:
+            # The replacement may exist, but never start it if the backup
+            # ceased to match while Compose was recreating the service.
+            PAIR.validate_pair(str(pair), digest, expected_app_registration_sha256=registration[1], **options)
         pending = check(target, image, "created")
         new = pending["State"]
         need(new["StartedAt"] == ZERO_STARTED and new["Pid"] == 0, "replacement_already_started")
@@ -882,6 +917,12 @@ def upgrade(args, *, execute=run):
         verify_app_volume()
         call("container", "start", target, timeout=60)
         wait_healthy(target, image, network)
+        if hub is not None:
+            need(running_storage_registration(call, target) == registration, "target_registration_changed")
+            unchanged()
+            hub.finish(target)
+            return {"status": "hub_upgrade_healthy", "project": project, "port": port, "container": target,
+                    "receipt": str(location), "loginChecked": False, "userFileChecked": False}
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
 
 

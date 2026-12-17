@@ -100,14 +100,22 @@ def compare_index(call, reference, arch, image, observed):
     return child['digest'], config['digest']
 
 
-def review(cid, project, arch, directory, private, source, target, execute=st['run']):
+def successor(private, project, reference):
+    return private / ('.happy-hub-upgrade-' + project + '-' + reference.split(':')[-1] + '.json')
+
+
+def review(cid, project, arch, directory, private, source, target, execute=st['run'], *, binding=None):
     choices = [hub['selection'](x[0], arch, project, directory) for x in (source, target)]
     need(pair.IDS.fullmatch(cid) and version(source) < version(target) and source[0] != target[0]
          and source[0].split('@')[0] == target[0].split('@')[0], 'not_a_forward_same_repository_pair')
     need({'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'}.isdisjoint(os.environ), 'context_override')
     docker, base = st['docker_connection'](execute)
     base = {k: v for k, v in base.items() if not k.startswith(('BUILDX_', 'BUILDKIT_'))}
-    receipt = private / ('.happy-hub-initial-' + project + '.json')
+    receipt = successor(private, project, source[0])
+    try:
+        receipt.lstat()
+    except FileNotFoundError:
+        receipt = private / ('.happy-hub-initial-' + project + '.json')
     verifier = Path(__file__).with_name('inspect-initial-tls.sh').read_text()
 
     def call(*args, env=base, timeout=35):
@@ -204,6 +212,10 @@ def review(cid, project, arch, directory, private, source, target, execute=st['r
                    evidence['sourceConfigDescriptor'], evidence['targetConfigDescriptor']}
             need(len(ids) == 6, 'ambiguous_release_chain')
         need(before == observe(), 'observations_changed')
+    if binding is not None:
+        # Private, in-process observations only. Never accept a JSON review as input.
+        binding.update(before=before, observe=observe, local=local, docker=docker,
+                       choices=choices, receipt=receipt, verifier=verifier)
     return {'status': 'hub_references_match_only', 'project': project, 'arch': arch,
             'source': source[0], 'sourceID': before[0], 'target': target[0], 'targetID': before[1],
             'upgradeAuthorized': False, **evidence}
