@@ -297,12 +297,6 @@ status_service() {
 	_procd_status happy "${1:-instance1}"
 }
 
-happy_managed_instance_running() {
-	local state
-	state="$(_procd_status happy instance1 2>/dev/null)" || return 1
-	[ "$state" = running ]
-}
-
 happy_layout() {
 	case "$#:${1-}" in
 		1:overlay) want='legacy overlay' ;;
@@ -341,6 +335,49 @@ happy_split_identity() (
 			[ "$(stat -Lc '%d:%i' "$proc/exe")" = "$exe" ] || exit 1
 	fi
 	[ "$(stat -c '%d:%i' "$proc")" = "$stamp" ] && echo "$1 $stamp $tick"
+)
+
+# Attribute the literal IPv4 management listener to stock procd's named
+# worker, not merely a different responder in the caller's network namespace.
+happy_managed_listener() (
+	local reply state pid proc identity network address inode file count
+	reply=$(happy_split_query) && [ "${#reply}" -le 32768 ] || exit 1
+	state=$(jsonfilter -s "$reply" -e '@.happy.instances.instance1.running') && [ "$state" = true ] || exit 1
+	pid=$(jsonfilter -s "$reply" -e '@.happy.instances.instance1.pid') || exit 1
+	case "$pid" in ''|0*|*[!0-9]*) exit 1 ;; esac
+	[ "${#pid}" -le 7 ] && [ "$pid" -ge 2 ] && [ "$pid" -le 4194304 ] || exit 1
+	proc=/proc/$pid
+	identity=$(happy_split_identity "$pid" ready) || exit 1
+	network=$(stat -Lc '%d:%i' /proc/self/ns/net) &&
+		[ "$(stat -Lc '%d:%i' "$proc/ns/net")" = "$network" ] || exit 1
+	address=$(printf '%04X' "$1") || exit 1
+	inode=$(LC_ALL=C awk -v port="$address" '
+		NR > 32769 || length($0) > 4096 { bad=1; exit }
+		NR == 1 {
+			if ($1 != "sl" || $2 != "local_address" || $3 != "rem_address" || $4 != "st") { bad=1; exit }
+			next
+		}
+		NF < 10 { bad=1; exit }
+		$4 == "0A" && $2 == ("00000000:" port) { bad=1; exit }
+		$4 == "0A" && $2 == ("0100007F:" port) {
+			if ($3 != "00000000:0000" || $10 !~ /^[1-9][0-9]*$/ || length($10) > 20 || ++matches != 1) {
+				bad=1; exit
+			}
+			candidate=$10
+		}
+		END { if (bad || matches != 1) exit 1; print candidate }
+	' "$proc/net/tcp") || exit 1
+	count=0
+	for file in "$proc"/fd/*; do
+		count=$((count+1))
+		[ "$count" -le 4096 ] || exit 1
+		[ "$(readlink "$file" 2>/dev/null)" = "socket:[$inode]" ] || continue
+		[ "$(happy_split_identity "$pid" ready)" = "$identity" ] &&
+			[ "$(stat -Lc '%d:%i' "$proc/ns/net")" = "$network" ] || exit 1
+		printf '%s %s %s\n' "$identity" "$network" "$inode"
+		exit 0
+	done
+	exit 1
 )
 
 # Stock instance_dump.
@@ -534,8 +571,9 @@ happy_https_plan() {
 health() (
 	happy_service_context && [ "$enabled" = 1 ] || return 1
 	[ "$#" = 0 ] || [ "$#:$1" = "1:$happy_plan" ] || return 1
-	happy_managed_instance_running || {
-		h_err 'the managed procd instance is not running'
+	local listener
+	listener=$(happy_managed_listener "$port") || {
+		h_err 'managed procd instance listener ownership not confirmed'
 		return
 	}
 	if [ "$management_transport" = https ]; then
@@ -544,7 +582,11 @@ health() (
 	else
 		happy_probe --healthcheck --listen "127.0.0.1:$port" || return 1
 	fi
-	happy_managed_instance_running && happy_same_plan
+	[ "$(happy_managed_listener "$port")" = "$listener" ] || {
+		h_err 'managed procd instance listener changed or became unconfirmed'
+		return
+	}
+	happy_same_plan
 )
 
 service_started() {

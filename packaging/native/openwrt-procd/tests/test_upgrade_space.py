@@ -1056,7 +1056,7 @@ esac
         return "\n".join(paths)
 
     def test_incoming_init_limit(self):
-        for size, code in ((20480, 0), (20481, 1)):
+        for size, code in ((20480, 0), (22528, 0), (22529, 1)):
             paths = self.package_paths().replace("size: 16195", f"size: {size}")
             result = self.invoke(QA_SPACE="100000", QA_APK_PATHS=paths, QA_INSTALLED_SIZE=str(41803636 - 16195 + size))
             self.assertEqual(result.returncode, code, result.stderr)

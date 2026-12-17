@@ -312,7 +312,7 @@ snapshot() (
         exit 0
     fi
     inspect usr/sbin/happy 755 67108864 "$1" || exit 1
-    inspect etc/init.d/happy 755 20480 "$2" || exit 1
+    inspect etc/init.d/happy 755 22528 "$2" || exit 1
     inspect usr/libexec/happy/openwrt-split-uci.uc 644 8192 "$3" || exit 1
     inspect usr/share/doc/happy/manifest.json 644 4096 "$4" || exit 1
     if [ -n "$plan" ]; then disabled_view "$3" || exit 1; fi

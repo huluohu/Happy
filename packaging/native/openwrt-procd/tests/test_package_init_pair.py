@@ -16,6 +16,35 @@ def digest(raw):
 
 
 class PackagedInitPair(unittest.TestCase):
+    def test_fresh_apk_and_ipk_carry_the_exact_current_init_and_reader(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            binary = root / "happy"
+            binary.write_bytes(executable(62))
+            approved = digest(binary.read_bytes())
+            init_path = "etc/init.d/happy"
+            init = (stage.ROOT / "files/happy.init").read_bytes()
+            reader = stage.UCI_HELPER_SOURCE.read_bytes()
+
+            apk_root = root / "apk-stage"
+            sizes, _ = apk.stage_payload(binary, approved, apk_root)
+            self.assertEqual(dict(sizes)[init_path], len(init))
+            self.assertEqual((apk_root / init_path).read_bytes(), init)
+            self.assertEqual((apk_root / stage.UCI_HELPER).read_bytes(), reader)
+            self.assertEqual({p.relative_to(apk_root).as_posix() for p in apk_root.rglob("*") if p.is_file()},
+                             {name for name, _ in sizes})
+
+            package, index = ipk.make_ipk(binary, approved, "1.0.0-r1")
+            ipk.verify_split_reader_member(package, index)
+            data = members(members(package)["data.tar.gz"][0])
+            self.assertEqual(data[init_path][0], init)
+            self.assertEqual(data[init_path][1].mode & 0o777, 0o755)
+            self.assertEqual(data[stage.UCI_HELPER][0], reader)
+            self.assertEqual(data[stage.UCI_HELPER][1].mode & 0o777, 0o644)
+            expected = ipk.APK.approved_rows(binary, approved, "linux-amd64", ipk.PAYLOAD_FORMAT)
+            self.assertEqual(set(data), {name for name, _, _ in expected})
+            self.assertTrue(all(data[name][0] == payload for name, _, payload in expected))
+
     def test_builders_check_the_exact_init_snapshot(self):
         for label, mod in (("stage", stage), ("APK", apk.STAGE), ("IPK", ipk.STAGE)):
             with self.subTest(label=label), tempfile.TemporaryDirectory() as td:

@@ -143,6 +143,11 @@ _procd_status() {
     [ "$TEST_MANAGED_INSTANCE_STATUS" = 0 ] || return 1
     printf '%s\n' "${TEST_MANAGER_STATE:-running}"
 }
+# This fixture models only mount/config transitions; test_listener_readiness
+# exercises the actual proc/socket attribution on owned HTTP and TLS workers.
+happy_managed_listener() {
+    [ "$(_procd_status happy instance1)" = running ] && echo "fixture socket"
+}
 happy_identity_transition_clear() { return "${TEST_IDENTITY_CLEAR:-0}"; }
 happy_probe() {
     printf 'probe'; for v in "$@"; do printf '|%s' "$v"; done; printf '\n'
@@ -678,7 +683,7 @@ fi
         self.assertEqual((noop.returncode, noop.stdout), (0, ""), noop.stderr)
 
     def test_restart_keeps_the_pre_stop_plan_or_refuses_without_replacement(self):
-        self.assertLessEqual(SCRIPT.stat().st_size, 20480)
+        self.assertLessEqual(SCRIPT.stat().st_size, 22528)
         def restart(mode="", **overrides):
             options = dict(enabled="1", port="17007", storage="mounted", transport="https",
                            files_uuid="cce37de5-d7af-43c4-a847-bd50537e242d")
@@ -1034,7 +1039,13 @@ status "$@"
 . "$HAPPY_INIT"
 [ "$#" = 2 ] && [ "$1" = health ] && [ "$2" = "$PIN" ] || exit 2
 happy_service_context() { enabled=1 port=16666 management_transport=http happy_plan="$PIN"; }
+
 _procd_status() { echo "status $*" >> "$TRACE"; echo running; }
+# This fixture models only mount/config transitions; test_listener_readiness
+# exercises the actual proc/socket attribution on owned HTTP and TLS workers.
+happy_managed_listener() {
+    [ "$(_procd_status happy instance1)" = running ] && echo "fixture socket"
+}
 happy_probe() { echo "probe $*" >> "$TRACE"; }
 health "$2"
 """)

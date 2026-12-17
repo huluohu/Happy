@@ -260,7 +260,8 @@ sleep() {
 
     def test_init_bound(self):
         self.check(PROFILES[0], init_size=20480)
-        self.check(PROFILES[0], "oversized-init", init_size=20481)
+        self.check(PROFILES[0], init_size=22528)
+        self.check(PROFILES[0], "oversized-init", init_size=22529)
 
     def test_retained_binary_must_match_the_installed_architecture(self):
         for profile in PROFILES:

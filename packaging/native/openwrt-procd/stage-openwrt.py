@@ -23,7 +23,8 @@ SingleInput = client_contract["SingleInput"]
 matches_factory = runpy.run_path(str(ROOT / "prepare-split-uci.py"))["matches_factory"]
 MAX_BINARY = 64 * 1024 * 1024
 MAX_ARCHIVE = MAX_BINARY + 256 * 1024
-MAX_INIT = 20480
+# Keep the exact reviewed launcher bound in sync with installed-IPK and APK space readers.
+MAX_INIT = 22 * 1024
 # Source-only pin check below; the checker is not an installed APK/IPK payload.
 MAX_FIRST_INSTALL = 18 * 1024
 MAX_UCI_HELPER = 8192
