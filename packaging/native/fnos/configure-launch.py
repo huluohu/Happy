@@ -22,7 +22,8 @@ WITHDRAWN = "withdrawn-review.json"
 APPROVAL = "launch-approval.json"
 DIRECTORY_ACTIONS = ("prepare-directories", "inspect-directories", "complete-directories")
 TLS_SETUP = ("install-management-tls", "complete-management-tls", "resync-management-tls")
-FIRST_SETUP = ("enroll-owner", "check-enrollment", "install-policy", "check-first-library", *TLS_SETUP)
+POLICY_SETUP = ("install-policy", "finish-staged-policy")
+FIRST_SETUP = ("enroll-owner", "check-enrollment", "check-first-library", *POLICY_SETUP, *TLS_SETUP)
 ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
            "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
@@ -193,6 +194,9 @@ def confirm(draft):
     if draft.get("action") == "install-policy":
         code = "INSTALL POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Install only the reviewed password policy? No owner or launch approval will be created."
+    if draft.get("action") == "finish-staged-policy":
+        code = "FINISH POLICY Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
+        question = "Publish only that already staged policy? No owner or launch approval will be created."
     if draft.get("action") == "prepare-directories":
         code = "PREPARE Happy " + hashlib.sha256(encode(draft)).hexdigest()[:10]
         question = "Create only these two empty private directories? No launch approval will be written."
@@ -825,7 +829,7 @@ def finish_revoke(stack, edges, state, cfg, draft, approved, archive, prior_pin,
     return dict(draft, archive=archive, priorApprovalSHA256=approval_pin)
 
 
-def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inputs):
+def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inputs, staged_id=None):
     """Publish one reviewed policy, never an owner or a launch record."""
     uid, gid = p.actor()
     roots = draft["review"]["roots"]
@@ -851,13 +855,34 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
         data = stream.read(info.st_size + 1)
         p.need(os.path.samestat(os.fstat(stream.fileno()), info) and len(data) == info.st_size and
                hashlib.sha256(data).hexdigest() == digest, "policy differs from approval")
-    p.need(directory_status(stack, edges, app, "state", uid, gid) == "empty-private" and
-           directory_status(stack, edges, cfg, "happy", uid, gid) == "empty-private", message)
-    data_dir, destination = edges[-2][2], edges[-1][2]
+    p.need(directory_status(stack, edges, app, "state", uid, gid) == "empty-private", message)
+    data_dir = edges[-1][2]
+    location = roots["etc"]["path"] + "/happy/"
+    destination = p.held_path(stack, p.components(location[:-1]), uid, edges)
+    lifecycle["private_dir"](destination, uid, gid)
+    p.need(p.fd_mount_id(destination) == p.fd_mount_id(cfg), message)
     # Only the configuration leaf changes its timestamps during publication.
     config = edges.pop()
     name = "password-policy.json"
-    location = roots["etc"]["path"] + "/happy/"
+    roster = os.listdir(destination)
+    action = "install-policy" if staged_id is None else "finish-staged-policy"
+    staged_edge = None
+    if staged_id is None:
+        p.need(not roster, message)
+    else:
+        p.need(len(roster) == 1 and re.fullmatch(r"\.happy-setup-[a-f0-9]{32}", roster[0]),
+               "expected exactly one private staged policy")
+        checked = []
+        staged = p.held_path(stack, p.components(location + roster[0]), uid, checked, regular=True)
+        st = os.fstat(staged)
+        p.need(f"{st.st_dev}:{st.st_ino}" == staged_id and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+               and st.st_size == len(data) and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, 0o600),
+               "staged policy identity or metadata differ")
+        lifecycle["private_mount"](p, checked[-1])
+        with open(f"/proc/self/fd/{staged}", "rb") as copy:
+            p.need(copy.read(len(data) + 1) == data, "staged policy differs from approval")
+        p.unchanged(checked)
+        staged_edge = checked[-1]
 
     def unchanged(expected):
         p.need(stopped_in_app(edges, state) and not os.listdir(data_dir)
@@ -870,12 +895,14 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
         p.need(p.held_backing(current) == backing, "policy or installation mount changed")
         p.unchanged(edges + seen)
 
-    unchanged([])
-    p.need(confirm(dict(draft, action="install-policy", policySHA256=digest, destination=location + name)),
-           "policy installation cancelled")
+    unchanged(roster)
+    prompt = dict(draft, action=action, policySHA256=digest, destination=location + name)
+    if staged_edge is not None:
+        prompt.update(stagedPolicy=location + roster[0], stagedPolicyID=staged_id)
+    p.need(confirm(prompt), "policy installation cancelled")
     p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft,
            "reviewed release or installation changed")
-    unchanged([])
+    unchanged(roster)
     p.unchanged([config])
 
     def validate(member, written):
@@ -912,7 +939,20 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
         unchanged([member])
         p.unchanged(checked)
 
-    published = write_new(destination, name, data, before_publish=validate)
+    if staged_edge is None:
+        published = write_new(destination, name, data, before_publish=validate)
+    else:
+        staged = staged_edge[2]
+        p.unchanged([config, staged_edge])
+        validate(roster[0], staged)
+        with open(f"/proc/self/fd/{staged}", "rb") as copy:
+            p.need(p.stamp(os.fstat(copy.fileno())) == staged_edge[3], "staged policy changed")
+            os.fsync(copy.fileno())
+        p.unchanged([config, staged_edge])
+        rename_new(destination, roster[0], destination, name)
+        published = p.stamp(os.fstat(staged))
+        p.need(published[:-1] == staged_edge[3][:-1], "staged policy changed during publication")
+        os.fsync(destination)
     # The staged check is not a receipt for a later occupant of the same
     # name. Hold the published policy through the final stopped-state read.
     try:
@@ -928,7 +968,7 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
         p.unchanged(checked)
     except (OSError, ValueError):
         raise ValueError("policy installation unconfirmed; keep stopped and inspect the installed policy") from None
-    return dict(action="install-policy", stopped=True, enabled=False, policySHA256=digest)
+    return dict(action=action, stopped=True, enabled=False, policySHA256=digest)
 
 
 def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin, action):
@@ -1299,7 +1339,8 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
-          retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None, offer_retry=False):
+          retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None,
+          offer_retry=False, staged_policy_id=None):
     p.need(not offer_retry or action == "enroll-owner", "retry option requires enroll-owner")
     p.need(action in ACTIONS, "unknown setup command")
     if action in TLS_SETUP:
@@ -1307,14 +1348,19 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                                      for pin_value in (ca_pin, tls_pin)), "supply a TLS directory and both approved digests")
     else:
         p.need(tls_directory is None and ca_pin is None and tls_pin is None, "unexpected TLS options")
-    if action == "install-policy":
+    if action in POLICY_SETUP:
         p.need(policy and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
                "supply --policy and its independently approved --policy-sha256")
+        if action == "finish-staged-policy":
+            p.need(isinstance(staged_policy_id, str) and re.fullmatch("[0-9]{1,20}:[1-9][0-9]{0,19}", staged_policy_id),
+                   "supply the independently reviewed staged policy DEV:INO")
     elif action == "enroll-owner":
         p.need(policy is None and policy_pin and re.fullmatch("[a-f0-9]{64}", policy_pin),
                "supply only --policy-sha256 for the installed password policy")
     else:
-        p.need(policy is None and policy_pin is None, "policy inputs only for install-policy")
+        p.need(policy is None and policy_pin is None, "unexpected policy inputs")
+    p.need(action == "finish-staged-policy" or staged_policy_id is None,
+           "staged policy identity only for finish-staged-policy")
     p.need(not retained_pairs or (action in ("finish-revoke", "withdraw-upgrade-review") and len(retained_pairs) <= 8),
            "up to eight --retained-pair records only for finish-revoke or withdraw-upgrade-review")
     withdrawing_upgrade = action == "withdraw-upgrade-review"
@@ -1396,9 +1442,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 return enroll_owner(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin), policy_pin, offer_retry)
             if action == "check-enrollment":
                 return check_enrollment(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin))
-            if action == "install-policy":
+            if action in POLICY_SETUP:
                 return install_policy(stack, edges, state, fd, draft, policy, policy_pin,
-                                      launch["binary"], (files, lock, pin))
+                                      launch["binary"], (files, lock, pin), staged_policy_id)
             if action in DIRECTORY_ACTIONS:
                 return prepare_directories(stack, edges, state, fd, draft, files, lock, pin, action,
                                            prior_pin, state_id, proof)
@@ -1634,6 +1680,8 @@ def cli(argv):
     parser.add_argument("--tls-sha256", action=p.StoreOnce, help="reviewed management-tls.json SHA-256")
     parser.add_argument("--policy", action=p.StoreOnce, help="private external password policy for a fresh install")
     parser.add_argument("--policy-sha256", action=p.StoreOnce, help="independently reviewed policy SHA-256")
+    parser.add_argument("--staged-policy-id", action=p.StoreOnce,
+                        help="finish-staged-policy only: independently reviewed staged DEV:INO")
     parser.add_argument("--archive", action=p.StoreOnce, help="retained revocation directory name")
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="independently retained reviewSHA256 from the original preview or revocation")
@@ -1651,7 +1699,8 @@ def cli(argv):
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
                        args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256,
-                       args.tls_directory, args.ca_sha256, args.tls_sha256, args.offer_owner_retry)
+                       args.tls_directory, args.ca_sha256, args.tls_sha256, args.offer_owner_retry,
+                       args.staged_policy_id)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:

@@ -2105,6 +2105,101 @@ class Project(unittest.TestCase):
                     self.assertEqual(proc.call_count, before + 1)
                     self.assertFalse(list(state.iterdir()) or list(files.iterdir()))
                     self.assertEqual(source.read_bytes(), raw)
+            # Simulate losing the installed process after it fsyncs and opens
+            # the full staging file, but before it can rename or run cleanup.
+            def interrupted(*a, **kw):
+                check(*a, **kw)
+                os._exit(73)
+            proc.side_effect = interrupted
+            worker = os.fork()
+            if worker == 0:
+                try:
+                    invoke(*args)
+                finally:
+                    os._exit(74)
+            self.assertEqual(os.waitpid(worker, 0)[1], 73 << 8)
+            staged, = config.iterdir()
+            self.assertRegex(staged.name, r"^\.happy-setup-[0-9a-f]{32}$")
+            saved_stage = staged.stat()
+            self.assertEqual(staged.read_bytes(), raw)
+            self.assertFalse(dest.exists())
+            proc.side_effect = check
+            invoke(*args, success=False)  # A fresh import never adopts a staged file.
+            resumed = ("finish-staged-policy", *args[1:], "--staged-policy-id",
+                       f"{saved_stage.st_dev}:{saved_stage.st_ino}")
+            invoke(*resumed[:-1], f"{saved_stage.st_dev}:{saved_stage.st_ino + 1}", success=False)
+            invoke(*resumed[:4], "0"*64, *resumed[5:], success=False)
+            approved = False
+            invoke(*resumed, success=False)
+            approved = True
+            entered = config/"other"
+            entered.write_bytes(b"other")
+            invoke(*resumed, success=False)
+            entered.unlink()
+            staged.write_bytes(b"!" + raw[1:])
+            invoke(*resumed, success=False)
+            self.assertEqual(staged.read_bytes(), b"!" + raw[1:])
+            staged.write_bytes(raw)
+            self.assertTrue(os.path.samestat(saved_stage, staged.stat()))
+            result = invoke(*resumed)
+            self.assertEqual(result, dict(action="finish-staged-policy", stopped=True, enabled=False,
+                                          policySHA256=sha(raw)))
+            self.assertTrue(os.path.samestat(saved_stage, dest.stat()))
+            self.assertEqual(dest.read_bytes(), raw)
+            self.assertEqual(list(config.iterdir()), [dest])
+            self.assertFalse(list(state.iterdir()) or list(files.iterdir()))
+            self.assertEqual(lifecycle("status"), 3)
+            invoke(*resumed, success=False)  # Neither a repeat nor replacement is available.
+            master, slave = os.openpty()
+            original_open = open
+            calls = []
+            def tty(path, *a, **kw):
+                return original_open(os.dup(slave) if path == "/dev/tty" else path, *a, **kw)
+            def enroll(argv, **opts):
+                self.assertTrue((target/"bin/happy").samefile(opts["executable"]))
+                self.assertTrue(os.path.samestat(saved_stage, dest.stat()))
+                self.assertEqual(dest.read_bytes(), raw)
+                if argv[1] == "password-policy-check":
+                    calls.append("policy")
+                    self.assertEqual(argv[2:], ["--file", str(dest)])
+                    return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}')
+                if argv[1] == "-data":
+                    calls.append("wizard")
+                    self.assertEqual(argv[2:], [str(state), "-identity-action", "initialize-interactive",
+                                               "-password-policy", str(dest)])
+                    self.assertTrue(opts["stdin"].isatty())
+                    for name in ("state.json", "state.json.identity-required"):
+                        with original_open(state/name, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+                            f.write(b"owned fixture")
+                    return subprocess.CompletedProcess(argv, 0)
+                self.assertEqual(argv[1:], ["--data=" + str(state), "--recovery-inspect=" + str(state/"state.json"),
+                                             "--listen=deliberately-not-a-listener"])
+                calls.append("readback")
+                owner = {"schema": 36, "format": "enrolled", "services": 0,
+                         "enabledServices": 0, "unresolvedJobs": 0}
+                report = {"mode": "read-only", "source": owner, "candidate": owner, "enrolledFence": True,
+                          "pendingJournal": False, "disposition": "enrolled_backup_untrusted",
+                          "blockers": ["independent_authorization_required", "qualified_apply_unavailable",
+                                       "candidate_identity_not_authority"],
+                          "grantIssued": False, "applyAvailable": False}
+                return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
+            proc.side_effect = enroll
+            try:
+                with patch("builtins.open", side_effect=tty):
+                    self.assertEqual(invoke("enroll-owner", "--policy-sha256", sha(raw)), {
+                        "action": "enroll-owner", "stopped": True, "enabled": False,
+                        "ownerState": "enrolled_login_not_checked"})
+            finally:
+                os.close(slave)
+                os.close(master)
+            self.assertEqual(calls, ["policy", "wizard", "readback"])
+            self.assertTrue(os.path.samestat(saved_stage, dest.stat()))
+            self.assertEqual(lifecycle("status"), 3)
+            self.assertFalse(list(files.iterdir()))
+            dest.unlink()  # Reuse only these disposable fixtures for the normal path.
+            for record in state.iterdir():
+                record.unlink()
+            proc.side_effect = check
             result = invoke(*args)
             self.assertEqual(result, dict(action="install-policy", stopped=True, enabled=False, policySHA256=sha(raw)))
             saved = dest.stat()

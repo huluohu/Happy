@@ -489,8 +489,25 @@ phrase. Happy checks a private staged copy with the installed native policy
 checker before publishing it without replacement. No policy entries are
 printed. This checks format, not dataset suitability or licensing. It does
 not enroll an owner or authorize launch. If interrupted or refused, leave
-the package stopped and inspect existing files before proceeding. Do not
-remove or replace any unconfirmed record.
+the package stopped. Do not remove or replace an unconfirmed record.
+
+If a known interruption left exactly one complete private
+`.happy-setup-<32 lowercase hex digits>` file in `$TRIM_PKGETC/happy`,
+first have the administrator verify its device and inode (`stat -c '%d:%i'`)
+and its origin in that first installation. Keep the original external
+policy and its independently approved digest. Repeat the command above
+with `setup finish-staged-policy` in place of `setup install-policy`
+and add `--staged-policy-id "$REVIEWED_STAGED_DEV_INO"`. Check the
+displayed staged path, identity and policy digest before typing
+`FINISH POLICY Happy …`. The helper validates the original and staged
+bytes, then publishes that same inode without replacing an existing file.
+It does not re-stage the bytes, enroll the owner or enable launch.
+
+If only the final `password-policy.json` is already present and matches
+the original approval, do not import it again. The first-owner command
+below verifies and syncs it before entering the wizard. A partial file,
+extra entries, or an unclear history requires independent reconciliation.
+Do not run another owner or service command during policy recovery.
 
 If the reviewed 0600 policy was provisioned separately by the package
 administrator, skip installation. Obtain the expected policy SHA-256 from
