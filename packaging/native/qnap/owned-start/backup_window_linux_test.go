@@ -21,11 +21,11 @@ type qdkBackupInput func([]byte) (int, error)
 func (f qdkBackupInput) Read(b []byte) (int, error) { return f(b) }
 
 func TestQDKBackupWindow(t *testing.T) {
-	for _, mode := range []string{"steady", "busy", "missing", "unknown", "unapproved", "changed-state", "lock-replaced", "media-replaced", "actor-lost", "transport-lost", "wrong-nonce", "partial", "start", "stale-review"} {
+	for _, mode := range []string{"steady", "busy", "missing", "unknown", "unapproved", "changed-state", "lock-replaced", "package-replaced", "media-replaced", "actor-lost", "transport-lost", "wrong-nonce", "partial", "start", "stale-review"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
-			app, media := filepath.Join(dir, "app"), filepath.Join(dir, "media")
-			for _, name := range []string{app, media} {
+			pkg, app, media := filepath.Join(dir, "pkg"), filepath.Join(dir, "app"), filepath.Join(dir, "media")
+			for _, name := range []string{pkg, app, media} {
 				if err := os.Mkdir(name, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -62,6 +62,16 @@ func TestQDKBackupWindow(t *testing.T) {
 			}
 			p := plan{StateSHA: pin("state"), MarkerSHA: pin(marker), PolicySHA: pin("policy")}
 			p.Identity.UID = os.Geteuid()
+			p.Identity.Roots[0].Path = pkg
+			held, err := openDir(pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Identity.Roots[0].ID, err = mntFD(held)
+			held.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
 			p.Identity.Roots[1].Path = app
 			p.Identity.Roots[2].Path = media
 			allowed := mode != "unapproved"
@@ -87,7 +97,7 @@ func TestQDKBackupWindow(t *testing.T) {
 			nonce := ""
 			released := false
 			valid := true
-			err := qdkBackupSession(&worker, p, sc, func(line string) error {
+			err = qdkBackupSession(&worker, p, sc, func(line string) error {
 				if line == "backup-refused\n" {
 					if entered {
 						t.Fatal("refusal after hold")
@@ -133,6 +143,13 @@ func TestQDKBackupWindow(t *testing.T) {
 						t.Fatal(e)
 					}
 					write("state.json.lock", "")
+				case "package-replaced":
+					if e := os.Rename(pkg, pkg+".old"); e != nil {
+						t.Fatal(e)
+					}
+					if e := os.Mkdir(pkg, 0700); e != nil {
+						t.Fatal(e)
+					}
 				case "media-replaced":
 					if e := os.Rename(media, media+".old"); e != nil {
 						t.Fatal(e)

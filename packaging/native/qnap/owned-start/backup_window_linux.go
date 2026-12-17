@@ -26,7 +26,16 @@ func withQDKBackupWindow(w *retainedQNAPWorker, p plan, wait func() error) error
 	if err := stopped(); err != nil {
 		return err
 	}
-	dataPath, mediaPath := p.Identity.Roots[1].Path, p.Identity.Roots[2].Path
+	packagePath, dataPath, mediaPath := p.Identity.Roots[0].Path, p.Identity.Roots[1].Path, p.Identity.Roots[2].Path
+	pkg, err := openDir(packagePath)
+	if err != nil {
+		return err
+	}
+	defer pkg.Close()
+	pkgPin, err := statStamp(pkg)
+	if err != nil || pkgPin.mount != p.Identity.Roots[0].ID {
+		return errors.New("reviewed QNAP package mount differs")
+	}
 	app, err := openDir(dataPath)
 	if err != nil {
 		return err
@@ -66,6 +75,9 @@ func withQDKBackupWindow(w *retainedQNAPWorker, p plan, wait func() error) error
 		now, err := statStamp(named)
 		if err != nil || now != pin {
 			return errors.New("QNAP maintenance lock changed")
+		}
+		if err := unchangedDir(packagePath, pkg, pkgPin); err != nil {
+			return errors.New("QNAP backup package root changed")
 		}
 		// Detect a replaced root; callers still have to exclude other writers
 		// within user subdirectories and independently verify their backup.

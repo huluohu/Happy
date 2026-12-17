@@ -189,7 +189,14 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 			}
 			current := func() bool {
 				now, err := selectSupervisorPlan(args, func(plan) error { return nil })
-				return err == nil && now == p
+				if err != nil || now != p {
+					return false
+				}
+				// This is a read-only custody check, not the product
+				// inspect command. Do not execute anything under the hold.
+				paths := [3]string{p.Identity.Roots[0].Path, p.Identity.Roots[1].Path, p.Identity.Roots[2].Path}
+				held, err := identity(paths)
+				return err == nil && held == p.Identity
 			}
 			if err := qdkBackupSession(worker, p, sc, emit, current); err != nil {
 				return err

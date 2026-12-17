@@ -1132,7 +1132,8 @@ send exactly `backup-end NONCE` with the same nonce and LF. Require
 input, lost channel or missing final receipt after a hold invalidates
 the copy; preserve the slot for review and do not restart automatically.
 
-The launcher rechecks owner files, roots, lock and approvals. It does not
+The launcher rechecks owner files, all three approved mounts, the held package
+root, the lock and both approvals before confirming release. It does not
 create or verify a backup, authorize restore, or provide a QTS upgrade
 handoff. Independently verify the copied data and destination.
 
