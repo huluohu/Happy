@@ -123,6 +123,17 @@ const checkRenderedStage = computed(() => {
   const original = c.stageRecord;
   return () => c.checkStagedUpload(original);
 });
+const cancelRenderedFileWork = computed(() => {
+  const original = c.stageRecord;
+  return () => {
+    if (c.stageRecord === original && !c.hasStageCancelReadback)
+      return cancel();
+  };
+});
+const checkRenderedStageCancellation = computed(() => {
+  const original = c.stageRecord;
+  return () => c.checkStageCancellation(original);
+});
 const selectedFileTooLarge = computed(
   () =>
     props.active &&
@@ -1335,6 +1346,16 @@ defineExpose({ c, name, query, requestDiscard });
         {{ t("checkStage") }}
       </button>
       <button
+        v-if="c.hasStageCancelReadback"
+        id="file-check-stage-cancel"
+        type="button"
+        :disabled="!c.canCheckStageCancellation"
+        aria-describedby="file-stage-status"
+        :onClick="checkRenderedStageCancellation"
+      >
+        {{ t("checkStageCancellation") }}
+      </button>
+      <button
         v-if="c.stageRecord?.status === 'ready' && !c.plan"
         id="file-publish"
         type="button"
@@ -1344,11 +1365,11 @@ defineExpose({ c, name, query, requestDiscard });
         {{ t("publish") }}
       </button>
       <button
-        v-if="c.stageRecord || c.pending"
+        v-if="(c.stageRecord || c.pending) && !c.hasStageCancelReadback"
         id="file-cancel"
         type="button"
         :disabled="!active || !canManage || c.cancelling"
-        @click="cancel"
+        :onClick="cancelRenderedFileWork"
       >
         {{ t("cancel") }}
       </button>

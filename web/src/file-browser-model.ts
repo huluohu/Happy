@@ -829,6 +829,25 @@ export class FileBrowserController {
     return this.withdrawnStore !== null;
   }
   stageRecord: FileStage | null = null;
+  private stageCancelReadback: { id: string; storeId: string | null } | null =
+    null;
+  get hasStageCancelReadback() {
+    return this.stageCancelReadback !== null;
+  }
+  get canCheckStageCancellation() {
+    const attempt = this.stageCancelReadback;
+    return (
+      !!attempt?.storeId &&
+      this.stageRecord?.status === "discarding" &&
+      this.stageRecord.id === attempt.id &&
+      this.initialized &&
+      !this.locked &&
+      !this.recovery &&
+      this.snapshot?.schema === 2 &&
+      this.snapshot.observation === "current" &&
+      this.snapshot.storeId === attempt.storeId
+    );
+  }
   plan: FilePlan | null = null;
   renameDraft: { item: FileItem; name: string } | null = null;
   initPlan: FileInitPlan | null = null;
@@ -1010,6 +1029,7 @@ export class FileBrowserController {
       this.pending = this.cancelling = false;
       this.clearExpiry();
       this.stageRecord = null;
+      this.stageCancelReadback = null;
       this.renameDraft = null;
       this.revokeDownloads();
       this.recovery = detached(r);
@@ -1821,10 +1841,22 @@ export class FileBrowserController {
     }
   }
   async cancel() {
-    if (this.cancelling) return;
+    // Once a stage-only cancel has an unknown transport result, a stale
+    // button or the controller may only check that original cancellation.
+    if (this.cancelling || this.stageCancelReadback) return;
     const p = this.plan,
       s = this.stageRecord,
       init = this.initPlan;
+    const originalStore =
+      s &&
+      !p &&
+      !init &&
+      this.snapshot?.schema === 2 &&
+      this.snapshot.observation === "current" &&
+      !this.snapshot.blocked
+        ? this.snapshot.storeId
+        : null;
+    this.stageCancelReadback = null;
     if (this.operation && (p || s || init)) this.operation.cleaned = true;
     this.interruptedDownload = null;
     this.downloadProgress = null;
@@ -1880,13 +1912,104 @@ export class FileBrowserController {
           this.stageRecord = null;
           this.error = "";
           this.notice = "stageAbsent";
-        } else this.error = fileError(e);
+        } else {
+          this.error = fileError(e);
+          // Only this exact stage-only cancel can be checked. This is not
+          // a publication, plan cancellation, or initializer receipt.
+          if (
+            s &&
+            !p &&
+            !init &&
+            !this.recovery &&
+            e &&
+            typeof e === "object" &&
+            "code" in e &&
+            e.code === "connection_unknown"
+          )
+            this.stageCancelReadback = { id: s.id, storeId: originalStore };
+        }
       }
     } finally {
       if (generation === this.generation) {
         this.pending = this.cancelling = false;
         this.publish();
       }
+    }
+  }
+  async checkStageCancellation(original: FileStage | null) {
+    const attempt = this.stageCancelReadback;
+    if (
+      !this.canCheckStageCancellation ||
+      !attempt ||
+      !original ||
+      this.stageRecord !== original
+    )
+      return;
+    const op = this.begin();
+    if (!op) return;
+    this.phase = "checking-stage";
+    const current = () =>
+      this.live(op) &&
+      this.stageCancelReadback === attempt &&
+      this.stageRecord === original &&
+      this.snapshot?.storeId === attempt.storeId &&
+      this.snapshot.observation === "current" &&
+      !this.snapshot.blocked;
+    try {
+      try {
+        const stage = await this.request<FileStage>(
+          "/api/files/stages/read",
+          "stage",
+          { stageId: attempt.id },
+          op.signal,
+        );
+        if (!current()) return;
+        if (
+          stage.id !== original.id ||
+          stage.name !== original.name ||
+          stage.bytes !== original.bytes ||
+          stage.expiresAt !== original.expiresAt
+        )
+          throw Error("files_invalid");
+        // A retained row is not conclusive, including Discarding/Ready.
+        return;
+      } catch (e) {
+        // The canonical management transport only exposes a coded refusal
+        // after validating the exact status and closed wire response.
+        if (
+          !e ||
+          typeof e !== "object" ||
+          !("code" in e) ||
+          e.code !== "files_not_found"
+        )
+          throw e;
+      }
+      if (!current()) return;
+      const proof = await this.request<FileSnapshot>(
+        "/api/files",
+        "snapshot",
+        undefined,
+        op.signal,
+      );
+      if (!current()) return;
+      // Schema 2 lists every stage owned by this exact owner, identity
+      // epoch and session. Neither a missing row in a fenced observation
+      // nor absence on a different store releases the original picker.
+      if (
+        proof.schema !== 2 ||
+        proof.storeId !== attempt.storeId ||
+        proof.observation !== "current" ||
+        proof.blocked ||
+        proof.stages.some((stage) => stage.id === attempt.id)
+      )
+        throw Error("files_conflict");
+      this.stageRecord = null;
+      this.stageCancelReadback = null;
+      this.notice = "stageAbsent";
+    } catch (e) {
+      if (current()) this.error = fileError(e);
+    } finally {
+      this.finish(op);
     }
   }
   private downloadRetryItem(): FileItem | undefined {
@@ -2095,6 +2218,7 @@ export class FileBrowserController {
     this.pending = this.cancelling = false;
     this.plan = this.initPlan = null;
     this.stageRecord = null;
+    this.stageCancelReadback = null;
     this.awaiting = false;
     this.revokeDownloads();
     if (clearDraft) {
@@ -2110,6 +2234,7 @@ export class FileBrowserController {
   setActive(active: boolean) {
     if (this.active === active) return;
     const wasCancelling = this.cancelling;
+    const stageWithUnconfirmedCancel = this.stageCancelReadback?.id;
     const p = this.plan,
       s = this.stageRecord,
       init = this.initPlan;
@@ -2133,7 +2258,8 @@ export class FileBrowserController {
       this.invalidate(false);
       if (this.canManage && !this.unknown && !wasCancelling) {
         if (p) void this.cancelRemotePlan(p.id);
-        else if (s) void this.cancelRemoteStage(s.id);
+        else if (s && s.id !== stageWithUnconfirmedCancel)
+          void this.cancelRemoteStage(s.id);
         if (init)
           void this.request("/api/files/initialize/cancel", "cancel", {
             planId: init.id,

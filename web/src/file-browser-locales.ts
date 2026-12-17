@@ -158,6 +158,7 @@ const en = {
   stageUnconfirmed:
     "Upload is unconfirmed. Check the original staging record without uploading again.",
   checkStage: "Check staged upload",
+  checkStageCancellation: "Check staging cancellation",
 };
 type Copy = { [K in keyof typeof en]: string };
 function translated(values: string[]): Copy {
@@ -288,6 +289,7 @@ const zhHans = translated([
   "目录版本尚未核实，暂时只读，请刷新以核对最新版本。",
   "上传结果未确认。可核对原暂存记录，不会重新上传。",
   "核对暂存",
+  "核对暂存取消结果",
 ]);
 const zhHant = translated([
   "私有檔案",
@@ -412,6 +414,7 @@ const zhHant = translated([
   "目錄版本尚未核實，暫時唯讀，請重新整理以核對最新版本。",
   "上傳結果未確認。可核對原暫存記錄，不會重新上傳。",
   "核對暫存",
+  "核對暫存取消結果",
 ]);
 const lzhHant = translated([
   "私藏檔案",
@@ -536,6 +539,7 @@ const lzhHant = translated([
   "錄本未核，今惟可覽。請重讀以核新版。",
   "上傳未驗。可核原暫存之錄，不再傳。",
   "核原暫存",
+  "核暫存既撤否",
 ]);
 const fr = translated([
   "Fichiers privés",
@@ -660,6 +664,7 @@ const fr = translated([
   "Version non confirmée. Le catalogue est en lecture seule. Actualisez-le pour vérifier la version actuelle.",
   "L’envoi n’est pas confirmé. Vérifiez la mise en attente d’origine sans renvoyer le fichier.",
   "Vérifier la mise en attente",
+  "Vérifier l’annulation de la mise en attente",
 ]);
 const eo = translated([
   "Privataj dosieroj",
@@ -784,6 +789,7 @@ const eo = translated([
   "Versio nekonfirmita. La katalogo estas nurlegebla. Refreŝigu ĝin por kontroli la nunan version.",
   "La alŝuto ne estas konfirmita. Kontrolu la originalan provizoran konservon sen realŝuti.",
   "Kontroli la provizoran alŝuton",
+  "Kontroli nuligon de la provizora konservo",
 ]);
 export const fileMessages: Record<Locale, Copy> = {
   "zh-Hans": zhHans,

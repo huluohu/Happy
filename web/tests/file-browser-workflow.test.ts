@@ -2158,6 +2158,255 @@ test("mounted an empty download shows zero bytes without a zero-length progress 
   }
 });
 
+test("a lost staging cancellation can be verified without making another cancel request", async (t) => {
+  const { click } = await import("./auth-static-harness.ts");
+  const { APIError } = await import("../src/api.ts");
+  const file = new File([], "original-cancelled-draft.txt");
+  const stage = {
+    id: p().stageId,
+    name: file.name,
+    bytes: file.size,
+    sha256: null,
+    status: "reserved",
+    expiresAt: p().expiresAt,
+  };
+  const ready = { ...stage, status: "ready", sha256: p().after.sha256 };
+  let uploaded = 0;
+  const h = setup((path) => {
+    if (path === "/api/files/stages") return stage;
+    if (path === "/api/files/stages/cancel")
+      throw new APIError("connection_unknown");
+    if (path === "/api/files/stages/read")
+      throw new APIError("files_not_found");
+    return { ...snapshot(), schema: 2 };
+  });
+  h.props.transport.upload = async () => {
+    uploaded++;
+    return ready;
+  };
+  t.after(() => h.unmount());
+  await flush();
+  h.vm.c.select(file, file.name);
+  await h.vm.c.stage();
+  await click(h.id("file-cancel"));
+  assert.equal(h.vm.c.stageRecord.status, "discarding");
+  await click(h.id("file-check-stage-cancel"));
+  assert.equal(h.vm.c.stageRecord, null);
+  assert.equal(h.vm.c.selected, file);
+  assert.equal(h.vm.c.notice, "stageAbsent");
+  assert.equal(uploaded, 1);
+  assert.deepEqual(h.calls, [
+    { path: "/api/files", body: undefined },
+    {
+      path: "/api/files/stages",
+      body: { name: stage.name, bytes: stage.bytes },
+    },
+    { path: "/api/files/stages/cancel", body: { stageId: stage.id } },
+    { path: "/api/files/stages/read", body: { stageId: stage.id } },
+    { path: "/api/files", body: undefined },
+  ]);
+});
+
+for (const outcome of [
+  "retained",
+  "different-stage",
+  "wrong-store",
+  "last-verified",
+  "retained-in-list",
+  "denied",
+  "untyped-missing",
+  "different-session",
+  "different-identity",
+  "returned-to-page",
+]) {
+  test(
+    "lost upload cancellation cannot use mismatched absence: " + outcome,
+    async (t) => {
+      const { click } = await import("./auth-static-harness.ts");
+      const { APIError } = await import("../src/api.ts");
+      const file = new File([], "stage-for-cancel-check.txt");
+      const stage = {
+        id: p().stageId,
+        name: file.name,
+        bytes: file.size,
+        sha256: null,
+        status: "reserved",
+        expiresAt: p().expiresAt,
+      };
+      const waitingStage = { ...stage, status: "discarding" };
+      const complete = { ...snapshot(), schema: 2 };
+      let hold = true;
+      let returnSnapshot: (() => void) | undefined;
+      let uploaded = 0;
+      let lists = 0;
+      const delayed = [
+        "different-session",
+        "different-identity",
+        "returned-to-page",
+      ].includes(outcome);
+      const h = setup((path) => {
+        if (path === "/api/files/stages") return stage;
+        if (path === "/api/files/stages/cancel")
+          throw new APIError("connection_unknown");
+        if (path === "/api/files/stages/read") {
+          if (outcome === "retained") return waitingStage;
+          if (outcome === "different-stage")
+            return { ...waitingStage, id: "s-" + "f".repeat(32) };
+          if (outcome === "denied") throw new APIError("files_forbidden");
+          if (outcome === "untyped-missing") throw Error("files_not_found");
+          throw new APIError("files_not_found");
+        }
+        assert.equal(path, "/api/files");
+        if (++lists === 1) return complete;
+        if (outcome === "wrong-store")
+          return { ...complete, storeId: "fs-" + "e".repeat(32) };
+        if (outcome === "last-verified")
+          return { ...complete, observation: "last_verified", blocked: true };
+        if (outcome === "retained-in-list")
+          return { ...complete, stages: [waitingStage] };
+        if (delayed && hold)
+          return new Promise((resolve) => {
+            returnSnapshot = () => resolve(complete);
+          });
+        return complete;
+      });
+      h.props.transport.upload = async () => {
+        uploaded++;
+        return { ...stage, status: "ready", sha256: p().after.sha256 };
+      };
+      t.after(() => {
+        returnSnapshot?.();
+        h.unmount();
+      });
+      await flush();
+      h.vm.c.select(file, file.name);
+      await h.vm.c.stage();
+      const oldCancel = h.id("file-cancel");
+      await click(oldCancel);
+      if (outcome === "retained") {
+        await click(oldCancel);
+        assert.equal(
+          h.calls.filter((call) => call.path.endsWith("/cancel")).length,
+          1,
+          "a detached Cancel cannot resend the original cancellation",
+        );
+      }
+      assert.ok(!h.nodes().some((n) => n.props.id === "file-cancel"));
+      const oldCheck = h.id("file-check-stage-cancel");
+      const checking = click(oldCheck);
+      await flush();
+      if (delayed) {
+        assert.ok(returnSnapshot);
+        hold = false;
+        if (outcome === "different-session")
+          h.props.sessionStamp = "changed-session";
+        if (outcome === "different-identity") h.props.identityVersion++;
+        if (outcome === "returned-to-page") {
+          h.props.active = false;
+          await flush();
+          h.props.active = true;
+        }
+        await flush();
+        const newFile = new File([], "untouched-new-draft.txt");
+        h.vm.c.select(newFile, newFile.name);
+        await flush();
+        returnSnapshot();
+        await checking;
+        await click(oldCheck);
+        await click(oldCancel);
+        assert.equal(
+          h.vm.c.selected,
+          newFile,
+          "stale absence must not change a later file selection",
+        );
+        assert.equal(h.vm.c.name, newFile.name);
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "file-check-stage-cancel"),
+        );
+      } else {
+        await checking;
+        assert.equal(h.vm.c.stageRecord?.id, stage.id);
+        assert.equal(h.vm.c.stageRecord?.status, "discarding");
+        assert.equal(h.vm.c.selected, file);
+        assert.ok(h.id("file-check-stage-cancel"));
+      }
+      assert.notEqual(h.vm.c.notice, "stageAbsent");
+      assert.equal(uploaded, 1);
+      assert.deepEqual(
+        h.calls.filter((call) => call.path !== "/api/files"),
+        [
+          {
+            path: "/api/files/stages",
+            body: { name: stage.name, bytes: stage.bytes },
+          },
+          { path: "/api/files/stages/cancel", body: { stageId: stage.id } },
+          { path: "/api/files/stages/read", body: { stageId: stage.id } },
+        ],
+      );
+    },
+  );
+}
+
+for (const error of ["connection_unknown", "files_busy"]) {
+  test(
+    "stage cancel without an original store observation preserves its refusal boundary: " +
+      error,
+    async (t) => {
+      const { click } = await import("./auth-static-harness.ts");
+      const { APIError } = await import("../src/api.ts");
+      const file = new File([], "staged-without-catalog.txt");
+      const stage = {
+        id: p().stageId,
+        name: file.name,
+        bytes: file.size,
+        sha256: null,
+        status: "reserved",
+        expiresAt: p().expiresAt,
+      };
+      const h = setup((path) => {
+        if (path === "/api/files/stages") return stage;
+        if (path === "/api/files/stages/cancel") throw new APIError(error);
+        throw new APIError("connection_unknown");
+      });
+      h.props.transport.upload = async () => ({
+        ...stage,
+        status: "ready",
+        sha256: p().after.sha256,
+      });
+      t.after(() => h.unmount());
+      await flush();
+      assert.equal(h.vm.c.snapshot, null);
+      h.vm.c.select(file, file.name);
+      await h.vm.c.stage();
+      await flush();
+      const oldCancel = h.id("file-cancel");
+      await click(oldCancel);
+      if (error === "connection_unknown") {
+        assert.ok(!h.nodes().some((n) => n.props.id === "file-cancel"));
+        const check = h.id("file-check-stage-cancel");
+        assert.equal(check.props.disabled, true);
+        await click(check);
+        await click(oldCancel);
+        assert.equal(
+          h.calls.filter((call) => call.path.endsWith("/cancel")).length,
+          1,
+        );
+        assert.equal(
+          h.calls.filter((call) => call.path.endsWith("/read")).length,
+          0,
+        );
+      } else {
+        assert.ok(h.id("file-cancel"));
+        assert.ok(
+          !h.nodes().some((n) => n.props.id === "file-check-stage-cancel"),
+        );
+      }
+      assert.equal(h.vm.c.stageRecord.status, "discarding");
+      assert.equal(h.vm.c.selected, file);
+    },
+  );
+}
+
 test("cancelling a separate upload does not retract a verified browser download", async (t) => {
   const { click } = await import("./auth-static-harness.ts");
   const item = p().after;
