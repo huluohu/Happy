@@ -72,7 +72,87 @@ def empty_media(media):
         os.close(fd)
 
 
+PRESTART_OBSERVE = r"""
+set -eu
+set +x
+cd /var/lib/happy
+observe() {
+    for name in state.json state.json.identity-required password-policy.json; do
+        [ ! -L "$name" ] && [ -f "$name" ] &&
+            [ "$(stat -c %u:%g:%a:%h "$name")" = 10001:10001:600:1 ] || exit 1
+    done
+    [ "$(stat -c %s state.json)" -le 16777216 ] &&
+        [ "$(stat -c %s password-policy.json)" -le 4194304 ] || exit 1
+    sha256sum -- state.json state.json.identity-required password-policy.json
+}
+before=$(observe) || exit 1
+report=$(/usr/local/bin/happy --native-restart-inspect-v2) || exit 1
+after=$(observe) || exit 1
+[ "$before" = "$after" ] || exit 1
+printf '%s\n%s\n' "$before" "$report"
+"""
+
+
+def prestart_evidence(raw, policy_sha):
+    need(0 < len(raw) <= 16384, "missing_prestart_evidence")
+    lines = raw.splitlines()
+    need(len(lines) == 4, "unexpected_prestart_evidence")
+    digests = []
+    for line, name in zip(lines, ("state.json", "state.json.identity-required", "password-policy.json")):
+        digest = line.removesuffix("  " + name)
+        need(re.fullmatch("[a-f0-9]{64}", digest) and line == digest + "  " + name,
+             "invalid_prestart_digest")
+        digests.append(digest)
+    need(digests[1] == hashlib.sha256(b"happy-identity-required-v1\n").hexdigest() and digests[2] == policy_sha,
+         "prestart_policy_or_owner_marker_changed")
+    report = storage["PAIR"].read_json(lines[3])
+    observed = report["result"]["inspection"]
+    state = observed["source"]
+    need(report["profile"] == "happy-native-restart-v2" and re.fullmatch("[a-f0-9]{40}", report["sourceCommit"])
+         and observed["mode"] == "read-only" and observed["enrolledFence"] is True
+         and observed["pendingJournal"] is False and observed["grantIssued"] is False
+         and observed["applyAvailable"] is False and state == observed["candidate"]
+         and state["format"] == "enrolled" and state["services"] == state["enabledServices"] == state["unresolvedJobs"] == 0,
+         "not_closed_first_enrollment")
+    return report["sourceCommit"], digests[0]
+
+
+def save_prestart(path, initial, saved, evidence):
+    # A separate exclusive no-overwrite record. Its mere presence or an
+    # interrupted write is not authority to start; exact durable readback is.
+    ca["private_parent"](path)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.parent, flags)
+    try:
+        opened = os.fstat(directory)
+        def check():
+            ca["private_parent"](path)
+            need(os.path.samestat(opened, path.parent.lstat()) and os.fstat(directory).st_uid == os.geteuid()
+                 and stat.S_IMODE(os.fstat(directory).st_mode) == 0o700
+                 and ca["snapshot"](initial, directory=directory) == saved,
+                 "prestart_receipt_parent_or_initial_changed")
+        check()
+        data = storage["record_bytes"](evidence)
+        need(0 < len(data) <= 1024, "prestart_record_too_large")
+        fd = os.open(path.name, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.fsync(directory)
+        snapshot = ca["snapshot"](path, directory=directory)
+        need(snapshot is not None and snapshot[1] == data, "prestart_record_unconfirmed")
+        check()
+        return snapshot
+    finally:
+        os.close(directory)
+
+
 class ManagementPortUnavailable(ValueError):
+    pass
+
+class EnrolledManagementPortUnavailable(ManagementPortUnavailable):
     pass
 
 
@@ -161,10 +241,11 @@ def private_file(path, limit):
 
 
 def install(reference, arch, project, media, version, private, apply, execute=storage["run"], *,
-            check_owner_status=False, check_library=False):
+            check_owner_status=False, check_library=False, resume_first_start=False, prepare_first_start_resume=False):
     need(not check_library or check_owner_status, "library_check_requires_status")
-    need(not (apply and check_owner_status) and (private is not None or not (apply or check_owner_status)),
-         "invalid_install_action")
+    active = sum((apply, check_owner_status, resume_first_start))
+    need(active <= 1 and (private is not None or not active)
+         and (not prepare_first_start_resume or apply), "invalid_install_action")
     compose, settings = selection(reference, arch, project, media)
     need(re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", version)
          and len(version) <= 11 and version != "v0.0.0", "invalid_version")
@@ -247,6 +328,193 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     def receipt_path():
         need(not storage["overlap"](private, media) and not storage["overlap"](private, ROOT), "input_overlap")
         return private / (".happy-hub-initial-" + project + ".json")
+
+    def network_for(expected):
+        name = project + "_happy_storage_management"
+        network = storage["singular"](call("network", "inspect", name))
+        label = network["Labels"]
+        subnet = storage["flag_value"](expected["services"]["happy"]["command"], "-container-management-network")
+        need(storage["PAIR"].IDS.fullmatch(network["Id"]) and network["Name"] == name
+             and network["Driver"] == "bridge" and network["Scope"] == "local"
+             and label["com.docker.compose.project"] == project
+             and label["com.docker.compose.network"] == "happy_storage_management"
+             and [row["Subnet"] for row in network["IPAM"]["Config"]] == [subnet],
+             "prestart_network_unconfirmed")
+        return network["Id"]
+
+    def frozen_model_bytes(expected):
+        # Compose interprets $ in stdin config, including strings already
+        # resolved from the trusted original environment. Quote it literally.
+        def escape(value):
+            if isinstance(value, str):
+                return value.replace("$", "$$")
+            if isinstance(value, list):
+                return [escape(item) for item in value]
+            if isinstance(value, dict):
+                return {key: escape(item) for key, item in value.items()}
+            return value
+        payload = storage["record_bytes"](escape(expected))
+        need(0 < len(payload) <= 1 << 20, "prestart_compose_model_too_large")
+        return payload
+
+    if resume_first_start:
+        receipt = receipt_path()
+        prestart = private / (".happy-hub-prestart-" + project + ".json")
+        starting = private / (".happy-hub-starting-" + project + ".json")
+        # Validate directory before reading either receipt. Every opened
+        # private artifact stays relative to the same proved directory FD.
+        ca["private_parent"](receipt)
+        info = private.lstat()
+        directory = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            metadata = os.fstat(directory)
+            need(os.path.samestat(info, metadata) and metadata.st_uid == os.geteuid()
+                 and stat.S_IMODE(metadata.st_mode) == 0o700, "prestart_private_directory_changed")
+
+            def same_private():
+                ca["private_parent"](receipt)
+                now = private.lstat()
+                need(os.path.samestat(metadata, now) and now.st_uid == os.geteuid()
+                     and stat.S_IMODE(now.st_mode) == 0o700, "prestart_private_directory_changed")
+
+            def record(path):
+                same_private()
+                value = ca["snapshot"](path, directory=directory)
+                same_private()
+                return value
+
+            need(record(starting) is None, "first_start_may_already_have_dispatched")
+            stage = record(prestart)
+            initial = record(receipt)
+            need(stage is not None and initial is not None, "closed_prestart_receipt_required")
+            selected = storage["PAIR"].read_json(stage[1])
+            keys = ("version", "phase", "project", "image", "referenceSHA256", "architecture", "release",
+                    "sourceCommit", "initialSHA256", "composeSHA256", "appIdentity", "storageIdentity",
+                    "policySHA256", "stateSHA256", "networkId")
+            need(set(selected) == set(keys) and type(selected["version"]) is int and selected["version"] == 1
+                 and selected["phase"] == "owner_enrolled_before_first_start"
+                 and (selected["project"], selected["referenceSHA256"], selected["architecture"], selected["release"])
+                     == (project, hashlib.sha256(reference.encode("ascii")).hexdigest(), arch, version)
+                 and storage["PAIR"].IMAGES.fullmatch(selected["image"])
+                 and re.fullmatch("[a-f0-9]{40}", selected["sourceCommit"])
+                 and all(storage["PAIR"].IDS.fullmatch(selected[name]) for name in
+                         ("initialSHA256", "composeSHA256", "policySHA256", "stateSHA256", "networkId"))
+                 and all(re.fullmatch(r"[0-9]{1,20}:[1-9][0-9]{0,19}", selected[name])
+                         for name in ("appIdentity", "storageIdentity"))
+                 and selected["appIdentity"] != selected["storageIdentity"]
+                 and selected["initialSHA256"] == hashlib.sha256(initial[1]).hexdigest()
+                 and stage[1] == storage["record_bytes"](selected),
+                 "closed_prestart_receipt_mismatch")
+            image, app, media_id = (selected[name] for name in ("image", "appIdentity", "storageIdentity"))
+            same_private()
+            private_inputs = ca["inputs"](receipt, False, directory=directory)
+            tls, authority = private_inputs.split()
+            proof, stamp = ca["receipt"]("read", receipt, "", "", project, image, key, media, tls, authority,
+                                         directory=directory).rsplit(" ", 1)
+            need(proof.split()[2] == project + ":" + media_id, "prestart_media_not_original")
+            checker = (ROOT / "docker/inspect-initial-tls.sh").read_text()
+            expected = model()
+            need(hashlib.sha256(storage["record_bytes"](expected)).hexdigest() == selected["composeSHA256"],
+                 "prestart_compose_changed")
+            payload = frozen_model_bytes(expected)
+            exact_compose = [*docker, "compose", "--project-directory", str(ROOT), "-p", project, "-f", "-"]
+
+            def frozen_compose(*op, timeout=15):
+                return subprocess.run([*exact_compose, *op], env=env, input=payload,
+                                      capture_output=True, timeout=timeout, check=True).stdout
+
+            def no_foreign_persistent_mounts():
+                raw = call("container", "ls", "-aq", "--no-trunc")
+                need(len(raw) <= 256 * 65, "first_start_foreign_mounts_unverifiable")
+                ids = raw.decode("ascii").splitlines()
+                need(len(ids) <= 256 and len(set(ids)) == len(ids)
+                     and all(storage["PAIR"].IDS.fullmatch(cid) for cid in ids),
+                     "first_start_foreign_mounts_unverifiable")
+                if not ids:
+                    return
+                template = '[{{json .Id}},{{json .Mounts}}]'
+                rows = call("container", "inspect", "--format", template, *ids)
+                need(len(rows) <= 1 << 20, "first_start_foreign_mounts_unverifiable")
+                lines = rows.splitlines()
+                need(len(lines) == len(ids), "first_start_foreign_mounts_unverifiable")
+                for cid, line in zip(ids, lines):
+                    observed, mounts = storage["PAIR"].read_json(line)
+                    need(observed == cid and type(mounts) is list
+                         and all(m["Type"] == "tmpfs" and m["Source"] == "" for m in mounts),
+                         "first_start_foreign_persistent_mount")
+
+            def checkpoint(intent):
+                need(record(prestart) == stage and record(receipt) == initial and record(starting) == intent
+                     and ca["inputs"](receipt, False, directory=directory) == private_inputs,
+                     "closed_prestart_receipt_changed")
+                same_private()
+                # Do not assume a host bind alias is distinct just because
+                # its inspected source has a different spelling.
+                no_foreign_persistent_mounts()
+                verify_service(expected, "reconcile", proof, image)
+                row = call("image", "inspect", "--format", FIELDS, reference)
+                need(loaded(row, reference, arch, version) == image
+                     and storage["PAIR"].read_json(row)[-1] == selected["sourceCommit"]
+                     and network_for(expected) == selected["networkId"], "prestart_runtime_changed")
+
+            volume = project + "_happy_data"
+            def volume_path():
+                # Bind the already-existing storage directory, never name it
+                # as a volume source (which could allocate a replacement).
+                info = storage["singular"](call("volume", "inspect", volume))
+                path = info["Mountpoint"]
+                need(info["Name"] == volume and info["Driver"] == info["Scope"] == "local"
+                     and info["Options"] in (None, {}) and os.path.isabs(path)
+                     and os.path.normpath(path) == path and path.endswith("/volumes/" + volume + "/_data")
+                     and not any(c in path for c in ',":\n\r\0')
+                     and info["Labels"]["com.docker.compose.project"] == project
+                     and info["Labels"]["com.docker.compose.volume"] == "happy_data"
+                     and info["CreatedAt"] == proof.split()[3], "prestart_volume_path_changed")
+                return path
+
+            checkpoint(None)
+            roundtrip = frozen_compose("config", "--format", "json")
+            render(roundtrip, project, media, reference, arch)
+            need(storage["PAIR"].read_json(roundtrip) == expected, "prestart_compose_stdin_differs")
+            original_mountpoint = volume_path()
+            script = EMPTY + 'test "$(stat -c %d:%i /var/lib/happy)" = "$1"\nshift\n(\n' + checker + "\n) || exit 1\n" + PRESTART_OBSERVE
+            def observe():
+                need(volume_path() == original_mountpoint, "prestart_volume_path_changed")
+                raw = call("run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+                           "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--no-healthcheck",
+                           "--user", "10001:10001", "--platform", "linux/" + arch,
+                           "--mount", "type=bind,src=" + original_mountpoint + ",dst=/var/lib/happy,readonly",
+                           "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
+                           "--entrypoint", "/bin/sh", reference, "-c", script, "--",
+                           media_id, app, "verify-next", tls, authority, stamp, media_id)
+                need(prestart_evidence(raw.decode("ascii"), selected["policySHA256"])
+                     == (selected["sourceCommit"], selected["stateSHA256"])
+                     and volume_path() == original_mountpoint, "enrolled_prestart_state_changed")
+
+            observe()
+            checkpoint(None)
+            try:
+                check_management_port()
+            except ManagementPortUnavailable:
+                raise EnrolledManagementPortUnavailable("management port still unavailable") from None
+            # Exclusive durable intent is the no-replay boundary even if
+            # the process exits or the Engine returns an uncertain status.
+            intent = save_prestart(starting, receipt, initial, {
+                "version": 1, "phase": "first_start_may_have_dispatched",
+                "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
+            })
+            checkpoint(intent)
+            observe()
+            checkpoint(intent)
+            frozen_compose("up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy", timeout=180)
+            confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id, initial_app=app)
+            need(record(starting) == intent and record(prestart) == stage and record(receipt) == initial
+                 and ca["inputs"](receipt, False, directory=directory) == private_inputs
+                 and network_for(expected) == selected["networkId"], "resumed_prestart_evidence_changed")
+        finally:
+            os.close(directory)
+        print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
+        return
 
     if check_owner_status:
         receipt = receipt_path()
@@ -343,6 +611,9 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     need(re.fullmatch("missing [a-f0-9]{64}", state), "tls_not_confirmed")
     stamp = state.split()[1]
     ca["receipt"]("save", receipt, proof, stamp, project, image, key, media, tls, authority)
+    initial = ca["snapshot"](receipt) if prepare_first_start_resume else None
+    if prepare_first_start_resume:
+        need(initial is not None, "initial_receipt_unconfirmed")
     roots = (tls, authority, stamp, media_id)
     shell("reconcile", proof, checker + "\n" + receiver, "complete", *roots,
           data=material("management-ca.pem", 1 << 20, authority))
@@ -356,8 +627,42 @@ def install(reference, arch, project, media, version, private, apply, execute=st
     subprocess.run([*docker, *compose, "run", "--rm", "--no-deps", "-it", "happy",
                     "-data", storage["STATE"], "-identity-action", "initialize-interactive",
                     "-password-policy", storage["STATE"] + "/password-policy.json"], env=env, check=True)
-    shell("reconcile", proof, checker, "verify-next", *roots)
-    verify("reconcile", proof)
+    if not prepare_first_start_resume:
+        # Keep the original supported startup invariant. No offline bundled
+        # inspector, phase record, or resume-only Engine restrictions here.
+        shell("reconcile", proof, checker, "verify-next", *roots)
+        verify("reconcile", proof)
+    else:
+        closed = shell("reconcile", proof, "(\n" + checker + "\n) || exit 1\n" + PRESTART_OBSERVE,
+                       "verify-next", *roots)
+        source, state_sha = prestart_evidence(closed, policy_sha)
+        local_meta = call("image", "inspect", "--format", FIELDS, reference)
+        need(loaded(local_meta, reference, arch, version) == image
+             and storage["PAIR"].read_json(local_meta)[-1] == source, "prestart_product_source_changed")
+        verify("reconcile", proof)
+        need(ca["inputs"](receipt, False) == tls + " " + authority, "prestart_tls_inputs_changed")
+        prestart = private / (".happy-hub-prestart-" + project + ".json")
+        closed_stage = save_prestart(prestart, receipt, initial, {
+            "version": 1, "phase": "owner_enrolled_before_first_start", "project": project, "image": image,
+            "referenceSHA256": hashlib.sha256(reference.encode("ascii")).hexdigest(),
+            "architecture": arch, "release": version, "sourceCommit": source,
+            "initialSHA256": hashlib.sha256(initial[1]).hexdigest(), "composeSHA256": hashlib.sha256(
+                storage["record_bytes"](expected)).hexdigest(),
+            "appIdentity": app, "storageIdentity": media_id, "policySHA256": policy_sha, "stateSHA256": state_sha,
+            "networkId": network_for(expected),
+        })
+        verify("reconcile", proof)
+        try:
+            check_management_port()
+        except ManagementPortUnavailable:
+            raise EnrolledManagementPortUnavailable("management port changed after enrollment") from None
+        need(ca["snapshot"](prestart) == closed_stage, "prestart_record_changed")
+        save_prestart(private / (".happy-hub-starting-" + project + ".json"), receipt, initial, {
+            "version": 1, "phase": "first_start_may_have_dispatched",
+            "prestartSHA256": hashlib.sha256(closed_stage[1]).hexdigest(),
+        })
+        verify("reconcile", proof)
+        need(ca["snapshot"](prestart) == closed_stage, "prestart_record_changed")
     call(*compose, "up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy", timeout=180)
 
     confirm_owner(expected, proof, image, checker, *roots, initial_app=app)
@@ -371,18 +676,31 @@ def main():
     parser.add_argument("--private-dir", type=Path, help="0700 directory; required for apply or status")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--resume-first-start", action="store_true",
+                         help="only start a proven enrolled first install with no recorded start attempt")
+    parser.add_argument("--prepare-first-start-resume", action="store_true",
+                        help="with --apply, require evidence for a later start without repeating enrollment")
     actions.add_argument("--check-owner-status", action="store_true",
                          help="only recheck the original running installation and private receipt; never retry setup")
     parser.add_argument("--check-library-registration", action="store_true",
                         help="With --check-owner-status, report the split file library registration digest; no file access")
     args = parser.parse_args()
+    if args.prepare_first_start_resume and not args.apply:
+        parser.error("--prepare-first-start-resume requires --apply")
     if args.check_library_registration and not args.check_owner_status:
         parser.error("--check-library-registration requires --check-owner-status")
-    if (args.apply or args.check_owner_status) and args.private_dir is None:
+    if (args.apply or args.check_owner_status or args.resume_first_start) and args.private_dir is None:
         parser.error("apply or status requires --private-dir")
     try:
         install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
-                check_owner_status=args.check_owner_status, check_library=args.check_library_registration)
+                check_owner_status=args.check_owner_status, check_library=args.check_library_registration,
+                resume_first_start=args.resume_first_start,
+                prepare_first_start_resume=args.prepare_first_start_resume)
+    except EnrolledManagementPortUnavailable:
+        sys.exit("Initial enrollment completed, but the management port became unavailable. "
+                 "The service start was not attempted. Retain the application volume, file directory and receipts. "
+                 "After freeing the port, use --resume-first-start with the same installation arguments; "
+                 "do not rerun --apply or delete either root.")
     except ManagementPortUnavailable:
         sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
                  "a fresh installation. Keep any existing volumes and original receipt.")
