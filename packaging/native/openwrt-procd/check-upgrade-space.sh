@@ -60,21 +60,34 @@ read_stock_release() (
 
 resolve_offline=0
 prior_checksum=
+applied_checksum=
+config_approved=
+valid_q1() {
+	# apk-tools 3.0.5 stores Q1 followed by canonical base64 of 20 bytes.
+	printf '%s\n' "$1" | awk '
+		NR!=1 || length($0)!=30 || $0 !~ /^Q1[A-Za-z0-9+\/]+[AEIMQUYcgkosw048]=$/ { bad=1 }
+		END { exit !(NR==1 && !bad) }
+	'
+}
 if [ "${1:-}" = '--resolve-offline-bound' ]; then
 	[ "$#" -eq 4 ] || refuse 'bound offline check requires prior Q1, APK path and approved SHA-256'
 	prior_checksum=$2
-	# Stock apk-tools 3.0.5 stores Q1 followed by canonical base64 of 20 bytes.
-	printf '%s\n' "$prior_checksum" | awk '
-		NR!=1 || length($0)!=30 || $0 !~ /^Q1[A-Za-z0-9+\/]+[AEIMQUYcgkosw048]=$/ { bad=1 }
-		END { exit !(NR==1 && !bad) }
-	' || refuse 'invalid independently approved prior APK checksum'
+	valid_q1 "$prior_checksum" || refuse 'invalid independently approved prior APK checksum'
 	resolve_offline=1
 	shift 2
+elif [ "${1:-}" = '--verify-applied-bound' ]; then
+	[ "$#" -eq 5 ] || refuse 'applied check requires approved local Q1, UCI SHA-256, APK path and APK SHA-256'
+	applied_checksum=$2
+	config_approved=$3
+	valid_q1 "$applied_checksum" || refuse 'invalid independently approved local APK checksum'
+	case "$config_approved" in *[!0-9a-f]*) refuse 'invalid approved UCI SHA-256' ;; esac
+	[ "${#config_approved}" -eq 64 ] || refuse 'invalid approved UCI SHA-256'
+	shift 3
 elif [ "${1:-}" = '--resolve-offline' ]; then
 	resolve_offline=1
 	shift
 fi
-[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh [--resolve-offline | --resolve-offline-bound PRIOR_Q1] /absolute/package.apk APPROVED_SHA256'
+[ "$#" -eq 2 ] || refuse 'usage: check-upgrade-space.sh [--resolve-offline | --resolve-offline-bound PRIOR_Q1 | --verify-applied-bound LOCAL_Q1 UCI_SHA256] /absolute/package.apk APPROVED_SHA256'
 [ "$(id -u)" = 0 ] || refuse 'run as the authorized OpenWrt administrator'
 candidate=$1
 approved=$2
@@ -209,7 +222,7 @@ candidate_metadata="$(
 		section && /^  version:/ { versions++; version = $2; version_fields = NF; next }
 		section && /^  arch:/ { arches++; actual = $2; arch_fields = NF; next }
 		section && /^  installed-size:/ { sizes++; size = $2; size_fields = NF; next }
-		section && /^  hashes: [0-9a-f]+$/ && length($2)==40 { hashes++; next }
+		section && /^  hashes: [0-9a-f]+$/ && length($2)==40 { hashes++; apk_id=$2; next }
 		section && $0=="  description: Happy native private network management" { descriptions++; next }
 		section && $0=="  license: LicenseRef-Happy" { licenses++; next }
 		section && $0=="  origin: happy" { origins++; next }
@@ -266,12 +279,20 @@ candidate_metadata="$(
 			    arch_fields != 2 || size_fields != 2 ||
 			    pkg != "happy" || actual != arch || size !~ /^[1-9][0-9]*$/ || size > 83886080)
 				exit 1
-			print version, size
+			print version, size, apk_id
 		}
 	'
 )" || refuse 'unsupported signed Happy APK metadata'
 candidate_version=${candidate_metadata%% *}
-installed=${candidate_metadata#* }
+candidate_size_id=${candidate_metadata#* }
+installed=${candidate_size_id%% *}
+candidate_id=${candidate_size_id#* }
+if [ -n "$applied_checksum" ]; then
+	# Cross-check the independently verified local-file identity against the
+	# verified candidate bytes, not against the current database alone.
+	applied_id=$(printf '%s' "${applied_checksum#Q1}" | base64 -d | od -An -v -tx1 | tr -d ' \t\r\n')
+	[ "$applied_id" = "$candidate_id" ] || refuse 'approved local-file identity differs from signed candidate APK'
+fi
 check_digest && [ "$(stat -Lc "$file_shape" "$held")" = "$shape" ] || refuse 'APK changed during inspection'
 check_installed_dependencies() {
 	local pkg
@@ -308,9 +329,13 @@ printf '%s\n' "$installed_version" "$candidate_version" | awk -F '[.r-]' '
 	}
 	END { if (NR!=2) exit 1 }
 ' || refuse 'installed or candidate version is outside the Happy APK build format'
-ordering="$(apk_local version --test "$installed_version" "$candidate_version")" ||
-	refuse 'cannot compare installed and candidate Happy APK versions'
-[ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
+if [ -n "$applied_checksum" ]; then
+	[ "$installed_version" = "$candidate_version" ] || refuse 'installed Happy version differs from approved APK'
+else
+	ordering="$(apk_local version --test "$installed_version" "$candidate_version")" ||
+		refuse 'cannot compare installed and candidate Happy APK versions'
+	[ "$ordering" = '<' ] || refuse 'normal upgrade requires a strictly newer Happy APK'
+fi
 
 # Stock libuci checks /var/run/uci before /etc/config, and an unreadable
 # or malformed delta can disappear from "changes". Do not accept either.
@@ -487,8 +512,12 @@ read_package_capacity() {
 	)" || refuse "${report:+insufficient available space: }${report:-invalid filesystem capacity reading}"
 	printf '%s\n' "$report"
 }
-report="$(read_package_capacity)" || exit 1
-if [ "$resolve_offline" -eq 1 ]; then
+if [ -z "$applied_checksum" ]; then
+	report="$(read_package_capacity)" || exit 1
+else
+	[ "${config_snapshot##* }" = "$config_approved" ] || refuse 'committed Happy UCI differs from independently approved copy'
+fi
+if [ "$resolve_offline" -eq 1 ] || [ -n "$applied_checksum" ]; then
 	# The stock applet uses a local .apk pathname, not an anonymous FD.
 	# Recheck the safe pathname and held bytes around the no-commit plan.
 	snapshot_package_state() {
@@ -541,6 +570,20 @@ if [ "$resolve_offline" -eq 1 ]; then
 		}
 		END {exit !(n==1 && good==1)}
 	' /lib/apk/db/installed || refuse 'installed Happy APK version, architecture or checksum is inconsistent with the approved input'
+	if [ -n "$applied_checksum" ]; then
+		[ "$world_binding" = "$applied_checksum" ] ||
+			refuse 'expected exactly the approved local-file Happy world constraint'
+		recheck_stock_release
+		check_package_destinations
+		check_installed_dependencies && [ "$(read_installed_version)" = "$candidate_version" ] ||
+			refuse 'installed Happy or its dependencies changed during readback'
+		recheck_candidate || refuse 'approved APK pathname or bytes changed during readback'
+		recheck_installed_config
+		[ "$(snapshot_package_state)" = "$before" ] ||
+			refuse 'installed package state changed during readback'
+		printf 'Happy APK readback matched %s and the approved UCI; no package operation applied\n' "$candidate_version"
+		exit 0
+	fi
 	recheck_candidate || refuse 'approved APK pathname or bytes changed before offline resolution'
 	{
 		apk_local add --simulate --scripts=no --commit-hooks=no --progress=no "$candidate" 2>&1 ||

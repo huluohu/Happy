@@ -177,6 +177,10 @@ echo "$1" >> "$QA_LOG"
 case "$1" in
   verify) test -z "${QA_UNTRUSTED:-}" ;;
   adbdump)
+    if [ -n "${QA_ADB_FIXTURE:-}" ]; then
+      cat "$QA_ADB_FIXTURE"
+      exit
+    fi
     cat <<EOF
 #%SCHEMA: 676B6370
 info:
@@ -195,6 +199,13 @@ EOF
     if [ -e "$QA_AFTER_CAPACITY" ] && [ "$3" = "${QA_LATE_MISSING:-}" ]; then exit 1; fi
     test -z "${QA_MISSING:-}" && test "$3" != "${QA_MISSING_DEP:-}" ;;
   list)
+    if [ -n "${QA_CHANGE_DB_ON_READBACK:-}" ]; then
+      if [ -e "$QA_CHANGE_DB_ON_READBACK" ]; then
+        printf '\nC:changed\n' >> "$QA_STOCK_DB"
+      else
+        : > "$QA_CHANGE_DB_ON_READBACK"
+      fi
+    fi
     test "$2:$3" = "--installed:happy" || exit 92
     if [ -e "$QA_AFTER_CAPACITY" ] && [ -n "${QA_LATE_ROW:-}" ]; then
       echo "$QA_LATE_ROW"; test -z "${QA_LATE_LIST_ERROR:-}"; exit
@@ -278,8 +289,44 @@ esac
         prior = env.pop("prior_checksum", None)
         if prior is not None:
             flags = ["--resolve-offline-bound", prior]
+        applied = env.pop("applied_checksum", None)
+        if applied is not None:
+            flags = ["--verify-applied-bound", applied, env.pop("config_digest", hashlib.sha256(self.config.read_bytes()).hexdigest())]
         return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
+
+
+    def test_readback_requires_exact_installed_package_and_preserved_configuration(self):
+        import base64
+        good = "Q1" + base64.b64encode(bytes.fromhex("a" * 40)).decode()
+        other = self.installed_db.read_text().splitlines()[0][2:]
+        expected_row = {"QA_INSTALLED_ROW": self.env["QA_INSTALLED_ROW"].replace("1.0.0-r0", "1.0.1-r0")}
+        for mode in ("applied", "world", "database", "still-old", "candidate-id", "uci", "signature", "conflict", "late-db"):
+            with self.subTest(mode=mode):
+                self.log.write_text("")
+                self.world.write_text(("happy=1.0.1-r0" if mode == "world" else "happy><" + good) + "\n")
+                db_version = "1.0.0-r0" if mode == "still-old" else "1.0.1-r0"
+                self.installed_db.write_text(f"C:{other if mode == 'database' else good}\nP:happy\nV:{db_version}\nA:x86_64\n\n")
+                env = {} if mode == "still-old" else expected_row.copy()
+                if mode == "candidate-id":
+                    env["QA_APK_IDENTITY"] = self.env["QA_APK_IDENTITY"].replace("a" * 40, "b" * 40)
+                if mode == "uci":
+                    env["config_digest"] = "0" * 64
+                if mode == "signature":
+                    env["QA_UNTRUSTED"] = "1"
+                if mode == "conflict":
+                    self.sidecars[0].write_text("retain original merge candidate")
+                if mode == "late-db":
+                    self.sidecars[0].unlink()
+                    env["QA_CHANGE_DB_ON_READBACK"] = str(self.root/"late-db")
+                result = self.invoke(applied_checksum=good, QA_SPACE="0", **env)
+                self.assertEqual(result.returncode, 0 if mode == "applied" else 1, result.stderr)
+                self.assertNotIn("add", self.log.read_text().splitlines())
+                self.assertNotIn("capacity", self.log.read_text().splitlines())
+                if mode == "applied":
+                    self.assertIn("readback matched", result.stdout)
+                else:
+                    self.assertEqual(result.stdout, "")
 
     def test_pending_or_unreadable_uci_blocks_before_upgrade_space_or_solver(self):
         for bad in ("missing", "wrong", "partial", "error", "dirty"):
