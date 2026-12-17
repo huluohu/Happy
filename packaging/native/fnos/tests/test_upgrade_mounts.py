@@ -1,6 +1,7 @@
 """Stopped upgrade readback: model mount changes, never mount a filesystem."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -55,6 +56,74 @@ class UpgradeMounts(unittest.TestCase):
             lifecycle["private_dir"](media_fd, os.geteuid(), os.getegid())
             lifecycle["writable_media"](preflight, media_fd, state_fd)
             lifecycle["check_library_mounts"](preflight, state, state_fd, media, media_fd)
+
+    def test_uninstall_hook_checks_registered_location_without_opening_disconnected_media(self):
+        project = fixture["Project"]()
+        project.setUp()
+        self.addCleanup(project.doCleanups)
+        project.stage(*project.args)
+        target = project.out / "Happy/app"
+        hook = project.out / "Happy/cmd/uninstall_init"
+        self.assertEqual(hook.read_bytes(), (Path(__file__).parents[1]/"cmd/hook").read_bytes())
+        self.assertIn(b'uninstall_init)', hook.read_bytes())
+        app, cfg = (project.root / role for role in ("app", "config"))
+        for directory in (app, cfg):
+            directory.mkdir(mode=0o700)
+        off_disk = project.root/"not-mounted"/"registered"
+        installed = target/"user-files"
+        installed.mkdir(mode=0o700)
+        witness = installed/"owned-fixture"
+        witness.write_bytes(b"retain these file bytes")
+        env = {"TRIM_APPNAME": "Happy", "TRIM_PKGVAR": str(app), "TRIM_PKGETC": str(cfg),
+               "TRIM_APPDEST": str(target), "TRIM_DATA_ACCESSIBLE_PATHS": ""}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix+"UID":str(os.getuid()), prefix+"GID":str(os.getgid()),
+                        prefix+"USERNAME":"happy_fnos", prefix+"GROUPNAME":"happy_fnos"})
+        entry = str(target/"libexec/happy-fnos-lifecycle.py")
+        main = runpy.run_path(entry)["main"]
+        state = app/"state"
+        registration = state/"file-folders-enrolled-v1.json"
+        def record(path):
+            return json.dumps(dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                                   largeMediaProfile="mounted-media-v1", mediaRoot=str(path)),
+                              separators=(",",":")).encode()
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+             patch("grp.getgrgid") as group, patch("subprocess.run") as process:
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(main("install_callback"), 0)
+            state.mkdir(mode=0o700)
+            for label, raw, expected in (
+                    ("detached", record(off_disk), 0),
+                    ("inside replaceable package", record(installed), 1),
+                    ("ancestor includes replaceable package", record(target.parent), 1),
+                    ("noncanonical path", record(str(off_disk)+"/../another"), 1),
+                    ("unparseable", b"invalid registration", 1)):
+                with self.subTest(label=label), patch("sys.argv", [entry, "uninstall_init"]):
+                    registration.write_bytes(raw)
+                    registration.chmod(0o600)
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(entry, run_name="__main__")
+                    self.assertEqual(result.exception.code, expected)
+                    self.assertEqual(registration.read_bytes(), raw)
+                    self.assertEqual(witness.read_bytes(), b"retain these file bytes")
+                    self.assertFalse(off_disk.exists())
+            registration.write_bytes(record(off_disk))
+            sync = os.fsync
+            def replace_at_barrier(fd):
+                sync(fd)
+                if os.path.samestat(os.fstat(fd), (app/"happy-lifecycle").stat()):
+                    substitute = registration.with_name("same-content")
+                    substitute.write_bytes(record(off_disk))
+                    substitute.chmod(0o600)
+                    substitute.replace(registration)
+            with patch("os.fsync", side_effect=replace_at_barrier), patch("sys.argv", [entry, "uninstall_init"]):
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(entry, run_name="__main__")
+                self.assertEqual(result.exception.code, 1)
+            self.assertEqual(registration.read_bytes(), record(off_disk))
+            self.assertFalse(off_disk.exists())
+            process.assert_not_called()
 
     def test_final_readback_cannot_reuse_stale_writable_mounts(self):
         project = fixture["Project"]()

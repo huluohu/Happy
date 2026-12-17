@@ -222,6 +222,23 @@ def upgrade_media(held, edges, preflight, roles, app, uid, gid, inputs):
     return ((parts, media),)
 
 
+def uninstall_media_selection(held, edges, preflight, roles, app, uid, gid, inputs):
+    # Unlike upgrade, uninstall must also work when the external disk is
+    # detached or the manager has withdrawn its access grant. Treat the
+    # persisted selection as text; never open the selected path.
+    st = os.fstat(roles[0][1])
+    selected = read_media_selection(held, edges, preflight,
+                                    {"path": app, "dev": st.st_dev, "ino": st.st_ino},
+                                    uid, gid, inputs)
+    if selected is None:
+        return None
+    path, _, digest = selected
+    parts = preflight.components(path)
+    preflight.need(not any(parts[:len(role)] == role or role[:len(parts)] == parts for role, _ in roles),
+                   "registered media overlaps package removal or private state")
+    return path, digest
+
+
 def registered_media(held, edges, preflight, files, state, uid, gid):
     media = preflight.held_path(held, preflight.components(files["path"]), uid, edges)
     private_dir(media, uid, gid)
@@ -503,8 +520,11 @@ def main(action):
             if replacing and {"launch-approval.json", "launch-review.json"}.intersection(os.listdir(conf)):
                 return 1
             upgrading = action in ("upgrade_init", "upgrade_callback")
+            uninstalling = action == "uninstall_init"
             inputs = []
             private_roles = roles
+            if uninstalling:
+                media_selection = uninstall_media_selection(held, edges, preflight, roles, app, uid, gid, inputs)
             if upgrading:
                 roles += upgrade_media(held, edges, preflight, private_roles, app, uid, gid, inputs)
             backing = preflight.held_backing(roles)
@@ -522,6 +542,13 @@ def main(action):
                 preflight.unchanged(edges)
                 os.fsync(state_dir)
                 if not roles_unchanged(held, preflight, edges, roles, uid):
+                    return 1
+            if uninstalling:
+                preflight.unchanged(edges)
+                recheck_mounts(preflight, inputs)
+                current_selection = uninstall_media_selection(held, edges, preflight, roles, app, uid, gid, inputs)
+                recheck_mounts(preflight, inputs)
+                if current_selection != media_selection:
                     return 1
             if upgrading:
                 # Never follow a newly substituted registration during readback.

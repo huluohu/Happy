@@ -282,6 +282,10 @@ does not create shares, add privileges or open an external management port.
   the lifecycle directory under the transition lock and recheck the same
   stopped record. If this fails, keep the package stopped and resolve the
   storage error. Never clear a pending journal or socket to force an upgrade.
+  Before removal, the hook also checks that the existing folder registration
+  is unambiguous and does not overlap the package being removed or private
+  state. The external folder is not opened; a detached external disk does
+  not need to be reconnected or granted to the package for this check.
   They neither migrate data nor remove files. The manager's own retention
   policy remains a separate deployment decision.
 * `cmd/main start` is disabled without explicit private approval. It requires
