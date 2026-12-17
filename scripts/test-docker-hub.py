@@ -473,6 +473,46 @@ class Release(unittest.TestCase):
         self.assertEqual(self.calls[8][1:4], ("--src-no-creds", "--all", "--preserve-digests"))
         self.assertTrue(self.calls[9][-1].startswith("oci-archive:"))
 
+    def test_insufficient_private_staging_refuses_before_registry_login(self):
+        with patch.object(shutil, "disk_usage", return_value=type("Space", (), {"free":0})()), \
+             self.assertRaisesRegex(ValueError, "Not enough staging space"):
+            self.publish()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_publication_uses_verified_private_input_after_original_is_replaced(self):
+        original = self.path.read_bytes()
+        uploads = []
+        for mutate in ("rename", "rewrite"):
+            with self.subTest(mutate=mutate):
+                self.path.write_bytes(original)
+                self.calls.clear()
+                uploads.clear()
+
+                def transport(*cmd, **kwargs):
+                    if cmd[0] == "list-tags":
+                        if mutate == "rename":
+                            replacement = self.path.with_name("substitute.oci.tar")
+                            replacement.write_bytes(b"unverified replacement")
+                            replacement.replace(self.path)
+                        else:
+                            self.path.write_bytes(b"unverified replacement")
+                    if cmd[0] == "copy" and cmd[-1].startswith("docker://"):
+                        inspected = Path(cmd[-2].removeprefix("oci-archive:"))
+                        self.assertEqual(inspected.read_bytes(), original, "upload saw an unverified archive")
+                        self.assertNotEqual(inspected, self.path)
+                        self.assertEqual(inspected.stat().st_mode & 0o777, 0o400)
+                        self.assertEqual(inspected.parent.stat().st_mode & 0o777, 0o700)
+                        uploads.append(inspected)
+                    elif cmd[0] == "copy" and "--src-no-creds" in cmd:
+                        self.path.write_bytes(original)  # Owned mock registry only.
+                    return self.transport(*cmd, **kwargs)
+
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(hub["publish"](self.path, self.env, transport)[1], sha(self.raw))
+                upload, = uploads
+                self.assertFalse(upload.parent.exists())
+
     def test_manifests_are_not_evidence_of_anonymous_blob_delivery(self):
         self.tags = ["v1.2.3"]
         for fault in ("blob-access", "blob-short"):

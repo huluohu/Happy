@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -238,21 +240,58 @@ def verify(path, env, run=skopeo, *, expected_products=None):
     return digest, platforms
 
 
+def publish_input_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def snapshot_publish_input(source, directory):
+    # Keep the formal upload and its own verifier on a private copy; the
+    # Actions artifact path is reused elsewhere and is never passed to copy.
+    # This protects against wrong/changed inputs on the trusted release
+    # runner, not arbitrary execution as the runner account.
+    target = directory / "verified.oci.tar"
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as original:
+        st = os.fstat(original.fileno())
+        before = publish_input_stamp(st)
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0
+             and publish_input_stamp(source.lstat()) == before, "Invalid prepared OCI archive")
+        need(shutil.disk_usage(directory).free >= st.st_size + (1 << 20),
+             "Not enough staging space for the private OCI publication input")
+        with target.open("xb") as frozen:
+            remaining = st.st_size
+            while remaining:
+                block = original.read(min(remaining, 1 << 20))
+                need(block and frozen.write(block) == len(block), "Prepared OCI changed during staging")
+                remaining -= len(block)
+            need(original.read(1) == b"" and publish_input_stamp(os.fstat(original.fileno())) == before
+                 and publish_input_stamp(source.lstat()) == before, "Prepared OCI changed during staging")
+            frozen.flush()
+            os.fchmod(frozen.fileno(), 0o400)
+            os.fsync(frozen.fileno())
+    return target
+
+
 def publish(path, env, run=skopeo, *, expected_products=None):
     image = validate(env)
     need(image, "publication not requested")
     username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
     need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
-    digest, platforms = verify(path, env, run, expected_products=expected_products)
     repo = "docker://" + image.split(":")[0]
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix=".happy-oci-release-", dir=path.parent) as tmp:
+        snapshot = snapshot_publish_input(path, Path(tmp))
+        stamp = publish_input_stamp(snapshot.lstat())
+        digest, platforms = verify(snapshot, env, run, expected_products=expected_products)
+        need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed")
         auth = ("--authfile", str(Path(tmp) / "auth.json"))
         run("login", *auth, "--username", username, "--password-stdin", "docker.io", stdin=token.encode())
         tags = json.loads(run("list-tags", *auth, repo))["Tags"]
         need(isinstance(tags, list) and all(isinstance(tag, str) for tag in tags), "cannot confirm existing tags")
         # An identical retry may read back the existing tag, never replace it.
         if env["VERSION"] not in tags:
-            run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(path), "docker://" + image)
+            need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed")
+            run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(snapshot), "docker://" + image)
+            need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed during upload")
     # The release advertises a public pull reference. An authenticated read
     # through the publishing account does not prove that an installer can see it.
     def anonymous_manifest(reference):
