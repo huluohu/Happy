@@ -12,6 +12,7 @@ const labels = centralLocaleBootstrapLabels[selected];
 const host = document.getElementById("app");
 if (host) {
   const root = host;
+  document.documentElement.lang = selected;
   let retry: HTMLButtonElement | null = null;
   const start = createCentralLocaleBootstrap(
     selected,
@@ -22,10 +23,7 @@ if (host) {
   function showFailure() {
     if (!retry) {
       const notice = document.createElement("section");
-      notice.setAttribute(
-        "lang",
-        selected === "lzh-Hant" ? "zh-Hant" : selected,
-      );
+      notice.lang = selected;
       const status = document.createElement("p");
       status.setAttribute("role", "alert");
       status.textContent = `${labels.language}: ${labels.failed}`;

@@ -133,3 +133,28 @@ test("changing the theme in an older page does not erase another page's saved la
     !reopened.nodes().some((n) => n.props.id === "preferences-save-notice"),
   );
 });
+
+test("actual App labels literary Chinese separately from modern Traditional Chinese", async (t) => {
+  const host = harness(async (path) => {
+    if (path === "auth/mode") return { kind: "local-account" };
+    throw Error("no session expected");
+  });
+  const view = host.mount("App.vue", {
+    initialPreferences: { raw: JSON.stringify({ locale: "lzh-Hant" }) },
+  });
+  t.after(() => view.app.unmount());
+  await flush();
+  const selector = host.id("top-locale");
+  const root = selector.getRootNode().documentElement;
+  assert.equal(selector.value, "lzh-Hant");
+  assert.equal(root.lang, "lzh-Hant");
+  for (const option of selector.children.filter(
+    (node) => node.type === "option",
+  )) {
+    assert.equal(option.props.lang, option.props.value);
+  }
+  for (const locale of ["zh-Hant", "zh-Hans", "lzh-Hant"] as const) {
+    await set(selector, locale);
+    assert.equal(root.lang, locale);
+  }
+});

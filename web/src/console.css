@@ -8,8 +8,8 @@
 }
 .reference-shell {
   --font-ui:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC",
-    "PingFang SC", system-ui, sans-serif;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", var(--font-cjk), system-ui,
+    sans-serif;
   --font-data:
     "SFMono-Regular", Consolas, "Noto Sans Mono", ui-monospace, monospace;
   --console-divider: var(--hairline);

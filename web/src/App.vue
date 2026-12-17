@@ -585,8 +585,7 @@ watch(
         };
     }
     preferenceRevision.value++;
-    document.documentElement.lang =
-      prefs.locale === "lzh-Hant" ? "zh-Hant" : prefs.locale;
+    document.documentElement.lang = prefs.locale;
     for (const [k, v] of Object.entries(themeData.themes[prefs.theme])) {
       if (k !== "name" && k !== "subtitle")
         document.documentElement.style.setProperty("--" + k, v);
@@ -8168,7 +8167,12 @@ onUnmounted(() => {
             v-model="selectedLocale"
             :aria-busy="localeLoading !== null"
           >
-            <option v-for="name in locales" :key="name" :value="name">
+            <option
+              v-for="name in locales"
+              :key="name"
+              :value="name"
+              :lang="name"
+            >
               {{ languageNames[name] }}
             </option>
           </select>
@@ -11111,6 +11115,7 @@ onUnmounted(() => {
                     v-for="locale in locales"
                     :key="locale"
                     :value="locale"
+                    :lang="locale"
                   >
                     {{ languageNames[locale] }}
                   </option>
