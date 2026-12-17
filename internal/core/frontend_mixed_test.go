@@ -365,6 +365,9 @@ func mixedSocket(t *testing.T, listen, authority string, public []byte, secure b
 }
 func mixedWebGateway(t *testing.T, short bool) (*Gateway, Principal, Spec, FrontendTLSDraft, []byte) {
 	t.Helper()
+	// Reserve the upstream first so its ephemeral port cannot be assigned
+	// to the frontend, even after the frontend is temporarily stopped.
+	up := websocketFixture(t)
 	g, p, a, certs, keys, d := frontendSNISetup(t)
 	a.Enabled = false
 	plan, e := g.Preview(p, a)
@@ -374,8 +377,6 @@ func mixedWebGateway(t *testing.T, short bool) (*Gateway, Principal, Spec, Front
 	if _, e = g.Execute(p, plan.ID, "ws-stop"); e != nil {
 		t.Fatal(e)
 	}
-	up := websocketFixture(t)
-	t.Cleanup(up.Close)
 	a.Target = strings.TrimPrefix(up.URL, "http://")
 	a.Enabled = true
 	a.WebSocket = true
