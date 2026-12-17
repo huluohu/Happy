@@ -68,7 +68,19 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: web
       - name: Quality, permissions, recovery and typed account/session boundaries
-        run: sh scripts/check.sh --hosted-core-complete
+        env:
+          # Only the OpenWrt test binary child uses the runner's scoped credential drop.
+          HAPPY_TEST_OPENWRT_HOSTED_ACTOR: >-
+            ${{ runner.environment == 'github-hosted' && github.event_name == 'push' &&
+            github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' &&
+            github.event.repository.default_branch == 'main' && !github.event.created &&
+            !github.event.deleted && !github.event.forced && github.event.after == github.sha && '1' || '0' }}
+        run: |
+          if [ "$HAPPY_TEST_OPENWRT_HOSTED_ACTOR" = 1 ]; then
+            /usr/bin/id
+            /usr/bin/stat -f -c 'Go test temporary filesystem: %T' "${TMPDIR:-/tmp}"
+          fi
+          sh scripts/check.sh --hosted-core-complete
       - name: Official gRPC interoperability (owned loopback)
         working-directory: tests/grpc-interop
         env:

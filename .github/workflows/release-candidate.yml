@@ -136,9 +136,26 @@ jobs:
           test "$(npm --version)" = 11.19.1
           npm ci --ignore-scripts
         working-directory: web
-      - if: needs.native-quality.result == 'skipped'
+      - name: Observe the OpenWrt first-policy test actor
+        env: &openwrt_first_policy_actor
+          HAPPY_TEST_OPENWRT_HOSTED_ACTOR: >-
+            ${{ runner.environment == 'github-hosted' && github.event_name == 'push' &&
+            github.repository == 'huluohu/Happy' &&
+            ((inputs.main_preview && github.ref == 'refs/heads/main' &&
+              github.event.repository.default_branch == 'main' && !github.event.created &&
+              !github.event.deleted && !github.event.forced && github.event.after == github.sha) ||
+             (!inputs.main_preview && startsWith(github.ref, 'refs/tags/v') && github.ref_protected &&
+              github.event.created && !github.event.deleted && !github.event.forced)) && '1' || '0' }}
+        run: |
+          if [ "$HAPPY_TEST_OPENWRT_HOSTED_ACTOR" = 1 ]; then
+            /usr/bin/id
+            /usr/bin/stat -f -c 'Go test temporary filesystem: %T' "${TMPDIR:-/tmp}"
+          fi
+      - env: *openwrt_first_policy_actor
+        if: needs.native-quality.result == 'skipped'
         run: sh scripts/check.sh --hosted-core-complete
-      - if: needs.native-quality.result == 'success'
+      - env: *openwrt_first_policy_actor
+        if: needs.native-quality.result == 'success'
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sh scripts/check.sh --hosted-preview-core-and-native-complete
