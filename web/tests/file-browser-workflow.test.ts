@@ -29,6 +29,7 @@ const snapshot = () => ({
 });
 function setup(
   override?: (path: string, body: any, signal?: AbortSignal) => any,
+  uploadOverride?: (id: string) => Promise<never>,
 ) {
   const calls: any[] = [];
   const transport = {
@@ -37,6 +38,7 @@ function setup(
       return override?.(path, body, signal) ?? snapshot();
     },
     async upload(id: string) {
+      if (uploadOverride) return uploadOverride(id);
       return {
         id,
         name: p().after.name,
@@ -100,6 +102,199 @@ test("mounted native table/filter/empty/no-results, capability and complete six-
   assert.ok(h.text().includes(fileMessages.eo.forbidden));
   h.unmount();
 });
+
+test("lost staging upload reply can recover the exact original bytes without revisiting upload or publication", async (t) => {
+  const { click } = await import("./auth-static-harness.ts");
+  const { fileSHA256 } = await import("../src/file-browser-model.ts");
+  const selected = new File(["owned"], p().after.name);
+  const stage = {
+    id: p().stageId,
+    name: selected.name,
+    bytes: selected.size,
+    sha256: null,
+    status: "reserved",
+    expiresAt: p().expiresAt,
+  };
+  const recovered = {
+    ...stage,
+    status: "ready",
+    sha256: await fileSHA256(new TextEncoder().encode("owned")),
+  };
+  let uploads = 0;
+  const h = setup(
+    async (path) => {
+      if (path === "/api/files/stages") return stage;
+      if (path === "/api/files/stages/read") return recovered;
+      if (path === "/api/files/preview")
+        throw new Error("stop after the explicit review request");
+      return snapshot();
+    },
+    async (id) => {
+      assert.equal(id, stage.id);
+      uploads++;
+      throw new Error("lost upload response");
+    },
+  );
+  t.after(() => h.unmount());
+  await flush();
+  h.id("file-picker").props.onChange({ target: { files: [selected] } });
+  await flush();
+  const form = h
+    .nodes()
+    .find((node) => node.type === "form" && node.contains(h.id("file-upload")));
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(uploads, 1);
+  assert.equal(h.vm.c.stageRecord.status, "reserved");
+  assert.ok(!h.nodes().some((n) => n.props.id === "file-publish"));
+  await click(h.id("file-check-stage"));
+  assert.equal(h.vm.c.stageRecord.sha256, recovered.sha256);
+  assert.equal(uploads, 1);
+  assert.deepEqual(h.calls.slice(1), [
+    {
+      path: "/api/files/stages",
+      body: { name: stage.name, bytes: stage.bytes },
+    },
+    { path: "/api/files/stages/read", body: { stageId: stage.id } },
+  ]);
+  await click(h.id("file-publish"));
+  assert.deepEqual(h.calls.at(-1), {
+    path: "/api/files/preview",
+    body: { operation: "publish", version: 0, stageId: stage.id },
+  });
+  assert.equal(uploads, 1);
+});
+
+for (const outcome of [
+  "reserved",
+  "still-uploading",
+  "wrong-id",
+  "wrong-name",
+  "wrong-size",
+  "wrong-expiry",
+  "wrong-digest",
+  "missing",
+  "offline",
+  "new-session",
+  "new-identity",
+  "storage-blocked",
+]) {
+  test(
+    "uncertain staged upload does not renew authority or repeat a write: " +
+      outcome,
+    async (t) => {
+      const { click } = await import("./auth-static-harness.ts");
+      const { fileSHA256 } = await import("../src/file-browser-model.ts");
+      const local = new File(["owned"], p().after.name);
+      const stage = {
+        id: p().stageId,
+        name: local.name,
+        bytes: local.size,
+        sha256: null,
+        status: "reserved",
+        expiresAt: p().expiresAt,
+      };
+      const ready = {
+        ...stage,
+        status: "ready",
+        sha256: await fileSHA256(new TextEncoder().encode("owned")),
+      };
+      let finish!: () => void;
+      let upload = 0;
+      const h = setup(
+        async (path) => {
+          if (path === "/api/files") return snapshot();
+          if (path === "/api/files/stages") return stage;
+          assert.equal(path, "/api/files/stages/read");
+          switch (outcome) {
+            case "reserved":
+              return stage;
+            case "still-uploading":
+              return { ...stage, status: "uploading" };
+            case "wrong-id":
+              return { ...ready, id: "s-" + "e".repeat(32) };
+            case "wrong-name":
+              return { ...ready, name: "different.txt" };
+            case "wrong-size":
+              return { ...ready, bytes: ready.bytes + 1 };
+            case "wrong-expiry":
+              return {
+                ...ready,
+                expiresAt: new Date(
+                  Date.parse(ready.expiresAt) + 1000,
+                ).toISOString(),
+              };
+            case "wrong-digest":
+              return { ...ready, sha256: "a".repeat(64) };
+            case "missing":
+              throw Object.assign(new Error("files_not_found"), {
+                code: "files_not_found",
+                status: 404,
+              });
+            case "offline":
+              throw Error("status read failed");
+            default:
+              return new Promise((resolve) => {
+                finish = () => resolve(ready);
+              });
+          }
+        },
+        async () => {
+          upload++;
+          throw Error("upload reply lost");
+        },
+      );
+      t.after(() => h.unmount());
+      await flush();
+      h.vm.c.select(local, stage.name);
+      await h.vm.c.stage();
+      await flush();
+      const oldCheck = h.id("file-check-stage");
+      const checking = click(oldCheck);
+      await flush();
+      if (finish) {
+        h.id("file-request-status");
+        assert.ok(
+          !h.text().includes(fileMessages.en.uploading),
+          "read-only stage check must not present an upload in progress",
+        );
+      }
+      if (outcome === "new-session") h.props.sessionStamp = "another-session";
+      if (outcome === "new-identity") h.props.identityVersion++;
+      if (outcome === "storage-blocked") h.props.externallyBlocked = true;
+      await flush();
+      finish?.();
+      await checking;
+      await flush();
+      assert.ok(!h.nodes().some((n) => n.props.id === "file-publish"));
+      assert.equal(upload, 1);
+      assert.deepEqual(
+        h.calls.filter((entry) => entry.path !== "/api/files"),
+        [
+          {
+            path: "/api/files/stages",
+            body: { name: stage.name, bytes: stage.bytes },
+          },
+          { path: "/api/files/stages/read", body: { stageId: stage.id } },
+        ],
+      );
+      if (finish) {
+        assert.equal(h.vm.c.stageRecord, null);
+        await click(oldCheck);
+        assert.equal(
+          h.calls.filter((entry) => entry.path.endsWith("/read")).length,
+          1,
+        );
+      } else {
+        assert.equal(h.vm.c.stageRecord.status, "reserved");
+        assert.equal(h.vm.c.stageRecord.sha256, null);
+        assert.ok(h.text().includes(fileMessages.en.stageUnconfirmed));
+      }
+    },
+  );
+}
+
 test("mounted locale relabel preserves File/name/search/stage/review/recovery IDs", async () => {
   const h = setup((path) => (path.endsWith("/preview") ? p() : undefined));
   await flush();

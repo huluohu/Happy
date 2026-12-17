@@ -119,6 +119,10 @@ const locked = computed(
     !!c.initPlan ||
     !props.initialized,
 );
+const checkRenderedStage = computed(() => {
+  const original = c.stageRecord;
+  return () => c.checkStagedUpload(original);
+});
 const selectedFileTooLarge = computed(
   () =>
     props.active &&
@@ -1233,14 +1237,16 @@ defineExpose({ c, name, query, requestDiscard });
     </ApprovalReview>
     <section v-if="initialized" class="surface" :aria-label="t('upload')">
       <h3>{{ t("upload") }}</h3>
-      <p v-if="c.stageRecord" role="status">
+      <p v-if="c.stageRecord" id="file-stage-status" role="status">
         {{
           t(
             c.stageRecord.status === "ready"
               ? "staged"
               : c.stageRecord.status === "discarding"
                 ? "discarding"
-                : "reserved",
+                : c.uploadUnconfirmed
+                  ? "stageUnconfirmed"
+                  : "reserved",
           )
         }}
         · {{ t("expires") }}: {{ date(c.stageRecord.expiresAt) }}
@@ -1318,6 +1324,16 @@ defineExpose({ c, name, query, requestDiscard });
           </button>
         </fieldset>
       </form>
+      <button
+        v-if="c.uploadUnconfirmed"
+        id="file-check-stage"
+        type="button"
+        :disabled="!c.canCheckStagedUpload"
+        aria-describedby="file-stage-status"
+        :onClick="checkRenderedStage"
+      >
+        {{ t("checkStage") }}
+      </button>
       <button
         v-if="c.stageRecord?.status === 'ready' && !c.plan"
         id="file-publish"

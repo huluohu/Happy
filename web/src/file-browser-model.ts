@@ -1271,6 +1271,78 @@ export class FileBrowserController {
       this.finish(op);
     }
   }
+  get uploadUnconfirmed() {
+    return this.stageRecord?.status === "reserved" && this.selectionUploaded;
+  }
+  get canCheckStagedUpload() {
+    return (
+      this.uploadUnconfirmed &&
+      !!this.selected &&
+      this.initialized &&
+      !this.locked &&
+      !this.needsCatalogReload &&
+      !this.plan &&
+      !this.initPlan &&
+      !this.recovery &&
+      this.phase !== "expired"
+    );
+  }
+  async checkStagedUpload(original: FileStage | null) {
+    const file = this.selected;
+    if (
+      !this.canCheckStagedUpload ||
+      !original ||
+      this.stageRecord !== original ||
+      !file ||
+      !integer(file.size, 0, MAX_FILE_BYTES) ||
+      file.size !== original.bytes ||
+      Date.parse(original.expiresAt) <= Date.now()
+    )
+      return;
+    const op = this.begin();
+    if (!op) return;
+    this.phase = "checking-stage";
+    const current = () =>
+      this.live(op) &&
+      this.stageRecord === original &&
+      this.selected === file &&
+      Date.parse(original.expiresAt) > Date.now();
+    try {
+      const observed = await this.request<FileStage>(
+        "/api/files/stages/read",
+        "stage",
+        { stageId: original.id },
+        op.signal,
+      );
+      if (!current()) return;
+      if (
+        observed.id !== original.id ||
+        observed.name !== original.name ||
+        observed.bytes !== original.bytes ||
+        observed.expiresAt !== original.expiresAt
+      )
+        throw Error("files_invalid");
+      // Anything except Ready may be an in-flight original request. It is
+      // not proof of failure and does not permit another transfer.
+      if (observed.status !== "ready") return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      try {
+        if (!current()) return;
+        if (bytes.byteLength !== original.bytes) throw Error("files_invalid");
+        const digest = await fileSHA256(bytes);
+        if (!current()) return;
+        if (observed.sha256 !== digest) throw Error("files_invalid");
+        this.stageRecord = observed;
+        this.phase = "staged";
+      } finally {
+        bytes.fill(0);
+      }
+    } catch (e) {
+      if (current()) this.error = fileError(e);
+    } finally {
+      this.finish(op);
+    }
+  }
   private async preview(
     operation: FileOperation,
     item?: FileItem,

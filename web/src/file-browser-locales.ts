@@ -155,6 +155,9 @@ const en = {
   historyAbsent: "No matching catalog entry in this snapshot",
   catalogAwaitRefresh:
     "Catalog version unconfirmed. The list is read-only until you refresh it and get a current version.",
+  stageUnconfirmed:
+    "Upload is unconfirmed. Check the original staging record without uploading again.",
+  checkStage: "Check staged upload",
 };
 type Copy = { [K in keyof typeof en]: string };
 function translated(values: string[]): Copy {
@@ -283,6 +286,8 @@ const zhHans = translated([
   "全部保留回执",
   "本次快照中没有对应的文件记录",
   "目录版本尚未核实，暂时只读，请刷新以核对最新版本。",
+  "上传结果未确认。可核对原暂存记录，不会重新上传。",
+  "核对暂存",
 ]);
 const zhHant = translated([
   "私有檔案",
@@ -405,6 +410,8 @@ const zhHant = translated([
   "全部保留回執",
   "本次快照中沒有對應的檔案紀錄",
   "目錄版本尚未核實，暫時唯讀，請重新整理以核對最新版本。",
+  "上傳結果未確認。可核對原暫存記錄，不會重新上傳。",
+  "核對暫存",
 ]);
 const lzhHant = translated([
   "私藏檔案",
@@ -527,6 +534,8 @@ const lzhHant = translated([
   "所存回執皆列",
   "此錄無對應之檔",
   "錄本未核，今惟可覽。請重讀以核新版。",
+  "上傳未驗。可核原暫存之錄，不再傳。",
+  "核原暫存",
 ]);
 const fr = translated([
   "Fichiers privés",
@@ -649,6 +658,8 @@ const fr = translated([
   "Tous les reçus conservés",
   "Aucune entrée correspondante dans cet instantané",
   "Version non confirmée. Le catalogue est en lecture seule. Actualisez-le pour vérifier la version actuelle.",
+  "L’envoi n’est pas confirmé. Vérifiez la mise en attente d’origine sans renvoyer le fichier.",
+  "Vérifier la mise en attente",
 ]);
 const eo = translated([
   "Privataj dosieroj",
@@ -771,6 +782,8 @@ const eo = translated([
   "Ĉiuj konservitaj kvitancoj",
   "Neniu kongrua ero en ĉi tiu momentfoto",
   "Versio nekonfirmita. La katalogo estas nurlegebla. Refreŝigu ĝin por kontroli la nunan version.",
+  "La alŝuto ne estas konfirmita. Kontrolu la originalan provizoran konservon sen realŝuti.",
+  "Kontroli la provizoran alŝuton",
 ]);
 export const fileMessages: Record<Locale, Copy> = {
   "zh-Hans": zhHans,
