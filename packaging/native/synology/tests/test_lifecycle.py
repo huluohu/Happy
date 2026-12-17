@@ -196,6 +196,12 @@ exec /bin/sleep 40
             raw = raw.replace('pwd.getpwnam("Happy")', 'pwd.getpwuid(os.getuid())')
             raw = raw.replace('r"/volume[1-9][0-9]*/@appstore/Happy"', repr(str(target)))
             raw = raw.replace('r"/volume[1-9][0-9]*/@appdata/Happy"', repr(str(self.var)))
+            # This lifecycle suite deliberately uses a sleeping shell and a
+            # synthetic TLS probe. Dedicated listener tests exercise real
+            # sockets and the unmodified packaged attribution primitive.
+            raw = raw.replace("def supervise(app, exe, notify, lock, media, lease, recheck):",
+                              "worker_owns_management_listener = lambda worker, exe: worker.poll() is None\n\n"
+                              "def supervise(app, exe, notify, lock, media, lease, recheck):")
             script.write_text(raw.replace(spk.sha(self.fixture.program), self.digest))
         self.assertEqual(self.invoke("preinst"), 0)
         self.assertEqual(self.invoke("postinst"), 0)

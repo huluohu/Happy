@@ -251,6 +251,65 @@ def enrolled_media(app, target, exe, *, expected=None, observed=None, maintenanc
     return ["--require-enrolled-media-root="+path]
 
 
+def worker_owns_management_listener(worker, exe, port=16666):
+    # FnOS uses the same literal IPv4 /proc LISTEN-inode check. Here only
+    # the retained monitor observes its unreaped direct child: the DSM
+    # callback does not trust a saved PID or require a newer pidfd kernel.
+    if worker.poll() is not None:
+        return False
+    pid = worker.pid
+    proc = f"/proc/{pid}"
+    address = f"0100007F:{port:04X}".encode("ascii")
+    listener = None
+    try:
+        expected = os.fstat(exe.fileno())
+        if not os.path.samestat(expected, os.stat(proc + "/exe")):
+            return False
+        with open(proc + "/net/tcp", "rb") as table:
+            total = count = 0
+            while True:
+                row = table.readline(4097)
+                if not row:
+                    break
+                total += len(row)
+                count += 1
+                if (total > 4 << 20 or count > 32769 or len(row) > 4096
+                        or not row.endswith(b"\n") or not row.isascii()):
+                    return False
+                cols = row.split()
+                if count == 1:
+                    if cols[:4] != [b"sl", b"local_address", b"rem_address", b"st"]:
+                        return False
+                    continue
+                if len(cols) < 10:
+                    return False
+                if cols[1].upper() != address:
+                    continue
+                if (cols[1] != address or len(cols[3]) != 2
+                        or any(c not in b"0123456789ABCDEF" for c in cols[3])):
+                    return False
+                if cols[3] == b"0A":
+                    if (listener is not None or not cols[9].isdigit() or cols[9].startswith(b"0")
+                            or len(cols[9]) > 20 or cols[2] != b"00000000:0000"):
+                        return False
+                    listener = f"socket:[{cols[9].decode('ascii')}]"
+        if listener is None:
+            return False
+        with os.scandir(proc + "/fd") as files:
+            for index, entry in enumerate(files):
+                if index >= 4096:
+                    return False
+                try:
+                    if os.readlink(entry.path) == listener:
+                        return (worker.poll() is None
+                                and os.path.samestat(expected, os.stat(proc + "/exe")))
+                except FileNotFoundError:
+                    continue
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def supervise(app, exe, notify, lock, media, lease, recheck):
     # The monitor alone retains the direct child. No callback signals a
     # recorded PID. Losing the monitor leaves the active marker indeterminate.
@@ -313,12 +372,15 @@ def supervise(app, exe, notify, lock, media, lease, recheck):
                 continue
             require(len(commands) == 1)
             request = commands[0]
-            if request.name.startswith("running-"):
+            if request.name.startswith(("running-", "unbound-")):
                 continue
-            require(re.fullmatch(r"(status|stop)-[0-9a-f]{32}", request.name))
+            require(re.fullmatch(r"(status|bound|stop)-[0-9a-f]{32}", request.name))
             require(worker.poll() is None)
             if request.name.startswith("status-"):
                 request.rename(marker/("running-"+request.name[7:]))
+            elif request.name.startswith("bound-"):
+                prefix = "running-" if worker_owns_management_listener(worker, exe) else "unbound-"
+                request.rename(marker/(prefix+request.name[6:]))
             else:
                 # A bounded callback can lose its reply while the original
                 # child is still shutting down. Keep the same submission, child
@@ -399,7 +461,7 @@ def retire_status_receipt(marker, callback_lock, *, review=None, approved=None):
     directory = os.open(marker, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         name, = os.listdir(directory)
-        require(re.fullmatch(r"running-[0-9a-f]{32}", name))
+        require(re.fullmatch(r"(running|unbound)-[0-9a-f]{32}", name))
         observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
         require(stat.S_ISREG(observed.st_mode) and observed.st_uid == os.getuid()
                 and stat.S_IMODE(observed.st_mode) == 0o600
@@ -505,8 +567,9 @@ def service(app, action, callback_lock=None, *, retry_stop=False, confirm_by=Non
     require(not list(marker.iterdir()))
     token = secrets.token_hex(16)
     stop = action == "stop"
-    command = ("stop-" if stop else "status-")+token
+    command = ("stop-" if stop else "bound-" if confirm_by is not None else "status-")+token
     result = app/("stopped-"+token) if stop else marker/("running-"+token)
+    unbound = marker/("unbound-"+token) if confirm_by is not None else None
     require(confirm_by is None or time.monotonic() < confirm_by)
     (marker/command).touch(mode=0o600, exist_ok=False)
     deadline = time.monotonic() + (14 if stop else 2)
@@ -523,6 +586,11 @@ def service(app, action, callback_lock=None, *, retry_stop=False, confirm_by=Non
                 result.unlink()
                 require(confirm_by is None or time.monotonic() < deadline)
             return 0
+        if unbound is not None and os.path.lexists(unbound):
+            require(not os.path.lexists(result))
+            unbound.unlink()
+            require(time.monotonic() < deadline)
+            return 1
         if confirm_by is None:
             time.sleep(0.05)
         else:
@@ -537,6 +605,10 @@ def ready(app, exe, starting, original):
     # Probe only after the monitor confirmed its own worker. Do not give
     # the probe a data argument, the TLS private input, or the worker lease.
     deadline = time.monotonic() + (5 if starting else 3)
+    # The monitor polls its command slot every 150 ms. Do not open a
+    # fresh check when an ordinary round trip no longer fits; a truly
+    # lost reply remains unconfirmed rather than being deleted.
+    request_window = 0.35
     fd = exe.fileno()
     ca = app/"management-ca.pem"
     marker = app/"active"
@@ -547,6 +619,16 @@ def ready(app, exe, starting, original):
             require(launch_identity(ca.lstat()) == authority and os.path.samestat(original, marker.lstat()))
 
         while True:
+            same_inputs()
+            remaining = deadline-time.monotonic()
+            if remaining < request_window:
+                break
+            if service(app, "status", confirm_by=deadline) != 0:
+                remaining = deadline-time.monotonic()
+                if not starting or remaining <= 0:
+                    break
+                time.sleep(min(0.25, remaining))
+                continue
             same_inputs()
             remaining = deadline-time.monotonic()
             if remaining <= 0:
@@ -565,7 +647,8 @@ def ready(app, exe, starting, original):
             else:
                 if probe.returncode == 0:
                     same_inputs()
-                    require(time.monotonic() < deadline and service(app, "status", confirm_by=deadline) == 0)
+                    require(deadline-time.monotonic() >= request_window
+                            and service(app, "status", confirm_by=deadline) == 0)
                     same_inputs()
                     require(time.monotonic() < deadline)
                     return

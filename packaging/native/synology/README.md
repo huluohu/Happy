@@ -1236,7 +1236,8 @@ performs migration, proves version compatibility or authorizes rollback.
 ### Recover an interrupted status check without stopping the worker
 
 Use this only when the status caller has exited after the monitor published
-one private `active/running-<nonce>` reply and the worker lease is still busy.
+one private `active/running-<nonce>` or `active/unbound-<nonce>` reply and
+the worker lease is still busy.
 Use a separately authorized Happy package-user session **outside** all DSM
 callbacks, with the reviewed installed binary and the package environment
 described above. Do not delete files by hand. No launch grant is changed.
@@ -1263,8 +1264,10 @@ proves health. Request **status** separately in Package Center afterward.
 ### Service and upgrade behavior
 
 The service callback accepts `start`, `status` and `stop`. Status 0 requires
-both a live retained child and the reviewed Happy binary's HTTPS
-`-healthcheck` against the private `management-ca.pem` on loopback.
+the live retained child to own the exact loopback listener both before and
+after the reviewed Happy binary's HTTPS `-healthcheck` against the private
+`management-ca.pem`. An HTTPS reply on the right port from another process
+does not make Happy ready.
 Status 3 means stopped; 4 means unknown, unhealthy or refused. A fresh
 start waits up to five seconds for the probe and requests shutdown of its
 new child on probe failure. An unhealthy status or repeated start does not
