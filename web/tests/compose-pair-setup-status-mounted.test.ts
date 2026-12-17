@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { harness, click, flush } from "./auth-static-harness.ts";
 
-test("unconfirmed private CA setup can refresh only its status without replaying install", async (t) => {
+test("first private CA status read may be unknown without a save in this session", async (t) => {
   let configured = 0;
   const calls: unknown[] = [];
   let outcome = "unknown";
@@ -34,7 +34,8 @@ test("unconfirmed private CA setup can refresh only its status without replaying
       .join(" ");
   await flush();
   assert.equal(calls.length, 1);
-  assert.match(rendered(), /last save is unconfirmed/);
+  assert.match(rendered(), /setup status could not be verified/i);
+  assert.doesNotMatch(rendered(), /last save/i);
   assert.ok(
     button(),
     "the unconfirmed message must offer a real status refresh",
@@ -46,7 +47,8 @@ test("unconfirmed private CA setup can refresh only its status without replaying
   );
   outcome = "failure";
   await click(button()!);
-  assert.match(rendered(), /last save is unconfirmed/);
+  assert.match(rendered(), /setup status could not be verified/i);
+  assert.doesNotMatch(rendered(), /last save/i);
   assert.ok(h.nodes().some((node) => node.props.role === "alert"));
   assert.equal(configured, 0);
   outcome = "configured";
@@ -104,6 +106,9 @@ test("losing the install response hides the setup form until a fresh status read
     .find((n) => n.type === "button" && n.text?.trim() === "Confirm and save");
   assert.ok(confirm);
   await click(confirm);
+  assert.ok(
+    h.nodes().some((node) => node.text?.includes("last save is unconfirmed")),
+  );
   assert.equal(configured, 0);
   assert.ok(
     !h.nodes().some((n) => n.type === "form"),

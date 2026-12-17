@@ -164,6 +164,18 @@ const notSubmittedCopy = {
   fr: "Enregistrement non envoyé. Revérifiez le périmètre du renouvellement.",
   eo: "Konservo ne sendita. Rekontrolu la amplekson de la renovigo.",
 } satisfies Record<Locale, string>;
+const unknownSetupCopy = {
+  "zh-Hans":
+    "暂时无法核对续签配置。请先刷新；若仍未确认，检查 Happy 的应用数据卷是否可读写。不要重新上传签发配置。",
+  "zh-Hant":
+    "暫時無法查核續簽設定。請先重新整理；若仍未確認，檢查 Happy 的應用程式資料卷是否可讀寫。不要重新上傳簽發設定。",
+  "lzh-Hant":
+    "續簽之設未可核。請先重讀；若未明，察 Happy 應用資料卷能否讀寫，勿重呈簽發之設。",
+  en: "Setup status could not be verified. Refresh first. If it stays unknown, check that Happy can read and write its application data volume. Do not re-upload the issuer profile.",
+  fr: "Impossible de vérifier l’état de la configuration. Actualisez d’abord. Si l’état reste inconnu, vérifiez que Happy peut lire et écrire dans son volume de données d’application. Ne renvoyez pas le profil de l’émetteur.",
+  eo: "Ne eblis kontroli la agordan staton. Unue refreŝigu. Se la stato restas nekonata, kontrolu ĉu Happy povas legi kaj skribi en sia aplika datumvolumo. Ne denove alŝutu la profilon de la eldonanto.",
+} satisfies Record<Locale, string>;
+const saveUnconfirmed = ref(false);
 const notSubmitted = ref(false);
 const receiverMode = ref(false);
 const receivedCopy = computed(() => receiveLabels[props.locale]);
@@ -215,7 +227,7 @@ function forget() {
   ++epoch;
   pending = undefined;
   problem.value = false;
-  notSubmitted.value = false;
+  notSubmitted.value = saveUnconfirmed.value = false;
   busy.value = false;
   setup.value = undefined;
   clearDraft();
@@ -229,6 +241,7 @@ function clearDraft() {
   if (file.value) file.value.value = "";
 }
 function unresolvedSave() {
+  saveUnconfirmed.value = true;
   clearDraft();
   setup.value = { phase: "unknown" };
 }
@@ -330,6 +343,8 @@ async function run(action?: "preview" | "install" | "cancel") {
       throw Error("setup_unconfirmed");
     problem.value = false;
     setup.value = { phase: value.phase };
+    if (value.phase === "ready" || value.phase === "configured")
+      saveUnconfirmed.value = false;
     review.value =
       action === "preview" && value.review
         ? { ...value.review, ...started }
@@ -372,9 +387,9 @@ watch(
     const unresolved =
       authority &&
       authority === previous &&
-      (setup.value?.phase === "unknown" || (pending?.install && pending.sent));
+      (saveUnconfirmed.value || (pending?.install && pending.sent));
     forget();
-    if (unresolved) setup.value = { phase: "unknown" };
+    if (unresolved) unresolvedSave();
     else if (active && authority) void run();
   },
   { immediate: true, flush: "sync" },
@@ -409,7 +424,9 @@ onUnmounted(forget);
   >
     <h3 id="compose-pair-heading">{{ t[0] }}</h3>
     <template v-if="!setup || setup.phase === 'unknown'">
-      <p v-if="setup" role="status">{{ t[12] }}</p>
+      <p v-if="setup" role="status">
+        {{ saveUnconfirmed ? t[12] : unknownSetupCopy[locale] }}
+      </p>
       <button
         id="compose-renewal-status-refresh"
         type="button"
