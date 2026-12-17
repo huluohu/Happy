@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -103,8 +104,22 @@ func TestStaticUnknownDisabledMoveFencesOldAndNewOnly(t *testing.T) {
 				g, p := credentialGateway(t)
 				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ROOT")) }))
 				defer up.Close()
-				addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
+				// Keep the three ports distinct until each real root takes over.
+				// Releasing all three probes first can select the same port twice.
+				addresses := make([]string, 3)
+				reservations := make([]net.Listener, len(addresses))
+				for i := range reservations {
+					listener, err := net.Listen("tcp4", "127.0.0.1:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = listener.Close() })
+					reservations[i], addresses[i] = listener, listener.Addr().String()
+				}
 				for i, address := range addresses {
+					if err := reservations[i].Close(); err != nil {
+						t.Fatal(err)
+					}
 					root := Spec{Name: []string{"root-old", "root-new", "unrelated"}[i], Kind: "http", Listen: address, Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}
 					plan, e := g.Preview(p, root)
 					if e != nil {
