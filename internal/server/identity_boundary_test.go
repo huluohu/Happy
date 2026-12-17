@@ -16,7 +16,11 @@ func enrolledFixture(t *testing.T, additional ...identity.Account) *Server {
 }
 func enrolledFixtureOptions(t *testing.T, options core.OpenOptions, additional ...identity.Account) *Server {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "state.json")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "state.json")
 	g, e := core.Open(path)
 	if e != nil {
 		t.Fatal(e)

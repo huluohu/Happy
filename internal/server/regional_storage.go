@@ -157,6 +157,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := s.regionalStorage[provider]
+	if provider == "baidu" && action == "setup/mode" {
+		s.regionalBaiduSetMode(w, r, p, c)
+		return
+	}
 	if provider == "baidu" && action == "setup/status" {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {

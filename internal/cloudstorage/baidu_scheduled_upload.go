@@ -28,10 +28,7 @@ type BaiduScheduledUploadRound struct {
 }
 
 func (c *BrowserConnection) BindBaiduScheduledUpload(session, folder string) (*BaiduScheduledSource, error) {
-	if !c.baiduBatchWritable() {
-		return nil, ErrScope
-	}
-	return c.BindBaiduScheduledSource(session, folder)
+	return c.bindBaiduScheduledSource(session, folder, true)
 }
 
 func (s *BaiduScheduledSource) UploadMissing(ctx context.Context, files []BaiduCompareFile, active func() bool, authorize func(context.Context) error) (BaiduScheduledUploadRound, error) {
@@ -72,7 +69,7 @@ func (s *BaiduScheduledSource) uploadMissing(ctx context.Context, files []BaiduC
 	call, finish := browserOperation(ctx, s.lease.ctx)
 	defer finish()
 	check := func(ctx context.Context) error {
-		if !s.c.baiduUploadReady() || ctx.Err() != nil || !s.Active() || !active() || authorize(ctx) != nil {
+		if !s.c.baiduBatchWritable() || ctx.Err() != nil || !s.Active() || !active() || authorize(ctx) != nil {
 			return ErrScope
 		}
 		return nil

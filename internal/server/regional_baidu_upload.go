@@ -47,6 +47,16 @@ func (s *Server) configureBaiduUpload(id, secret, folder, callback, relay, journ
 	if e != nil {
 		return e
 	}
+	if relay != "" && sync {
+		binding := core.BaiduRelayedModeBinding(relay, id, folder, callback, journalIdentity, fingerprint)
+		sameRelay := func() bool {
+			return core.BaiduRelayedModeBinding(relay, id, folder, callback, journalIdentity, fingerprint) == binding
+		}
+		mode, err := s.gateway.ReadBaiduRelayedMode(binding)
+		if err != nil || !c.ConfigureBaiduRelayedMode(mode, binding, sameRelay) {
+			return cloudstorage.ErrScope
+		}
+	}
 	if s.regionalStorage == nil {
 		s.regionalStorage = map[string]regionalStorageProvider{}
 	}

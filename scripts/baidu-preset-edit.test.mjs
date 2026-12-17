@@ -128,7 +128,9 @@ async function scenario(kind){
   const planned=[{name:"local.txt",direction:"upload",state:"planned"},{name:"remote.txt",direction:"import",state:"planned"}];
   const localJob=custody&&kind.startsWith("setup-job-");
   let job="d".repeat(64), completeStop;
-  const manualOnly=kind==="setup-manual";
+  let manualOnly=kind==="setup-manual";
+  const modeFixture=custody&&kind.startsWith("setup-mode-");
+  const modePosts=[];
   const liveLoss=kind==="setup-job-live";
   const initialLoss=kind==="setup-job-initial";
   const restored=custody&&kind.startsWith("setup-restore-")?kind.slice("setup-restore-".length):"";
@@ -136,7 +138,7 @@ async function scenario(kind){
   let holdLocal=false, releaseLocal;
   const staleIdle=kind==="setup-job-idle"||delayedLocal||!!restored;
   if(restored==="unavailable")presetReadIssue="unavailable";
-  let ready=kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
+  let ready=modeFixture||kind==="setup-cold-loss"||initialLoss||staleIdle||liveLoss||kind==="setup-loss", failStatus=false;
   const manualReselect=kind==="manual-upload-reselect";
   const prior=typeof kind==="string"&&kind.startsWith("manual-prior-")?kind.slice("manual-prior-".length):"";
   const receiptMode=kind?.singleReceipt;
@@ -473,7 +475,7 @@ async function scenario(kind){
       oneWay&&["fill/preview","fill/commit"].includes(route)||
       direct&&["verify-file","verify-files"].includes(route)||
       recovery&&route==="verify-file"||
-      closedPair&&["pair/preview","pair/commit"].includes(route))?"POST":"GET"))return reject("unexpected request method");
+      closedPair&&["pair/preview","pair/commit"].includes(route)||modeFixture&&route==="setup/mode")?"POST":"GET"))return reject("unexpected request method");
     switch(route){
     case "disconnect":
       assert.deepEqual(JSON.parse(init.body),{revision:revisionA});
@@ -509,8 +511,18 @@ async function scenario(kind){
           resolve(result({stopped:true}));
         }
       };});
+    case "setup/mode": {
+      const body=JSON.parse(init.body);
+      modePosts.push(body);
+      assert.ok(modeFixture);
+      assert.deepEqual(body,{revision:revisionA,expected:"timed",mode:"manual"});
+      manualOnly=true;
+      grant=null;
+      if(kind==="setup-mode-lost")throw TypeError("owned fixture lost mode response");
+      return result({state:"mode_saved",mode:"manual"});
+    }
     case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
-      directory:true,consent:coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:false,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
+      directory:true,consent:(modeFixture&&!grant)?"required":coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:modeFixture,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
       if(importGate){
         const current={available:true,connected:true,authorized:true,folder:setupFolder,
@@ -555,7 +567,7 @@ async function scenario(kind){
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
-      const response=result({...((disconnecting||handoff||batch)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
+      const response=result({...((disconnecting||handoff||batch||modeFixture)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
@@ -2131,6 +2143,27 @@ async function scenario(kind){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const refresh=pane.querySelector("[data-baidu-setup-refresh]");
     const reload=()=>pane.querySelector("[data-baidu-setup-reload]");
+    if(modeFixture){
+      assert.ok(!pane.querySelector("[data-baidu-mode-review]"),"ambient status must not issue a mode control");
+      await refresh.click();
+      await tick();
+      const review=pane.querySelector("[data-baidu-mode-review]");
+      assert.ok(review?.isConnected);
+      await review.click();
+      assert.deepEqual(modePosts,[]);
+      const confirm=pane.querySelector("[data-baidu-mode-confirm]");
+      assert.ok(confirm?.isConnected);
+      await confirm.click();
+      await confirm.listeners.click();
+      await tick();
+      assert.equal(modePosts.length,1,JSON.stringify({traces,unexpected,notice:feedback.textContent}));
+      assert.equal(pane.querySelector("[data-baidu-setup]").dataset.mode,"managed-manual-upload");
+      assert.ok(!pane.querySelector("[data-baidu-mode-review]"));
+      assert.match(feedback.textContent,kind.endsWith("lost")?/结果未确认/:/已保存/);
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[["/api/cloud-storage/baidu/setup/mode","POST"]]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(restored){
       const poll=async()=>{for(const fn of intervals)await fn();};
       const retry=()=>panel.querySelector("[data-baidu-preset-recheck]");
@@ -5078,3 +5111,5 @@ for(const multi of [false,true])
     ()=>scenario({listedDigest:true,target:"ordinary",multi}));
 
 test("Baidu later lost upload preserves the earlier confirmed total after read-only comparison",()=>scenario("direct-outbound-recovery-previous-confirmed"));
+
+for(const mode of ["ack","lost"]) test("Baidu in-app mode requires fresh review and never starts or repeats a job: "+mode,()=>scenario("setup-mode-"+mode));

@@ -2889,12 +2889,15 @@
         if(current())add(localPair,"p",t("baiduLocalPairUnconfirmed"));
       }
     };
+    let baiduModeControl=null, baiduModeApplying=false;
     const paintBaiduSetup = async (explicit=false) => {
       // The local stop owns this receipt until its response settles. A
       // manual recheck must not retire it or present a second stop.
-      if (!setup || (explicit&&pendingLocalStop)) return;
+      if (!setup || baiduModeApplying || (explicit&&pendingLocalStop)) return;
       const ticket = ++setupRequest;
       localPair.replaceChildren();
+      baiduModeControl?.remove();
+      baiduModeControl=null;
       reloadBaiduActions?.remove();
       reloadBaiduActions=null;
       setup.textContent = t("checking");
@@ -2908,9 +2911,55 @@
           ["managed-manual-upload", "baiduSetupManualUpload"],
           ["managed-sync", "baiduSetupSync"],
         ]).get(health.mode);
-        if (!label || health.settingsEditable !== false) throw Error();
+        if (!label || typeof health.settingsEditable !== "boolean") throw Error();
         setup.dataset.mode = health.mode;
         setup.textContent = t(label) + (health.writeCustody === "blocked" ? " " + t("baiduSetupCustodyBlocked") : "");
+        if (explicit&&health.settingsEditable&&health.consent==="connected"&&health.writeCustody==="ready"&&
+            ["managed-sync","managed-manual-upload"].includes(health.mode)) {
+          const view=pageGeneration;
+          const original=health.mode==="managed-sync"?"timed":"manual";
+          const mode=original==="timed"?"manual":"timed";
+          const turn=()=>ticket===setupRequest&&view===pageGeneration&&setup.isConnected;
+          baiduModeControl=add(setupArea,"div","");
+          const panel=baiduModeControl;
+          const review=button(panel,t(mode==="manual"?"baiduModeToManual":"baiduModeToTimed"),async()=>{
+            if(!turn()||!review.isConnected||baiduModeApplying)return;
+            review.disabled=true;
+            let revision, folder;
+            try{
+              const response=await req(provider,"status");
+              const current=await response.json();
+              if(!turn()||!review.isConnected||response.redirected||response.status!==200||
+                 current.baiduScheduleUpload!==(original==="timed"))throw Error();
+              revision=disconnectRevision(current);
+              if(!revision||typeof current.folder!=="string"||!current.folder||current.folder.length>512)throw Error();
+              folder=current.folder;
+            }catch{if(turn()&&review.isConnected)report(t("baiduModeUnknown"));return;}
+            panel.replaceChildren();
+            add(panel,"p",t("baiduModeReview"));
+            add(panel,"p",t("folder")+folder);
+            const confirm=button(panel,t("baiduModeConfirm"),async()=>{
+              if(!turn()||!confirm.isConnected||baiduModeApplying)return;
+              baiduModeApplying=true;
+              panel.replaceChildren();
+              clearCurrentView();
+              scheduleView({});
+              let saved=false;
+              try{
+                const response=await req(provider,"setup/mode",{revision,expected:original,mode});
+                const body=await response.json();
+                saved=!response.redirected&&response.status===200&&body.state==="mode_saved"&&body.mode===mode;
+              }catch{/* Never resend a changed capability. */}
+              finally{baiduModeApplying=false;}
+              if(!panel.isConnected)return;
+              await paint();
+              report(t(saved?"baiduModeSaved":"baiduModeUnknown"));
+            });
+            confirm.dataset.baiduModeConfirm="";
+            button(panel,t("cancelFill"),()=>{if(turn()&&!baiduModeApplying)void paintBaiduSetup(true);});
+          });
+          review.dataset.baiduModeReview="";
+        }
         // A local custody check never grants write access or replaces an
         // outstanding review. Only an explicit reload reads fresh controls.
         const known=["ready","blocked"].includes(health.writeCustody);

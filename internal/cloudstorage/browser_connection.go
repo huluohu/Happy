@@ -75,6 +75,9 @@ type BrowserConnection struct {
 	picker            *googlePickerConfig
 	dropbox           *dropboxBrowserFill
 	baiduUpload       *baiduBrowserUpload
+	baiduModeBinding  string
+	baiduModeCustody  func() bool
+	baiduTimedPaused  atomic.Bool
 	googleCreate      *googleBrowserCreate
 	mu                sync.Mutex
 	lease             *browserLease
@@ -214,7 +217,7 @@ func (c *BrowserConnection) baiduUploadReady() bool {
 }
 
 func (c *BrowserConnection) baiduBatchWritable() bool {
-	return c.baiduUploadReady() && !c.baiduUpload.manualOnly
+	return c.baiduUploadReady() && !c.baiduUpload.manualOnly && !c.baiduTimedPaused.Load()
 }
 
 func (c *BrowserConnection) Status(owner string) BrowserStatus {

@@ -22,12 +22,13 @@ func (c *BrowserConnection) BaiduSetupStatus(owner string) BaiduSetup {
 	s.Mode, s.Consent, s.Directory = "managed-read-only", "required", c.openDirectory != nil
 	if c.baiduUpload != nil {
 		s.Mode = "managed-sync"
-		if c.baiduUpload.manualOnly {
+		if c.baiduUpload.manualOnly || c.baiduTimedPaused.Load() {
 			s.Mode = "managed-manual-upload"
 		}
 		s.WriteCustody = "blocked"
 		if c.baiduUploadReady() {
 			s.WriteCustody = "ready"
+			s.SettingsEditable = c.baiduModeBinding != "" && c.baiduModeCustody()
 		}
 	}
 	if l := c.lease; l.owned(owner) && l.ctx.Err() == nil && c.clock().Before(l.expires) {

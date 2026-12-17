@@ -31,8 +31,15 @@ type BaiduScheduledSource struct {
 }
 
 func (c *BrowserConnection) BindBaiduScheduledSource(session, folder string) (*BaiduScheduledSource, error) {
+	return c.bindBaiduScheduledSource(session, folder, false)
+}
+
+func (c *BrowserConnection) bindBaiduScheduledSource(session, folder string, write bool) (*BaiduScheduledSource, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if write && !c.baiduBatchWritable() {
+		return nil, ErrScope
+	}
 	c.prune(c.clock())
 	l := c.lease
 	if c.provider != "baidu" || c.openDirectory == nil || folder == "" || folder != c.folder || !l.owned(session) || l.reader == nil {
