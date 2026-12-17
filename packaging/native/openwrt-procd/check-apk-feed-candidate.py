@@ -6,7 +6,7 @@ from pathlib import Path
 import runpy
 
 client = runpy.run_path(str(Path(__file__).with_name("prepare-feed-client.py")))
-once = client["staging"]["SingleInput"]
+once = client["contract"]["SingleInput"]
 
 
 def unique(pairs):
@@ -19,7 +19,7 @@ def unique(pairs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--query", type=Path, action=once, required=True)
-    parser.add_argument("--arch", choices=tuple(client["feed"]["ARCH"].values()), action=once, required=True)
+    parser.add_argument("--arch", choices=tuple(client["contract"]["ARCH"].values()), action=once, required=True)
     parser.add_argument("--release", dest="channel", action=once, required=True)
     parser.add_argument("--feed-commit", action=once, required=True)
     parser.set_defaults(series="25.12")
@@ -31,7 +31,7 @@ def main():
         expected = {
             "name": "happy", "version": args.channel[1:]+"-r0", "arch": args.arch,
             "repositories": [base+"/packages.adb"],
-            "download-url": base+"/"+client["feed"]["package_name"](args.channel, args.arch, "apk"),
+            "download-url": base+"/"+client["contract"]["package_name"](args.channel, args.arch, "apk"),
         }
         if rows != [expected]:
             raise ValueError("candidate differs")

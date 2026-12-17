@@ -17,21 +17,20 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+contract = runpy.run_path(str(HERE / "feed-client-contract.py"))
+ARCH, VERSION = contract["ARCH"], contract["VERSION"]
+require, package_name = contract["require"], contract["package_name"]
+public_der, require_apk_keys = contract["public_der"], contract["require_apk_keys"]
+usign_key_id = contract["usign_key_id"]
+
 ROOT = HERE.parents[2]
-ARCH = {"amd64": "x86_64", "arm64": "aarch64_generic"}
 BOARDS = {"amd64": "x86/64", "arm64": "armsr/armv8"}
 BRANCH = "refs/heads/openwrt-feed"
 MARKER = b"happy-openwrt-feed-v1\n"
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
-VERSION = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 KEYS = ("APK", "INDEX", "IPK")
 NATIVE_FILES = tuple(name for arch in ARCH for name in (arch, arch+"-product.json"))
-
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
 
 
 def git(*args, data=None, index=None, date=None):
@@ -196,11 +195,6 @@ def transfer(tmp, version, pins, prepare):
     return files
 
 
-def package_name(version, label, kind):
-    release = version[1:]+"-r0"
-    return f"happy-{release}-{label}.apk" if kind == "apk" else f"happy_{release}_{label}.ipk"
-
-
 def layout(version):
     names = {"openwrt.json"}
     for label in ARCH.values():
@@ -215,27 +209,6 @@ def receipt(text, title, path):
     digest = sha256(regular(path, 32768))
     require(text.split() == [title, digest], "Unconfirmed package receipt")
     return digest
-
-
-def public_der(data):
-    require(re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?", data),
-            "expected one public PEM key")
-    return subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=data,
-                          capture_output=True, check=True, timeout=10,
-                          env={"PATH": os.environ.get("PATH", os.defpath)}).stdout
-
-
-def require_apk_keys(apk, index):
-    require(public_der(apk) != public_der(index), "package and index public keys must be distinct")
-
-
-def usign_key_id(key):
-    lines = key.splitlines()
-    require(len(lines) == 2 and lines[0].startswith(b"untrusted comment:"), "expected usign public key")
-    raw = base64.b64decode(lines[1], validate=True)
-    require(len(raw) == 42 and raw[:2] == b"Ed", "expected usign Ed25519 public key")
-    # usign -F -p: the 8-byte key ID immediately after the algorithm marker.
-    return raw[2:10].hex()
 
 
 def signing_options(keys, raw):

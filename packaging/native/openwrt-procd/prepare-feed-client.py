@@ -10,10 +10,8 @@ import stat
 import subprocess
 import tempfile
 
-feed = runpy.run_path(str(Path(__file__).with_name("release-feed.py")))
-staging = runpy.run_path(str(Path(__file__).with_name("stage-openwrt.py")))
-read_input = staging["read_input"]
-require = feed["require"]
+contract = runpy.run_path(str(Path(__file__).with_name("feed-client-contract.py")))
+read_input, require = contract["read_input"], contract["require"]
 
 
 def approved(pair):
@@ -53,7 +51,7 @@ def check_device(args):
 
 def feed_base(args):
     channel = args.channel
-    require(channel == "stable" or (feed["VERSION"].fullmatch(channel) and len(channel) <= 11
+    require(channel == "stable" or (contract["VERSION"].fullmatch(channel) and len(channel) <= 11
                                      and max(map(int, channel[1:].split("."))) in range(1, 10000)),
             "expected stable or a published vX.Y.Z")
     ref = "openwrt-feed"
@@ -68,13 +66,13 @@ def files(args, base):
     if args.series == "25.12":
         require(args.apk and args.index and not args.ipk, "25.12 requires only --apk and --index")
         apk, index = approved(args.apk), approved(args.index)
-        feed["require_apk_keys"](apk, index)
+        contract["require_apk_keys"](apk, index)
         return {"etc/apk/repositories.d/happy.list": (base+"/packages.adb\n").encode(),
                 "etc/apk/keys/happy-apk.pem": apk, "etc/apk/keys/happy-index.pem": index}
     require(args.ipk and not args.apk and not args.index, "24.10 requires only --ipk")
     key = approved(args.ipk)
     return {"etc/opkg/happy.conf": ("src/gz happy "+base+"\n").encode(),
-            "etc/opkg/keys/"+feed["usign_key_id"](key): key}
+            "etc/opkg/keys/"+contract["usign_key_id"](key): key}
 
 
 def stage(target, contents):
@@ -100,9 +98,9 @@ def stage(target, contents):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    once = staging["SingleInput"]
+    once = contract["SingleInput"]
     parser.add_argument("--series", action=once, required=True, choices=("25.12", "24.10"))
-    parser.add_argument("--arch", action=once, required=True, choices=tuple(feed["ARCH"].values()))
+    parser.add_argument("--arch", action=once, required=True, choices=tuple(contract["ARCH"].values()))
     parser.add_argument("--channel", action=once, required=True, help="stable or a published vX.Y.Z")
     parser.add_argument("--feed-commit", action=once, help="full feed Git commit, only with a versioned --channel")
     for role in ("apk", "index", "ipk"):

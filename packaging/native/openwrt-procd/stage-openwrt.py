@@ -17,6 +17,9 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parent
+client_contract = runpy.run_path(str(ROOT / "feed-client-contract.py"))
+read_input, input_stamp = client_contract["read_input"], client_contract["input_stamp"]
+SingleInput = client_contract["SingleInput"]
 matches_factory = runpy.run_path(str(ROOT / "prepare-split-uci.py"))["matches_factory"]
 MAX_BINARY = 64 * 1024 * 1024
 MAX_ARCHIVE = MAX_BINARY + 256 * 1024
@@ -34,31 +37,6 @@ ELF = struct.Struct("<16sHHIQQQIHHHHHH")
 PROGRAM = struct.Struct("<IIQQQQQQ")
 MACHINES = {"linux-amd64": 62, "linux-arm64": 183}
 SHA256 = re.compile(r"[a-f0-9]{64}")
-
-
-def input_stamp(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
-            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def read_input(path, limit, *, observed=None):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
-            raise ValueError("input is not a bounded regular file")
-        # Bound allocation to actual file size while detecting an extra byte.
-        content = stream.read(info.st_size + 1)
-        after = os.fstat(stream.fileno())
-        if (len(content) != info.st_size or after.st_size != info.st_size
-                or after.st_mtime_ns != info.st_mtime_ns or after.st_ctime_ns != info.st_ctime_ns):
-            raise ValueError("input changed during read")
-        if observed is not None:
-            pin = input_stamp(info)
-            if input_stamp(after) != pin:
-                raise ValueError("input changed during read")
-            observed.append((path, pin))
-        return content
 
 
 def require_split_reader_pin(caller, digest):
@@ -505,13 +483,6 @@ def build(binary, approved, target, output, *, upgrade_from=None):
         written = os.fstat(tmp.fileno())
         os.link(tmp.name, output)
         return written
-
-
-class SingleInput(argparse.Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest) is not None:
-            raise argparse.ArgumentError(self, "provide each staging input only once")
-        setattr(namespace, self.dest, values)
 
 
 def verify_main(argv, *, prepare=False, check=False):

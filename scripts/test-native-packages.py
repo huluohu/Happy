@@ -655,6 +655,58 @@ class NativeOfflineHelp(unittest.TestCase):
                     self.assertEqual((row['sha256'], row['size'], row['mode']),
                                      (hashlib.sha256(expected).hexdigest(), len(expected), 0o644))
 
+    def test_packaged_openwrt_feed_clients_need_no_checkout(self):
+        prefix = "packaging/native/openwrt-procd/"
+        entries = ("prepare-feed-client.py", "check-apk-feed-candidate.py", "feed-client-contract.py")
+        with owned_package() as (root, _, _):
+            inv = build.inventory(root, NOTICE_VERSION, ARCH, NOTICE_SOURCE)
+            rows = {f["path"]: f for f in inv["payloadFiles"]}
+            # Assemble the actual inventory-selected offline helper bytes
+            # into a small owned archive, then test only its extracted files.
+            archive = root / "offline-help.tgz"
+            with tarfile.open(archive, "w:gz") as out:
+                for name in entries:
+                    row = rows[prefix + name]
+                    out.add(row["sourcePath"], arcname=prefix + name)
+            extracted = root / "offline-help"
+            with tarfile.open(archive, "r:gz") as packed:
+                self.assertEqual(packed.getnames(), [prefix + n for n in entries])
+                packed.extractall(extracted, filter="data")
+            tool = extracted / prefix
+
+            def invoke(name, *args):
+                return subprocess.run([sys.executable, "-IBS", str(tool/name), *args], cwd=extracted,
+                                      capture_output=True, text=True, timeout=8)
+
+            arch = root / "package-arch"
+            dev = root / "openwrt_release"
+            for series, version, observation in (
+                    ("25.12", "25.12.6", "x86_64\n"), ("24.10", "24.10.8", "arch x86_64 10\n")):
+                arch.write_text(observation)
+                dev.write_text("DISTRIB_ID='OpenWrt'\nDISTRIB_TARGET='x86/64'\nDISTRIB_ARCH='x86_64'\n"
+                               f"DISTRIB_RELEASE='{version}'\n")
+                args = ("--series", series, "--arch", "x86_64", "--channel", "stable",
+                        "--device-facts", str(dev), str(arch))
+                good = invoke(entries[0], *args)
+                self.assertEqual((good.returncode, good.stdout), (0, "device-feed-inputs-match no-install-authority\n"),
+                                 good.stderr)
+                arch.write_text("aarch64_generic\n")
+                self.assertNotEqual(invoke(entries[0], *args).returncode, 0)
+
+            query = root / "apk-query.json"
+            commit = "a"*40
+            url = f"https://raw.githubusercontent.com/huluohu/Happy/{commit}/v1.2.3/25.12/x86_64"
+            row = {"name": "happy", "version": "1.2.3-r0", "arch": "x86_64",
+                   "repositories": [url + "/packages.adb"], "download-url": url + "/happy-1.2.3-r0-x86_64.apk"}
+            args = ("--query", str(query), "--release", "v1.2.3", "--arch", "x86_64", "--feed-commit", commit)
+            query.write_text(json.dumps([row]))
+            result = invoke(entries[1], *args)
+            self.assertEqual((result.returncode, result.stdout), (0, "apk-index-candidate-matched no-install-authority\n"),
+                             result.stderr)
+            row["repositories"] = [url.replace(commit, "b"*40) + "/packages.adb"]
+            query.write_text(json.dumps([row]))
+            self.assertNotEqual(invoke(entries[1], *args).returncode, 0)
+
     def test_native_help_tree_is_exact_and_all_local_links_resolve(self):
         paths = (
             'docs/native-linux-systemd.md',
