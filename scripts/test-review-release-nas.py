@@ -1,5 +1,6 @@
 """Offline fixtures only. No credentials, network, vendor binary or release."""
 import argparse
+import base64
 import io
 import json
 from pathlib import Path
@@ -67,6 +68,15 @@ class TestNASReview(unittest.TestCase):
         self.status = dict(format="happy-nas-release-v1", version=tag, dsmBuild=9, source=source["sourceCommit"],
                            tree=source["sourceTree"], binaries=products, reviews=dict(dsm=reviews, fnos=fnos),
                            reviewPNGs=tool["builder"]["review_pngs"](icons))
+        if not fnos_inputs:
+            staged = root/"fnos-stage"
+            tool["builder"]["FNOS"]["project"]["stage"](
+                self.desktop/f"happy-native-{tag}-linux-amd64.tar.gz", fnos["archive"],
+                source["sourceCommit"], tag[1:], icons, fnos["small"], fnos["large"], staged,
+                expected_epoch=source["sourceDateEpoch"])
+            self.status["fnosReviewProject"] = tool["builder"]["fnos_review_project"](
+                staged/"Happy.lock.json", source, tag[1:], fnos, products["amd64"])
+            self.status.update(blocked={"fnos": "review required"}, artifacts={})
         if readback:
             self.status["dsmReadback"] = "staged-media-v2-read-only"
         self.base = dict(**source, version=tag, products=products, files=archives)
@@ -112,6 +122,48 @@ class TestNASReview(unittest.TestCase):
                     self.run_review()
                 self.assertFalse(self.dest.exists())
 
+    def test_rebuild_fnos_lock_including_notices_before_export(self):
+        proposal = self.status["reviews"]["fnos"]
+        meta = self.status.pop("fnosReviewProject")
+        raw = base64.b64decode(meta["lockBase64"])
+        self.status["blocked"].pop("fnos")
+        with self.assertRaisesRegex(ValueError, "fnOS project"):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        lock = json.loads(raw)
+        notice = next(k for k in lock["members"] if k.startswith("app/share/"))
+        lock["members"][notice]["sha256"] = "a"*64
+        corrupt = (json.dumps(lock, sort_keys=True, indent=2)+"\n").encode()
+        def evidence(data):
+            return dict(status="review_required", lockSHA256=sha(data),
+                        lockBase64=base64.b64encode(data).decode("ascii"))
+        self.status["blocked"] = {"fnos": "review required"}
+        with self.assertRaisesRegex(ValueError, "fnOS project"):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        self.status["fnosReviewProject"] = evidence(corrupt)
+        with self.assertRaisesRegex(ValueError, "fnOS project"):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        self.status["fnosReviewProject"] = evidence(raw)
+        self.assertEqual(self.run_review()["fnos"], proposal)
+        self.assertEqual((self.dest/"Happy.lock.json").read_bytes(), raw)
+
+    def test_packaged_fnos_requires_exact_detached_lock(self):
+        meta = self.status.pop("fnosReviewProject")
+        self.status["blocked"].pop("fnos")
+        self.status["artifacts"] = {"Happy.lock.json": meta["lockSHA256"],
+                                    "fnos.json": "b"*64, "Happy-1.2.3-x86-unsigned.fpk": "c"*64}
+        path = self.nas/"Happy.lock.json"
+        raw = base64.b64decode(meta["lockBase64"])
+        path.write_bytes(raw+b" ")
+        with self.assertRaisesRegex(ValueError, "fnOS project"):
+            self.run_review()
+        self.assertFalse(self.dest.exists())
+        path.write_bytes(raw)
+        self.run_review()
+        self.assertEqual((self.dest/"Happy.lock.json").read_bytes(), raw)
+
     def test_roundtrip(self):
         result = self.run_review()
         self.assertEqual(result["fnos"], self.status["reviews"]["fnos"])
@@ -123,7 +175,7 @@ class TestNASReview(unittest.TestCase):
         example = dict(result, fnos=dict(result["fnos"], allowUnsigned=True,
                                          fnpackURL="https://developer.fnnas.com/fixture"))
         self.assertEqual(tool["builder"]["approvals"](json.dumps(example), tag, source), example)
-        self.assertEqual(set(p.name for p in self.dest.iterdir()), {*tool["icons"], "amd64-review.json", "arm64-review.json"})
+        self.assertEqual(set(p.name for p in self.dest.iterdir()), {*tool["icons"], "amd64-review.json", "arm64-review.json", "Happy.lock.json"})
         for arch in tool["dsm"]:
             self.assertEqual(sha((self.dest/(arch+"-review.json")).read_bytes()), result["dsm"][arch])
         with self.assertRaises((OSError, ValueError)):

@@ -195,6 +195,30 @@ def review(args):
         need(proposals["fnos"] == fnos, "fnOS review inputs differ")
         if formal is None:
             result["fnos"] = fnos
+            # A matching archive and artwork do not cover the packaged controls
+            # or notice roster. Rebuild from the reviewed inputs, never from
+            # paths in the supplied lock. Do not invoke fnpack or grant approval.
+            staged = Path(tmp)/"fnos"
+            builder["FNOS"]["project"]["stage"](
+                args.desktop/f"happy-native-{tag}-linux-amd64.tar.gz", fnos["archive"],
+                source["sourceCommit"], version, pending, fnos["small"], fnos["large"],
+                staged, expected_epoch=source["sourceDateEpoch"])
+            lock = staged/"Happy.lock.json"
+            expected = builder["fnos_review_project"](lock, source, version, fnos, products["amd64"])
+            raw_lock = base64.b64decode(expected["lockBase64"], validate=True)
+            artifacts = status.get("artifacts")
+            blocked = status.get("blocked")
+            need(type(artifacts) is dict and type(blocked) is dict, "missing fnOS project profile")
+            package = {"Happy.lock.json", "fnos.json", f"Happy-{version}-x86-unsigned.fpk"}
+            if "fnos" in blocked:
+                need(not package.intersection(artifacts) and status.get("fnosReviewProject") == expected,
+                     "fnOS project differs from reconstructed input")
+            else:
+                need("fnosReviewProject" not in status and package <= artifacts.keys()
+                     and artifacts["Happy.lock.json"] == expected["lockSHA256"]
+                     and read(args.nas/"Happy.lock.json", 256 << 10) == raw_lock,
+                     "fnOS project requires the matching packaged lock")
+            write(pending/"Happy.lock.json", raw_lock)
         need(native["source_identity"]() == source and
              all(path.resolve(strict=True) == path and spk.META.stamp(path.lstat()) == original
                  for path, original in observed.items()), "source or inputs replaced during review")
