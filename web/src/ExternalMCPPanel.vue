@@ -14,6 +14,7 @@ import {
   mcpAssistantResourceCopy,
   mcpProviderCredentialsRejectedCopy,
   mcpResourceCopy,
+  mcpResourcePagesCopy,
   mcpResourceReadCopy,
   mcpResourceApprovalExpiredCopy,
   mcpResourceChangedCopy,
@@ -42,6 +43,7 @@ const props = defineProps<{
 }>();
 const copy = computed(() => mcpExternalCopy[props.locale]);
 const activationCopy = computed(() => mcpOwnerActivationCopy[props.locale]);
+const resourcePagesCopy = computed(() => mcpResourcePagesCopy[props.locale]);
 const resourcesCopy = computed(() => mcpResourceCopy[props.locale]);
 const resourceReadCopy = computed(() => mcpResourceReadCopy[props.locale]);
 const privateIPv4Label = computed(() => davRegistryCopy[props.locale].private);
@@ -72,6 +74,7 @@ function isProviderOutput(r: ExternalResult | null) {
   return (
     r?.state === "listed" ||
     r?.state === "resources_listed" ||
+    r?.state === "resource_pages_listed" ||
     r?.state === "called" ||
     r?.state === "resource_read"
   );
@@ -176,6 +179,11 @@ const actions = computed(() => {
             action: "resources" as const,
             label: resourcesCopy.value[0],
             impact: resourcesCopy.value[1],
+          },
+          {
+            action: "resource-pages" as const,
+            label: resourcePagesCopy.value[0],
+            impact: resourcePagesCopy.value[1],
           },
         ]
       : []),
@@ -702,16 +710,25 @@ watch(
       </ul>
     </template>
     <section
-      v-if="result?.state === 'resources_listed'"
+      v-if="
+        result?.state === 'resources_listed' ||
+        result?.state === 'resource_pages_listed'
+      "
       aria-labelledby="mcp-external-resources-result"
     >
       <h3 id="mcp-external-resources-result">{{ resourcesCopy[2] }}</h3>
-      <p v-if="result.limited" role="status">{{ resourcesCopy[3] }}</p>
+      <p v-if="result.limited" role="status">
+        {{
+          result.state === "resource_pages_listed"
+            ? resourcePagesCopy[2]
+            : resourcesCopy[3]
+        }}
+      </p>
       <p v-if="!result.names.length" role="status">{{ resourcesCopy[4] }}</p>
       <ul v-else>
         <li v-for="name in result.names" :key="name" class="technical-wrap">
           <button
-            v-if="!result.limited"
+            v-if="result.state === 'resources_listed' && !result.limited"
             type="button"
             :disabled="held"
             data-testid="external-mcp-resource-select"
@@ -754,6 +771,7 @@ watch(
       :intent="
         review.action === 'list' ||
         review.action === 'resources' ||
+        review.action === 'resource-pages' ||
         review.action === 'resource-preview' ||
         review.action === 'resource-read'
           ? undefined

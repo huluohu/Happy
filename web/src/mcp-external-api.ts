@@ -8,6 +8,7 @@ export type ExternalAction =
   | "authorize"
   | "list"
   | "resources"
+  | "resource-pages"
   | "resource-preview"
   | "resource-read"
   | "disconnect"
@@ -41,7 +42,11 @@ export type ExternalReview = {
   resourceURI?: string;
 };
 export type ExternalResult =
-  | { state: "listed" | "resources_listed"; names: string[]; limited: boolean }
+  | {
+      state: "listed" | "resources_listed" | "resource_pages_listed";
+      names: string[];
+      limited: boolean;
+    }
   | { state: "disconnected" | "provider_request_accepted" | "authorized" }
   | { state: "called"; tool: string; text: string }
   | { state: "resource_review"; review: ExternalReview }
@@ -439,12 +444,14 @@ export async function executeExternalMCP(
   }
   if (
     ((review.action === "list" && body.state === "listed") ||
-      (review.action === "resources" && body.state === "resources_listed")) &&
+      (review.action === "resources" && body.state === "resources_listed") ||
+      (review.action === "resource-pages" &&
+        body.state === "resource_pages_listed")) &&
     typeof body.limited === "boolean" &&
     Array.isArray(body.names) &&
     body.names.length <= 32 &&
     body.names.every((x) =>
-      review.action === "resources"
+      review.action !== "list"
         ? resourceName(x)
         : typeof x === "string" && toolName.test(x),
     ) &&

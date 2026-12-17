@@ -1625,7 +1625,12 @@ test("a management hold retires the displayed, unused MCP disconnect review", as
 });
 
 test("external MCP owner can clear provider output locally and a hold retires displayed and in-flight output", async (t) => {
-  for (const action of ["call", "list", "resources"] as const) {
+  for (const action of [
+    "call",
+    "list",
+    "resources",
+    "resource-pages",
+  ] as const) {
     await t.test(action, async (t) => {
       const ctx = {
         owner: "a".repeat(64),
@@ -1670,7 +1675,12 @@ test("external MCP owner can clear provider output locally and a hold retires di
                 return action === "call"
                   ? { state: "called", text: literal, tool: "read_version" }
                   : {
-                      state: action === "list" ? "listed" : "resources_listed",
+                      state:
+                        action === "list"
+                          ? "listed"
+                          : action === "resource-pages"
+                            ? "resource_pages_listed"
+                            : "resources_listed",
                       names: [literal],
                       limited: false,
                     };
@@ -1721,6 +1731,7 @@ test("external MCP owner can clear provider output locally and a hold retires di
         await pending;
         await flush();
         assert.equal(shown(), effect !== "late");
+        if (action === "resource-pages") assert.ok(!button("resource-select"));
         if (effect === "show") await hold();
         if (effect === "clear") {
           const staleSelect = button("resource-select")?.props.onClick;

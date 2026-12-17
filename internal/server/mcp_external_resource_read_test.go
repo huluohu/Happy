@@ -21,7 +21,8 @@ func TestExternalMCPWebTextRequiresSecondSingleUseReview(t *testing.T) {
 	const uri = "fixture://owned/private-guide"
 	for _, version := range []string{"2025-06-18", "2025-11-25"} {
 		t.Run(version, func(t *testing.T) {
-			var hits, reads, mode atomic.Int32
+			var hits, reads, mode, pageCalls atomic.Int32
+			var putChanged func()
 			const other = "fixture://owned/other-guide"
 			const otherMarker = "unapproved-sibling-marker"
 			peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,45 @@ func TestExternalMCPWebTextRequiresSecondSingleUseReview(t *testing.T) {
 					w.WriteHeader(202)
 					return
 				case "resources/list":
+					if mode.Load() >= 5 {
+						page := pageCalls.Add(1)
+						if mode.Load() >= 7 {
+							itemCount, cursor := 1, "fixture-repeat-cursor"
+							if mode.Load() >= 8 {
+								cursor = fmt.Sprintf("fixture-cursor-%d", page)
+							}
+							if mode.Load() == 9 {
+								itemCount = 35
+							}
+							previous := cursor
+							if mode.Load() >= 8 {
+								previous = fmt.Sprintf("fixture-cursor-%d", page-1)
+							}
+							if (page == 1 && len(req.Params) != 0) ||
+								(page > 1 && string(req.Params["cursor"]) != fmt.Sprintf("%q", previous)) {
+								t.Error("did not follow only the provider's own opaque cursor")
+							}
+							rows := make([]string, 0, itemCount)
+							for i := 0; i < itemCount; i++ {
+								rows = append(rows, fmt.Sprintf(`{"name":"Guide %d %d","uri":"fixture://guide/%d/%d"}`, page, i, page, i))
+							}
+							result = fmt.Sprintf(`{"resources":[%s],"nextCursor":%q}`, strings.Join(rows, ","), cursor)
+							break
+						}
+						if string(req.Params["cursor"]) == `"fixture-cursor-to-page-two"` {
+							result = `{"resources":[{"name":"Second guide","uri":"fixture://second"}]}`
+						} else if len(req.Params) == 0 {
+							if mode.Load() == 6 {
+								putChanged()
+							}
+							result = `{"resources":[{"name":"First guide","uri":"fixture://first"}],"nextCursor":"fixture-cursor-to-page-two"}`
+						} else {
+							t.Error("not the provider cursor")
+							w.WriteHeader(400)
+							return
+						}
+						break
+					}
 					row := fmt.Sprintf(`{"name":"项目指南","uri":%q,"mimeType":"text/plain"}`, uri)
 					if mode.Load() == 1 {
 						row += fmt.Sprintf(`,{"name":"项目指南","uri":%q,"mimeType":"text/plain"}`, other)
@@ -107,6 +147,7 @@ func TestExternalMCPWebTextRequiresSecondSingleUseReview(t *testing.T) {
 				}
 			}
 			put(raw)
+			putChanged = func() { put([]byte(`{"state":"disconnected","version":1}`)) }
 			s, owner, anon := deviceHTTPSFixture(t, false)
 			deviceReviewPasswordLogin(t, owner, "fixture-owner")
 			if e := s.ConfigureExternalMCP(path, ""); e != nil {
@@ -132,6 +173,61 @@ func TestExternalMCPWebTextRequiresSecondSingleUseReview(t *testing.T) {
 			if b := owner.call(t, mcpExternalPath+"/preview", map[string]string{"action": "resource-read", "resource": "项目指南"}); b.status != 400 || hits.Load() != 0 {
 				t.Fatal("second review minted directly", b.status)
 			}
+			mode.Store(5)
+			pages := func(c *deviceHTTPSClient) deviceHTTPSReply {
+				return c.call(t, mcpExternalPath+"/preview", map[string]string{"action": "resource-pages"})
+			}
+			if b := pages(anon); b.status != 403 || hits.Load() != 0 {
+				t.Fatal("anonymous pages", b.status)
+			}
+			list := decode(pages(owner), "resource-pages")
+			if hits.Load() != 0 {
+				t.Fatal("preview contacted provider")
+			}
+			if b := execute(anon, list["id"]); b.status != 403 || hits.Load() != 0 {
+				t.Fatal("wrong session", b.status)
+			}
+			got := execute(owner, list["id"])
+			var result struct {
+				State   string
+				Names   []string
+				Limited bool
+			}
+			if got.status != 200 || json.Unmarshal(got.body, &result) != nil || result.State != "resource_pages_listed" ||
+				strings.Join(result.Names, "|") != "First guide|Second guide" || result.Limited || pageCalls.Load() != 2 ||
+				reads.Load() != 0 || strings.Contains(string(got.body), "fixture-cursor") || strings.Contains(string(got.body), "fixture://") {
+				t.Fatalf("pages: %d %s calls=%d reads=%d", got.status, got.body, pageCalls.Load(), reads.Load())
+			}
+			if b := execute(owner, list["id"]); b.status != 409 || pageCalls.Load() != 2 {
+				t.Fatal("pagination replay", b.status)
+			}
+			mode.Store(6)
+			list = decode(pages(owner), "resource-pages")
+			got = execute(owner, list["id"])
+			if got.status == 200 || strings.Contains(string(got.body), "First guide") || pageCalls.Load() != 3 {
+				t.Fatal("disconnected profile saw extra page or retained stale names", got.status, string(got.body), pageCalls.Load())
+			}
+			put(raw)
+			for _, tc := range []struct {
+				mode, calls int32
+				names       int
+			}{
+				{7, 2, 2},  // same cursor repeated
+				{8, 4, 4},  // maximum number of pages
+				{9, 1, 32}, // total inspected entry cap
+			} {
+				mode.Store(tc.mode)
+				pageCalls.Store(0)
+				list = decode(pages(owner), "resource-pages")
+				got = execute(owner, list["id"])
+				if got.status != 200 || json.Unmarshal(got.body, &result) != nil || !result.Limited ||
+					pageCalls.Load() != tc.calls || len(result.Names) != tc.names || reads.Load() != 0 ||
+					strings.Contains(string(got.body), "fixture-cursor") || strings.Contains(string(got.body), "fixture://") {
+					t.Fatalf("bounded names: mode %d status %d count %d result %s", tc.mode, got.status, pageCalls.Load(), got.body)
+				}
+			}
+			mode.Store(0)
+			hits.Store(0)
 			p := decode(preview(owner), "resource-preview")
 			if p["resource"] != "项目指南" || p["resourceURI"] != "" || hits.Load() != 0 {
 				t.Fatal("first review was not offline")

@@ -169,11 +169,11 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.mcpExternalGate.observe(view, digest)
-			if view.State != "connected" || !s.mcpExternalGate.allowsAction(in.Action, approvedOwner, digest) || (in.Action == "revoke" && view.RevocationEndpoint == "") || (in.Action == "call" && view.Tool == "") || ((in.Action == "resources" || in.Action == "resource-preview") && !view.ResourceNames) {
+			if view.State != "connected" || !s.mcpExternalGate.allowsAction(in.Action, approvedOwner, digest) || (in.Action == "revoke" && view.RevocationEndpoint == "") || (in.Action == "call" && view.Tool == "") || ((in.Action == "resources" || in.Action == "resource-pages" || in.Action == "resource-preview") && !view.ResourceNames) {
 				fileServerProblem(w, 409, "mcp_external_not_available")
 				return
 			}
-			if view.AccessExpired && (in.Action == "authorize" || in.Action == "list" || in.Action == "call" || in.Action == "resources" || in.Action == "resource-preview") {
+			if view.AccessExpired && (in.Action == "authorize" || in.Action == "list" || in.Action == "call" || in.Action == "resources" || in.Action == "resource-pages" || in.Action == "resource-preview") {
 				fileServerProblem(w, 409, "mcp_external_access_expired")
 				return
 			}
@@ -255,10 +255,19 @@ func (s *Server) serveExternalMCP(w http.ResponseWriter, r *http.Request) {
 			fileServerJSON(w, 200, map[string]string{"state": "authorized"})
 			return
 		}
-		if intent.view.Action == "list" || intent.view.Action == "resources" {
+		if intent.view.Action == "list" || intent.view.Action == "resources" || intent.view.Action == "resource-pages" {
 			list, state := s.mcpExternal.List, "listed"
 			if intent.view.Action == "resources" {
 				list, state = s.mcpExternal.ListResources, "resources_listed"
+			} else if intent.view.Action == "resource-pages" {
+				state = "resource_pages_listed"
+				list = func(ctx context.Context, approved [32]byte) ([]string, bool, error) {
+					stillApproved := func() bool {
+						return alive() && time.Now().Before(intent.expires) &&
+							s.mcpExternalGate.allowsAction("resource-pages", approvedOwner, approved)
+					}
+					return s.mcpExternal.ListResourcePages(ctx, approved, stillApproved)
+				}
 			}
 			names, limited, e := list(ctx, intent.digest)
 			if access.Check() != nil {
@@ -406,7 +415,7 @@ func parseMCPExternalPreview(body []byte) (mcpExternalPreviewInput, bool) {
 		return resource, false
 	}
 	switch old.Action {
-	case "list", "disconnect", "revoke", "call", "resources", "authorize":
+	case "list", "disconnect", "revoke", "call", "resources", "resource-pages", "authorize":
 		return mcpExternalPreviewInput{Action: old.Action}, true
 	}
 	return resource, false

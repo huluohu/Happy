@@ -96,6 +96,9 @@ func (p *ProtectedCatalog) listReviewedResourceNames(ctx context.Context, pageLi
 			if err != nil {
 				return errReply
 			}
+			if stillApproved != nil && !stillApproved() {
+				return ErrProtectedConfiguration
+			}
 			payload, _, err = m.read(ctx, request, strconv.Itoa(id), true)
 			if err != nil {
 				return err

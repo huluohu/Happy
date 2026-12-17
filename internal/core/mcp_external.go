@@ -102,6 +102,32 @@ func (p *ExternalMCPProfile) ListResources(ctx context.Context, approved [32]byt
 	return names, limited, err
 }
 
+// ListResourcePages reads bounded names only within a fresh, reviewed session.
+func (p *ExternalMCPProfile) ListResourcePages(ctx context.Context, approved [32]byte, alive func() bool) ([]string, bool, error) {
+	var names []string
+	var limited bool
+	err := withMCPProtectedInput(ctx, p.path, approved, func(root *os.Root, _ *os.File, selection *mcpProtectedSnapshot) error {
+		check := func() bool {
+			current, digest, err := loadMCPProtected(root, filepath.Base(p.path))
+			return err == nil && digest == approved && alive != nil && alive() &&
+				p.approvedAuthority(current.catalog) && !current.accessExpired(time.Now())
+		}
+		if !check() || strings.Contains(p.approvedTool, selection.config.Token) {
+			return fail("mcp_protected_changed")
+		}
+		var err error
+		names, limited, err = selection.catalog.ListReviewedResourcePages(ctx, check)
+		if !check() {
+			return fail("mcp_protected_changed")
+		}
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return names, limited, nil
+}
+
 // CallApproved dispatches only the one name enrolled by the native operator.
 // No name, argument, model instruction or side effect definition comes from HTTP.
 func (p *ExternalMCPProfile) CallApproved(ctx context.Context, approved [32]byte, reviewedTool string) (text string, err error) {

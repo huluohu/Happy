@@ -323,6 +323,77 @@ test("reviewed resource list accepts only its names-only receipt", async () => {
   }
 });
 
+test("reviewed resource pages accepts only its names-only receipt", async () => {
+  const context = { owner: "a".repeat(64), session: "b".repeat(64) };
+  const endpoint = "https://localhost:19433/mcp";
+  const signal = new AbortController().signal;
+  const original = globalThis.fetch;
+  const id = "c".repeat(48);
+  let idUses = 0;
+  setExpectedSession(context.session);
+  globalThis.fetch = async (route, init) => {
+    let result: unknown;
+    if (route === "/api/mcp/external")
+      result = { state: "connected", endpoint, resourceNames: true };
+    else if (route === "/api/mcp/external/preview") {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        action: "resource-pages",
+      });
+      result = {
+        id,
+        action: "resource-pages",
+        target: endpoint,
+        expires: "2030-01-01T00:00:00Z",
+      };
+    } else {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        planId: id,
+        confirm: true,
+      });
+      idUses++;
+      result = {
+        state: idUses === 2 ? "listed" : "resource_pages_listed",
+        names: ["network_policy"],
+        limited: true,
+        ...(idUses === 3 ? { uri: "fixture://discard" } : {}),
+      };
+    }
+    const data = new TextEncoder().encode(JSON.stringify(result));
+    return new Response(data, {
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": String(data.length),
+      },
+    });
+  };
+  try {
+    assert.equal((await readExternalMCP(context, signal)).resourceNames, true);
+    const preview = await previewExternalMCP(
+      "resource-pages",
+      endpoint,
+      context,
+      signal,
+    );
+    assert.deepEqual(await executeExternalMCP(preview, context, signal), {
+      state: "resource_pages_listed",
+      names: ["network_policy"],
+      limited: true,
+    });
+    await assert.rejects(
+      executeExternalMCP(preview, context, signal),
+      /mcp_external_unconfirmed/,
+    );
+    await assert.rejects(
+      executeExternalMCP(preview, context, signal),
+      /mcp_external_unconfirmed/,
+    );
+    assert.equal(idUses, 3);
+  } finally {
+    globalThis.fetch = original;
+    setExpectedSession("");
+  }
+});
+
 test("external MCP resources require a server-minted second review and only render bounded literal text", async () => {
   const identity = { owner: "a".repeat(64), session: "b".repeat(64) };
   const target = "https://localhost:19433/mcp";

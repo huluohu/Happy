@@ -463,3 +463,39 @@ export const mcpClearOutputCopy: Record<Locale, string> = {
   fr: "Effacer les résultats du fournisseur de cette vue",
   eo: "Forigi la rezultojn de la provizanto el ĉi tiu vido",
 };
+
+export const mcpResourcePagesCopy: Record<
+  Locale,
+  readonly [string, string, string]
+> = {
+  "zh-Hans": [
+    "查看多页资源名称",
+    "从同一来源最多读取 4 页、检查 32 条，仅显示名称。不会读取正文、调用工具或续期令牌。",
+    "结果不完整，已达到上限或省略了无法显示的名称。",
+  ],
+  "zh-Hant": [
+    "查看多頁資源名稱",
+    "從同一來源最多讀取 4 頁、檢查 32 筆，只顯示名稱。不讀取正文、呼叫工具或續期權杖。",
+    "結果不完整，已達上限或省略了無法顯示的名稱。",
+  ],
+  "lzh-Hant": [
+    "閱數頁資源之名",
+    "於同源至多閱四頁、核三十二條，惟示其名；不取正文、不調其器、不續其憑。",
+    "所閱未全，或已至限，或略不可示之名。",
+  ],
+  en: [
+    "List multiple pages of resource names",
+    "Read up to 4 pages and inspect at most 32 entries from this provider. Names only; no content, tool calls, or token refresh.",
+    "Partial list. A limit was reached or some names could not be shown.",
+  ],
+  fr: [
+    "Lister plusieurs pages de noms de ressources",
+    "Lire au plus 4 pages et examiner 32 entrées chez ce fournisseur. Aucun contenu, appel d’outil ou renouvellement du jeton.",
+    "Liste partielle : une limite a été atteinte ou certains noms ne sont pas affichables.",
+  ],
+  eo: [
+    "Listigi plurajn paĝojn de rimednomoj",
+    "Legi ĝis 4 paĝojn kaj kontroli ĝis 32 erojn ĉe la sama provizanto. Nur nomoj, sen enhavo, ilvokoj aŭ ĵetonrenovigo.",
+    "Parta listo: limo estis atingita aŭ iuj nomoj ne estas montreblaj.",
+  ],
+};

@@ -53,9 +53,10 @@ happy mcp-catalog --list-protected-resources --private-connection "$HAPPY_MCP_PR
 不显示 URI、描述、会话标识或游标，不读取资源正文，不调用工具，也不续期访问令牌。
 已在 Linux 的管理 HTTPS 和自有来源上验收，不代表跨主机部署或完整外部 MCP 集成。
 
-### 在本机终端查询后续资源名称
+### 查看多页资源名称
 
-管理台和上述命令仍只查看一页。需要多查几页时，显式使用以下本机终端命令，并确认本次范围：
+普通「查看资源名称」仍只读一页。管理台可另选「查看多页资源名称」，核对来源及页数上限并确认；
+多页结果只供查看，不提供正文读取。也可在本机终端确认后查询：
 
 ```sh
 happy mcp-catalog --list-protected-resource-pages --private-connection "$HAPPY_MCP_PROFILE"
@@ -64,7 +65,7 @@ happy mcp-catalog --list-protected-resource-pages --private-connection "$HAPPY_M
 同一确认只授权同一来源、同一会话中的最多四页资源名称，合计最多检查 32 个条目。
 游标仅用于同一来源的后续 `resources/list`，不会显示或另行访问；游标重复或达到上限
 则停止并标记不完整。私有连接变化或失效后不继续查询或展示先前结果，不自动重试、不刷新令牌。
-仍不读取正文、调用工具或把来源名称交给 AI。此选项未接入管理台。
+仍不读取正文、调用工具或把来源名称交给 AI。
 
 ### 在管理页查看一条纯文本资源
 
