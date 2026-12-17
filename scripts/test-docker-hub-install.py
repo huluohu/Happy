@@ -370,16 +370,21 @@ class Hub(unittest.TestCase):
         argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
         raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                       env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied, \
+                socket.socket(socket.AF_INET, socket.SOCK_STREAM) as second:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
                 reserved.bind(("127.0.0.1", 0))
                 port = reserved.getsockname()[1]
             def after_owner():
                 occupied.bind(("127.0.0.1", port))
                 occupied.listen(1)
+            def after_create():
+                if deferred_fault == "resume-port-after-create":
+                    second.bind(("127.0.0.1", port))
+                    second.listen(1)
             self.run_flow(arch, raw, settings, "late-port", Path(tmp),
                           late_probe=lambda: use_probe(port), after_owner=after_owner,
-                          resume=lambda: occupied.close(), deferred_fault=deferred_fault)
+                          resume=occupied.close, deferred_fault=deferred_fault, after_create=after_create)
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
     def test_prestart_receipt_fits_maximum_legal_hub_repository(self):
@@ -407,12 +412,12 @@ class Hub(unittest.TestCase):
     def test_deferred_create_and_start_may_never_be_replayed(self):
         for problem in ("resume-create-reply-lost", "resume-created-missing", "resume-created-multiple",
                         "resume-created-oneoff", "resume-created-wrong-mount", "resume-unhealthy",
-                        "resume-start-reply-lost"):
+                        "resume-start-reply-lost", "resume-port-after-create"):
             with self.subTest(problem=problem):
                 self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(problem)
 
     def run_flow(self, arch, raw, settings, fault, private, *, recover=None, late_probe=None, after_owner=None,
-                 resume=None, deferred_fault=None):
+                 resume=None, deferred_fault=None, after_create=None):
         image_id = IDS[arch]
         checking = False
         events = []
@@ -663,6 +668,8 @@ class Hub(unittest.TestCase):
                 self.assertNotIn("resume-create", events)
                 self.assertTrue((private / (".happy-hub-creating-" + PROJECT + ".json")).is_file())
                 events.append("resume-create")
+                if after_create is not None:
+                    after_create()
                 if fault == "resume-create-reply-lost":
                     raise subprocess.TimeoutExpired("controlled create", 180)
                 return subprocess.CompletedProcess(argv, 0, b"")
@@ -772,11 +779,30 @@ class Hub(unittest.TestCase):
                 self.assertLessEqual(len(app["storage"]["record_bytes"](max_fields)), 1024)
                 self.assertFalse(starting.exists(), "late port was blocked before dispatch")
                 if resume is not None:
+                    command = ["install-hub.py", "--image", IMAGE, "--arch", arch, "--project", PROJECT,
+                               "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", str(private),
+                               "--resume-first-start"]
+                    install = app["install"]
+                    def cli():
+                        with patch("sys.argv", command), patch.dict(app["main"].__globals__,
+                                install=lambda *a, **kw: install(*a, execute=engine, **kw)):
+                            app["main"]()
+                    def outcome(message):
+                        out = io.StringIO()
+                        with redirect_stdout(out), self.assertRaisesRegex(SystemExit, message) as caught:
+                            cli()
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertNotIn(str(private), str(caught.exception))
+                        self.assertNotIn(IMAGE, str(caught.exception))
+                        self.assertNotIn(CID, str(caught.exception))
+                    outcome("The service start was not attempted")
+                    self.assertNotIn("resume-create", events)
+                    events.remove("resume-probe")
                     resume()
                     args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, False, engine)
                     stage = phase.read_bytes()
                     phase.unlink()
-                    self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
+                    outcome("Enrollment receipts are missing")
                     phase.write_bytes(stage)
                     phase.chmod(0o600)
                     wrong = {**recorded, "image": "sha256:"+"9"*64}
@@ -787,31 +813,35 @@ class Hub(unittest.TestCase):
                     another_repo = "docker.io/other/happy@" + IMAGE.split("@", 1)[1]
                     for wrong_ref in (another_index, another_repo):
                         self.assertNotEqual(IMAGE, wrong_ref)
-                        self.assertRaises(ValueError, app["install"], wrong_ref, *args[1:],
-                                          resume_first_start=True)
+                        previous = command[2]
+                        try:
+                            command[2] = wrong_ref
+                            outcome("Enrollment receipts are missing or do not match")
+                        finally:
+                            command[2] = previous
                     self.assertNotIn("resume-probe", events)
                     self.assertNotIn("up", events)
                     for fault in ("resume-project-leftover", "resume-foreign-bind", "resume-network-changed", "resume-state-changed"):
-                        self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
+                        if fault == "resume-foreign-bind":
+                            outcome("Another container uses a persistent mount")
+                        else:
+                            self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
                         self.assertNotIn("up", events)
                         self.assertFalse(starting.exists())
                     creating = private / (".happy-hub-creating-" + PROJECT + ".json")
                     created = private / (".happy-hub-created-" + PROJECT + ".json")
                     if deferred_fault is not None:
                         fault = deferred_fault
-                        out = io.StringIO()
-                        with redirect_stdout(out), self.assertRaises((ValueError, subprocess.TimeoutExpired)):
-                            app["install"](*args, resume_first_start=True)
-                        self.assertNotIn("Local account mode confirmed", out.getvalue())
+                        outcome("Management port became unavailable after container creation"
+                                if fault == "resume-port-after-create" else "Do not replay")
                         self.assertEqual(events.count("resume-create"), 1)
                         may_have_started = fault in ("resume-unhealthy", "resume-start-reply-lost")
                         self.assertEqual(events.count("resume-start-id"), int(may_have_started))
                         self.assertTrue(creating.is_file())
-                        self.assertEqual(created.is_file(), may_have_started)
+                        self.assertEqual(created.is_file(), may_have_started or fault == "resume-port-after-create")
                         self.assertEqual(starting.is_file(), may_have_started)
                         first = {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes()) for f in private.iterdir()}
-                        with self.assertRaisesRegex(ValueError, "first_(?:create|start)_may_already_have_dispatched"):
-                            app["install"](*args, resume_first_start=True)
+                        outcome("A previous first-start operation may have reached Docker")
                         self.assertEqual(events.count("resume-create"), 1)
                         self.assertEqual(events.count("resume-start-id"), int(may_have_started))
                         self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
@@ -819,14 +849,9 @@ class Hub(unittest.TestCase):
                         self.assertEqual(events.count("owner"), 1)
                         return
                     fault = "resume-foreign-stateless"
-                    command = ["install-hub.py", "--image", IMAGE, "--arch", arch, "--project", PROJECT,
-                               "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", str(private),
-                               "--resume-first-start"]
                     out = io.StringIO()
-                    install = app["install"]
-                    with patch("sys.argv", command), redirect_stdout(out), \
-                            patch.dict(app["main"].__globals__, install=lambda *a, **kw: install(*a, execute=engine, **kw)):
-                        app["main"]()
+                    with redirect_stdout(out):
+                        cli()
                     self.assertIn("Local account mode confirmed", out.getvalue())
                     self.assertEqual(events.count("resume-create"), 1)
                     self.assertEqual(events.count("resume-start-id"), 1)

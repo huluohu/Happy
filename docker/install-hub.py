@@ -157,6 +157,22 @@ class EnrolledManagementPortUnavailable(ManagementPortUnavailable):
     pass
 
 
+class ResumePriorOperation(ValueError):
+    pass
+
+
+class ResumeEnrollmentEvidence(ValueError):
+    pass
+
+
+class ResumeForeignMount(ValueError):
+    pass
+
+
+class ResumePostCreatePort(ValueError):
+    pass
+
+
 def check_management_port(port=16666):
     # Observe the same IPv4 loopback port as the rendered service. Do not
     # listen, connect to the current occupant, or keep a reservation.
@@ -388,16 +404,19 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 same_private()
                 return value
 
-            need(record(starting) is None, "first_start_may_already_have_dispatched")
-            need(record(creating) is None and record(created) is None, "first_create_may_already_have_dispatched")
+            if record(starting) is not None:
+                raise ResumePriorOperation("first_start_may_already_have_dispatched")
+            if record(creating) is not None or record(created) is not None:
+                raise ResumePriorOperation("first_create_may_already_have_dispatched")
             stage = record(prestart)
             initial = record(receipt)
-            need(stage is not None and initial is not None, "closed_prestart_receipt_required")
+            if stage is None or initial is None:
+                raise ResumeEnrollmentEvidence("closed_prestart_receipt_required")
             selected = storage["PAIR"].read_json(stage[1])
             keys = ("version", "phase", "project", "image", "referenceSHA256", "architecture", "release",
                     "sourceCommit", "initialSHA256", "composeSHA256", "appIdentity", "storageIdentity",
                     "policySHA256", "stateSHA256", "networkId")
-            need(set(selected) == set(keys) and type(selected["version"]) is int and selected["version"] == 1
+            if not (set(selected) == set(keys) and type(selected["version"]) is int and selected["version"] == 1
                  and selected["phase"] == "owner_enrolled_before_first_start"
                  and (selected["project"], selected["referenceSHA256"], selected["architecture"], selected["release"])
                      == (project, hashlib.sha256(reference.encode("ascii")).hexdigest(), arch, version)
@@ -409,8 +428,8 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                          for name in ("appIdentity", "storageIdentity"))
                  and selected["appIdentity"] != selected["storageIdentity"]
                  and selected["initialSHA256"] == hashlib.sha256(initial[1]).hexdigest()
-                 and stage[1] == storage["record_bytes"](selected),
-                 "closed_prestart_receipt_mismatch")
+                 and stage[1] == storage["record_bytes"](selected)):
+                raise ResumeEnrollmentEvidence("closed_prestart_receipt_mismatch")
             image, app, media_id = (selected[name] for name in ("image", "appIdentity", "storageIdentity"))
             same_private()
             private_inputs = ca["inputs"](receipt, False, directory=directory)
@@ -448,8 +467,10 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 need(len(lines) == len(ids), "first_start_foreign_mounts_unverifiable")
                 for cid, line in zip(ids, lines):
                     observed, mounts = storage["PAIR"].read_json(line)
-                    need(observed == cid and type(mounts) is list
-                         and all(m["Type"] == "tmpfs" and m["Source"] == "" for m in mounts),
+                    need(observed == cid and type(mounts) is list, "first_start_foreign_persistent_mount")
+                    if any(m["Type"] in ("bind", "volume", "cluster") for m in mounts):
+                        raise ResumeForeignMount("first_start_foreign_persistent_mount")
+                    need(all(m["Type"] == "tmpfs" and m["Source"] == "" for m in mounts),
                          "first_start_foreign_persistent_mount")
 
             def checkpoint(intent=None, *, create_intent=None, created_record=None, selected_id=None):
@@ -575,7 +596,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
             try:
                 check_management_port()
             except ManagementPortUnavailable:
-                raise ValueError("management_port_changed_after_create") from None
+                raise ResumePostCreatePort("management_port_changed_after_create") from None
             intent = save_prestart(starting, receipt, initial, {
                 "version": 1, "phase": "first_start_may_have_dispatched", "container": cid,
                 "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
@@ -795,10 +816,27 @@ def main():
                  "The service start was not attempted. Retain the application volume, file directory and receipts. "
                  "After freeing the port, use --resume-first-start with the same installation arguments; "
                  "do not rerun --apply or delete either root.")
+    except ResumePriorOperation:
+        sys.exit("A previous first-start operation may have reached Docker. Do not replay resume or apply. "
+                 "Keep both storage roots and all receipts. Use --check-owner-status only to check "
+                 "whether the original installation is now healthy.")
+    except ResumeEnrollmentEvidence:
+        sys.exit("Enrollment receipts are missing or do not match. Verify the original installation arguments and receipts. "
+                 "Do not rerun apply, recreate receipts or remove either storage root.")
+    except ResumeForeignMount:
+        sys.exit("Another container uses a persistent mount. This resume mode cannot verify mount isolation. "
+                 "Do not stop or remove other containers to bypass this check. Keep both storage roots and all receipts.")
+    except ResumePostCreatePort:
+        sys.exit("Management port became unavailable after container creation. Freeing it is not enough to resume. "
+                 "Do not replay resume or apply. Keep both storage roots and all receipts.")
     except ManagementPortUnavailable:
         sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
                  "a fresh installation. Keep any existing volumes and original receipt.")
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
+        if args.resume_first_start:
+            sys.exit("First-start resume could not be confirmed. Verify the original installation arguments "
+                     "and receipts. Do not replay resume or apply while the prior outcome is unknown. "
+                     "Keep both storage roots and all receipts.")
         sys.exit("Setup or local account mode not confirmed. The service may be running. "
                  "Verify the approved image, local Engine, project and both directories. "
                  "Do not initialize again or remove existing volumes after a partial import.")
