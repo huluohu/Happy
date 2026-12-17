@@ -154,19 +154,38 @@ func TestConcurrentCloseJoins(t *testing.T) {
 	if _, e := r.Ask(context.Background(), "another request"); !errors.Is(e, ErrBusy) {
 		t.Fatal("parallel admission")
 	}
-	time.Sleep(100 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if e := r.Close(ctx); e != nil {
 		t.Fatal(e)
 	}
 	select {
+	case <-r.done:
+	default:
+		t.Fatal("Close returned before runner cleanup")
+	}
+	r.mu.Lock()
+	busy := r.busy
+	r.mu.Unlock()
+	if busy {
+		t.Fatal("Close returned with work still admitted")
+	}
+	for _, asset := range []*asset{r.engine, r.model} {
+		for _, handle := range []*os.File{asset.original, asset.sealed} {
+			if _, e := handle.Stat(); !errors.Is(e, os.ErrClosed) {
+				t.Fatalf("Close did not release a held asset: %v", e)
+			}
+		}
+	}
+	// The test goroutine's send occurs after Ask's internal join. Its
+	// scheduling is not part of the runner's cleanup contract.
+	select {
 	case e := <-done:
 		if !errors.Is(e, ErrCancelled) {
 			t.Fatal(e)
 		}
-	default:
-		t.Fatal("Close returned before request joined")
+	case <-time.After(3 * time.Second):
+		t.Fatal("Ask did not report cancellation after cleanup")
 	}
 	if _, e := r.Ask(context.Background(), "after close"); !errors.Is(e, ErrClosed) {
 		t.Fatal("closed admitted")

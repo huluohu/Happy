@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 func loopbackFixture(t *testing.T, handler http.Handler) *Runner {
@@ -76,4 +78,87 @@ func TestLoopbackDoesNotFollowRedirectAndRefusesIncompleteResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+type closeTestTransport func(*http.Request) (*http.Response, error)
+
+func (f closeTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCloseWaitsForCancelledTransportToUnwind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, e := OpenLoopback(18181, "fixture:test", false)
+		if e != nil {
+			t.Fatal(e)
+		}
+		started := make(chan struct{})
+		cancelled := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		r.loopback.client.Transport = closeTestTransport(func(req *http.Request) (*http.Response, error) {
+			close(started)
+			<-req.Context().Done()
+			close(cancelled)
+			// Cancellation is not a join; hold the original admitted worker
+			// inside the transport until after all Close callers are waiting.
+			<-release
+			return nil, req.Context().Err()
+		})
+		ask := make(chan error, 1)
+		go func() {
+			_, e := r.Ask(context.Background(), "owned cancellation fixture")
+			ask <- e
+		}()
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			t.Fatal("real runner did not enter the owned transport")
+		}
+		const callers = 3
+		joined := make(chan error, callers)
+		for range callers {
+			go func() { joined <- r.Close(context.Background()) }()
+		}
+		synctest.Wait()
+		select {
+		case <-cancelled:
+		default:
+			t.Fatal("close did not cancel the original transport")
+		}
+		select {
+		case <-r.done:
+			t.Fatal("runner signalled cleanup while the original transport was still held")
+		default:
+		}
+		select {
+		case e := <-joined:
+			t.Fatalf("Close returned before the original transport unwound: %v", e)
+		default:
+		}
+		if _, e := r.Ask(context.Background(), "new request"); !errors.Is(e, ErrClosed) {
+			t.Fatal("closing runner admitted a new request", e)
+		}
+		unblock()
+		synctest.Wait()
+		for range callers {
+			select {
+			case e := <-joined:
+				if e != nil {
+					t.Fatal(e)
+				}
+			default:
+				t.Fatal("Close did not finish after release")
+			}
+		}
+		select {
+		case e := <-ask:
+			if !errors.Is(e, ErrCancelled) {
+				t.Fatal("original request was not cancelled", e)
+			}
+		default:
+			t.Fatal("original request did not finish after release")
+		}
+	})
 }
