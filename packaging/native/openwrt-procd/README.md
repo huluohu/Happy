@@ -1195,6 +1195,8 @@ UCI 配置及逐文件摘要的归档。不会覆盖已有输出。检查 `go ve
    sh ./check-first-install.sh "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$APPROVED_HAPPY_ELF_SHA256"
    ```
 
+   检查前后均只读确认 Happy 没有任何 procd 登记，且没有未处理的 `happy.apk-new`。
+   仍有旧登记、查询失败或存在待合并文件时保持禁用，不登记、不重复启停，也不删除冲突文件。
    旧两参数形式仅核对首装环境，不确认程序字节；不要据此提交首次登记输入。
 
    **24.10.8**：同一目录必须有本版 `check-installed-ipk.sh`。输入上面留存的六项批准值和两盘 UUID：

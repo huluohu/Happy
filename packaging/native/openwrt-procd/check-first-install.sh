@@ -214,6 +214,15 @@ check_restore_apk_merges() (
 			refuse 'unresolved Happy APK merge; preserve happy.apk-new and keep Happy disabled'
 	done
 )
+# An old instance or even a retained procd registration is not a fresh
+# installation. A failed query is not an empty registration.
+check_first_apk_idle() (
+	check_restore_apk_merges || exit 1
+	reply=$(timeout -k 1 3 ubus call service list '{"name":"happy"}') ||
+		refuse 'cannot read Happy procd registration; keep Happy disabled'
+	[ "$(printf '%s' "$reply" | tr -d ' \t\r\n')" = '{}' ] ||
+		refuse 'Happy procd registration is not empty; keep Happy disabled'
+)
 no_stage() { set -- "$1"/.folders-enrollment-*; [ "$#" = 1 ] && absent "$1"; }
 fresh() {
 	absent "$1/state.json.identity-pending" && no_stage "$1" || refuse 'unfinished enrollment'
@@ -357,6 +366,7 @@ if [ "$check_mode" = split-recovery ]; then
 else
 	[ "$(happy_split_uci disabled)" = disabled ] ||
 		refuse 'keep committed and effective UCI disabled'
+	[ -n "$ipk" ] || check_first_apk_idle || exit 1
 fi
 uid=$(id -u happy) && gid=$(id -g happy) || refuse 'prepare happy account and group'
 [ "$(id -gn happy)" = happy ] || refuse 'Happy must use its own group'
@@ -433,6 +443,7 @@ else
 	roots
 	ids=$(root_ids) && [ "$ids" = "$fresh_ids" ] || refuse 'first-install roots changed'
 	mounts_ok
+	[ -n "$ipk" ] || check_first_apk_idle || exit 1
 	if [ -n "$elf" ]; then
 		printf 'Installed Happy matches the independently approved ELF.\n'
 	fi
