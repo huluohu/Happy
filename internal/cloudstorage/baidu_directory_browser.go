@@ -44,11 +44,18 @@ func newBaiduDirectoryBrowser(id, secret, callback, folder, relayDir string, aud
 	}
 	cfg := baiduDirectoryConfig{clientID: id, secret: secret, callback: callback, folder: folder, relayDir: relayDir}
 	return &BrowserConnection{
-		provider: "baidu", folder: folder, clock: time.Now, reader: reader, baiduDirectoryApp: id,
+		provider: "baidu", folder: folder, clock: time.Now, reader: reader, baiduDirectoryApp: id, baiduDirectoryCallback: callback,
 		openDirectory: func(ctx context.Context, owner string) (*baiduDirectorySession, error) {
 			return newBaiduDirectorySession(ctx, cfg, owner, tr)
 		},
 	}, nil
+}
+
+// MatchesBaiduDirectorySetup checks the immutable registered callback and
+// approved folder. It does not contact Baidu or create a callback listener.
+func (c *BrowserConnection) MatchesBaiduDirectorySetup(folder, callback string) bool {
+	return c.provider == "baidu" && c.openDirectory != nil && folder != "" && callback != "" &&
+		folder == c.folder && callback == c.baiduDirectoryCallback
 }
 
 // CancelDirectoryReview discards only the named pending owner review.

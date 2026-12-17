@@ -508,6 +508,32 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		} else if state == "LoginSuccess" {
 			c.Disconnect(p.Session)
 		}
+	case "directory/begin-reviewed":
+		profile, ok := c.(*cloudstorage.BrowserConnection)
+		if provider != "baidu" || !ok || !c.Status(p.Session).Directory {
+			problem(w, http.StatusNotFound, "cloud_storage_unavailable")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		var in struct {
+			Folder   string `json:"folder"`
+			Callback string `json:"callback"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if r.Context().Err() != nil || !profile.MatchesBaiduDirectorySetup(in.Folder, in.Callback) {
+			problem(w, http.StatusPreconditionFailed, "baidu_setup_profile_changed")
+			return
+		}
+		start, err := profile.Begin(p.Session)
+		if !s.regionalAfterProvider(w, r, p, err) {
+			if err == nil {
+				_ = profile.CancelDirectoryReview(p.Session, start.BaiduDirectoryReview)
+			}
+			return
+		}
+		write(w, http.StatusOK, start)
 	case "directory/finish", "directory/cancel":
 		profile, ok := c.(regionalBaiduDirectoryProvider)
 		if provider != "baidu" || !ok || !c.Status(p.Session).Directory {

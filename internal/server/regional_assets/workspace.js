@@ -10,6 +10,23 @@
     at.append(e);
     return e;
   };
+  function baiduReviewedAuthorize(raw, approvedCallback) {
+    try {
+      const callback=new URL(approvedCallback), target=new URL(raw);
+      if(callback.href!==approvedCallback || callback.protocol!=="http:" ||
+         !["127.0.0.1","localhost","[::1]"].includes(callback.hostname) ||
+         Number(callback.port)<1024 || !callback.port || callback.pathname==="/" ||
+         callback.username || callback.password || callback.search || callback.hash ||
+         target.origin!=="https://pan.baidu.com" || target.pathname!=="/union/oauth/authorize" ||
+         target.username || target.password || target.hash) return null;
+      const q=target.searchParams;
+      const expected={authorization_type:"directory",response_type:"code",scope:"basic,netdisk",redirect_uri:approvedCallback};
+      if([...q].length!==6 || Object.entries(expected).some(([key,value])=>q.getAll(key).length!==1||q.get(key)!==value) ||
+         q.getAll("client_id").length!==1 || !q.get("client_id") ||
+         q.getAll("state").length!==1 || !/^[A-Za-z0-9_-]{43}$/.test(q.get("state"))) return null;
+      return target.href;
+    }catch{ return null; }
+  }
   let stamp;
   const report = (text) => { feedback.textContent = text; };
   try {
@@ -3166,16 +3183,25 @@
               notice.setAttribute("role","status");
               notice.dataset.baiduDirectoryEnded="";
             }
+            if(typeof s.baiduDirectoryCallback!=="string" || !s.baiduDirectoryCallback || typeof s.folder!=="string" || !s.folder)throw Error();
+            add(actions,"p",t("baiduDirectoryCallback")+" "+s.baiduDirectoryCallback);
+            let preparing=false;
             const begin=button(actions,t("baiduDirectoryBegin"),async()=>{
-              if(!begin.isConnected)return;
+              if(!begin.isConnected||preparing)return;
+              preparing=true;
+              begin.disabled=true;
               const old=displayedColdPair;
               displayedColdPair=null;
               reloadBaiduActions?.remove();
-              try{await req(provider,"begin",{});}
+              try{await req(provider,"directory/begin-reviewed",{folder:s.folder,callback:s.baiduDirectoryCallback});}
               catch(error){
-                if(old&&begin.isConnected)displayedColdPair={...old};
-                throw error;
+                // A lost response might still have opened the callback. Read
+                // owner status rather than dispatching Begin a second time.
+                if(!begin.isConnected)return;
+                if(old)displayedColdPair={...old};
+                report(t("baiduSetupUnavailable"));
               }
+              if(!begin.isConnected)return;
               baiduConsentNotice="";
               await paint();
             });
@@ -3185,11 +3211,10 @@
             if(typeof review!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(review))throw Error();
             let link;
             if (s.baiduPendingUrl) {
-              const u=new URL(s.baiduPendingUrl);
-              if(u.origin!=="https://pan.baidu.com" || u.pathname!=="/union/oauth/authorize" ||
-                 u.username || u.password || u.hash || u.searchParams.get("authorization_type")!=="directory")throw Error();
+              const approved=baiduReviewedAuthorize(s.baiduPendingUrl,s.baiduDirectoryCallback);
+              if(!approved)throw Error();
               link=add(actions,"a",t("authorize"));
-              link.href=u.href;link.target="_blank";link.rel="noopener noreferrer";
+              link.href=approved;link.target="_blank";link.rel="noopener noreferrer";
             }
             const consent=add(actions,"p");
             consent.setAttribute("role","status");
@@ -3207,7 +3232,7 @@
               try {
                 const current=await(await req(provider,"status")).json();
                 if(!ownsConsentControl())return;
-                if(!current.ready||current.baiduDirectoryReview!==review){
+                if(!current.ready||current.baiduDirectoryReview!==review||current.folder!==s.folder||current.baiduDirectoryCallback!==s.baiduDirectoryCallback){
                   if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
                   else if(!current.connected)report(t("baiduDirectoryWaiting"));
                   return;
@@ -3243,7 +3268,7 @@
                   // credentials without the owner's explicit Finish click.
                   const current=await(await req(provider,"status")).json();
                   if(!pending())return;
-                  if(!current.awaiting||current.connected||current.baiduDirectoryReview!==review){
+                  if(!current.awaiting||current.connected||current.baiduDirectoryReview!==review||current.folder!==s.folder||current.baiduDirectoryCallback!==s.baiduDirectoryCallback){
                     if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
                     await paint();
                     return;

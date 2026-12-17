@@ -65,6 +65,13 @@ translations["lzh-Hant"].push("官許須於運行大喜之同機而成。","備�
 translations.en.push("Authorize on the same device as Happy.","Prepare directory authorization","Finish after authorization","No callback yet. Finish granting access on this device first.");
 translations.fr.push("Autorisez sur le même appareil que Happy.","Préparer l’autorisation du dossier","Terminer après autorisation","Aucun retour reçu. Autorisez d’abord l’accès sur cet appareil.");
 translations.eo.push("Rajtigu sur la sama aparato kiel Happy.","Prepari dosierujan rajtigon","Fini post rajtigo","Ankoraŭ neniu respondo. Unue rajtigu sur ĉi tiu aparato.");
+keys.push("baiduDirectoryCallback");
+translations["zh-Hans"].push("部署中固定的百度本机回调：");
+translations["zh-Hant"].push("部署中固定的百度本機回呼：");
+translations["lzh-Hant"].push("部署所定百度同機回報址：");
+translations.en.push("Local Baidu callback from this deployment:");
+translations.fr.push("Adresse de retour Baidu fixée au déploiement :");
+translations.eo.push("Loka revokadreso de Baidu fiksita ĉe deplojo:");
 keys.push("baiduDirectoryReady");
 translations["zh-Hans"].push("已收到百度授权回调。请确认完成连接；尚未连接百度网盘。");
 translations["zh-Hant"].push("已收到百度授權回呼。請確認完成連線；尚未連線至百度網盤。");

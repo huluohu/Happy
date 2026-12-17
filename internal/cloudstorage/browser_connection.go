@@ -17,6 +17,9 @@ type BrowserStart struct {
 	URL    string `json:"url,omitempty"`
 	QRPNG  string `json:"qrPng,omitempty"`
 	Folder string `json:"folder"`
+
+	// Local cancellation identity, kept out of this public response.
+	BaiduDirectoryReview string `json:"-"`
 }
 
 type BrowserStatus struct {
@@ -58,6 +61,8 @@ type BrowserStatus struct {
 	GoogleUpload        bool     `json:"googleUpload,omitempty"`
 	GoogleImport        bool     `json:"googleImport,omitempty"`
 	GoogleImportIDs     []string `json:"googleImportIds,omitempty"`
+
+	BaiduDirectoryCallback string `json:"baiduDirectoryCallback,omitempty"`
 }
 
 type BrowserConnection struct {
@@ -83,7 +88,8 @@ type BrowserConnection struct {
 	lease             *browserLease
 	archiveBusy       atomic.Bool
 
-	baiduDirectoryApp string
+	baiduDirectoryApp      string
+	baiduDirectoryCallback string
 }
 
 type browserLease struct {
@@ -201,7 +207,7 @@ func (c *BrowserConnection) Begin(owner string) (BrowserStart, error) {
 			return BrowserStart{}, e
 		}
 		c.lease = &browserLease{owner: owner, directoryPending: session, expires: now.Add(5 * time.Minute), ctx: ctx, cancel: cancel}
-		return BrowserStart{URL: session.authorizeURL, Folder: c.folder}, nil
+		return BrowserStart{URL: session.authorizeURL, Folder: c.folder, BaiduDirectoryReview: session.reviewID}, nil
 	}
 	u, h, e := c.open(owner, now)
 	if e != nil {
@@ -226,6 +232,9 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 	now := c.clock()
 	c.prune(now)
 	s := BrowserStatus{Available: true, Official115Device: c.official115Device != nil, ReferenceOrigin: c.referenceOrigin, Picker: c.picker != nil, Directory: c.openDirectory != nil, WriteAvailable: c.dropbox != nil, BaiduScheduleUpload: c.baiduBatchWritable(), Folder: c.folder}
+	if owner != "" {
+		s.BaiduDirectoryCallback = c.baiduDirectoryCallback
+	}
 	if c.alipanQR != nil {
 		s.AlipanQR, s.AlipanQROrigin, s.AlipanWrite = true, c.alipanQR.qrOrigin, c.alipanWriteCurrent()
 		s.AlipanRecovery = c.alipanRecovery != nil
