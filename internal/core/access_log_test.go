@@ -67,19 +67,43 @@ func TestAccessLogDefaultOffRotationAndRestart(t *testing.T) {
 }
 func TestAccessLogExpiredQueuedPolicyAndUnsafeData(t *testing.T) {
 	s := accessTestStore(t)
+	snapshot := func() accessLogDisk {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return copyAccessDisk(s.data)
+	}
 	p := AccessLogPolicy{Enabled: true, RetentionHours: 1, MaxEntries: 16}
 	if e := s.applyPolicy(p, AccessLogReceipt{Version: 1}); e != nil {
 		t.Fatal(e)
 	}
-	s.capture("alpha", "GET", 200, time.Second)
+	// Queue a capture inside the real disabled-policy write, before the
+	// generation changes and while the ticker cannot drain the old queue.
+	var queued int
+	var capturedVersion uint64
+	s.mu.Lock()
+	write := s.write
+	s.write = func(raw []byte) error {
+		s.write = write
+		capturedVersion = s.captureVersion.Load()
+		s.capture("alpha", "GET", 200, time.Second)
+		queued = len(s.queue)
+		return write(raw)
+	}
+	s.mu.Unlock()
 	p.Enabled = false
 	if e := s.applyPolicy(p, AccessLogReceipt{Version: 2}); e != nil {
 		t.Fatal(e)
 	}
+	s.mu.Lock()
+	oldGeneration, oldQueued := capturedVersion, queued
+	s.mu.Unlock()
+	if oldGeneration != 1 || oldQueued != 1 {
+		t.Fatalf("expected one old-policy capture, got generation %d, queue %d", oldGeneration, oldQueued)
+	}
 	if e := s.flush(); e != nil {
 		t.Fatal(e)
 	}
-	if len(s.data.Events) != 0 {
+	if len(snapshot().Events) != 0 {
 		t.Fatal("stale queue persisted")
 	}
 	p.Enabled = true
@@ -92,15 +116,23 @@ func TestAccessLogExpiredQueuedPolicyAndUnsafeData(t *testing.T) {
 	if e := s.flush(); e != nil {
 		t.Fatal(e)
 	}
-	raw, _ := json.Marshal(s.data)
+	retained := snapshot()
+	if len(retained.Events) != 2 || retained.Events[0].Service != "alpha" || retained.Events[0].Method != "OTHER" ||
+		retained.Events[1].Service != "alpha" || retained.Events[1].Method != "GET" {
+		t.Fatal("known input was lost or unsafe method was not normalized")
+	}
+	raw, _ := json.Marshal(retained)
 	if strings.Contains(string(raw), "SYNTHETIC_SECRET") {
 		t.Fatal("unsafe input persisted")
 	}
-	s.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	expiry := time.Now().Add(2 * time.Hour)
+	s.mu.Lock()
+	s.now = func() time.Time { return expiry }
+	s.mu.Unlock()
 	if e := s.flush(); e != nil {
 		t.Fatal(e)
 	}
-	if len(s.data.Events) != 0 {
+	if len(snapshot().Events) != 0 {
 		t.Fatal("expired retained")
 	}
 }
