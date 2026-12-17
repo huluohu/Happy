@@ -682,6 +682,7 @@ function permits(status: NativeSMBStatus, data: boolean) {
 // when it matches, only a fresh per-account receipt can establish an outcome.
 let dialogScope = "";
 let allowUpgrade = false;
+const allowOfflineSuspension = ref(false);
 function listenerScope(status: NativeSMBStatus) {
   return JSON.stringify([
     status.address,
@@ -717,6 +718,10 @@ function openDialog(data: boolean) {
   )
     return;
   dialogScope = listenerScope(status);
+  // The generated v2 sibling is for explicit native profile startup.
+  // Saved V3/V4 custody accepts only the exact reviewed v1 input; replacing it
+  // with this sibling is not a supported way to retain a suspension.
+  allowOfflineSuspension.value = !status.savedDedicatedLoopback;
   allowUpgrade =
     !data && !!status.dedicatedAccountTransports && !!status.revokeDataAccess;
   dataOnly.value = data;
@@ -863,7 +868,7 @@ function clearReview() {
 }
 function dismiss() {
   dialogScope = "";
-  allowUpgrade = false;
+  allowUpgrade = allowOfflineSuspension.value = false;
   dialogGeneration.value++;
   dataOnly.value = false;
   receiptRecovery.value = "";
@@ -1611,7 +1616,12 @@ async function act(mode: "review" | "confirm" | "receipt") {
         <bdi>{{ account }}</bdi> · {{ resultCopy }}
       </p>
       <details
-        v-if="!dataOnly && outcome === 'settled' && accountValid"
+        v-if="
+          !dataOnly &&
+          outcome === 'settled' &&
+          accountValid &&
+          allowOfflineSuspension
+        "
         :key="account"
         data-testid="native-smb-suspension-help"
       >

@@ -2985,3 +2985,91 @@ for (const data of [false, true]) {
     },
   );
 }
+
+for (const writable of [false, true]) {
+  test(
+    "settled hard logout does not offer an incompatible saved-profile restart: " +
+      writable,
+    async (t) => {
+      const calls: string[] = [];
+      const host = harness(
+        async () => assert.fail("unexpected generic SMB API"),
+        undefined,
+        {
+          origin: "https://management.test",
+          imports: {
+            "./smb-native-api": {
+              readNativeSMBStatus: async () => ({
+                enabled: true,
+                listening: true,
+                readOnly: true,
+                signingRequired: true,
+                encryptionRequired: true,
+                dedicatedAccountTransports: true,
+                savedDedicatedLoopback: true,
+                ...(writable
+                  ? {
+                      savedWritableWorkspace: true,
+                      writableWorkspace: "fixture-share",
+                    }
+                  : {}),
+                share: "happy",
+                address: "127.0.0.1:14445",
+              }),
+              reviewNativeSMBRetirement: async (
+                _who: unknown,
+                name: string,
+              ) => {
+                calls.push("review:" + name);
+                return "fresh-review";
+              },
+              executeNativeSMBRetirement: async (
+                _who: unknown,
+                name: string,
+                token: string,
+              ) => {
+                calls.push(name + ":" + token);
+                return "settled";
+              },
+              readNativeSMBRetirement: async (_who: unknown, name: string) => {
+                calls.push("receipt:" + name);
+                return "settled";
+              },
+            },
+          },
+        },
+      );
+      const view = host.mount("SMBNativePanel.vue", {
+        active: true,
+        owner: "a".repeat(64),
+        session: "b".repeat(64),
+        locale: "en",
+      });
+      t.after(() => view.app.unmount());
+      const row = (id: string) =>
+        host.nodes().find((n) => n.props["data-testid"] === "native-smb-" + id);
+      async function click(id: string) {
+        assert.ok(row(id), id);
+        await row(id)!.props.onClick();
+        await flush();
+      }
+      await click("read");
+      await click("retire");
+      row("account")!.props.onInput({ target: { value: "alice" } });
+      await flush();
+      await click("review");
+      await click("confirm");
+      await click("receipt");
+      assert.equal(row("last-check")?.text, "Sessions ended");
+      assert.deepEqual(calls, [
+        "review:alice",
+        "alice:fresh-review",
+        "receipt:alice",
+      ]);
+      assert.ok(
+        !row("suspension-help"),
+        "saved startup cannot consume a staged standalone v2 profile",
+      );
+    },
+  );
+}
