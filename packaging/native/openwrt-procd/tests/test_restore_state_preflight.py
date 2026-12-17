@@ -332,7 +332,6 @@ stat() {
 
                 checker = SCRIPT.with_name("check-installed-ipk.sh").read_bytes()
                 pin = hashlib.sha256(checker).hexdigest()
-                self.assertIn(pin, source)
                 # Same stock package checker, with only the device root, OS
                 # ownership, kernel, ubus and sleep substituted.
                 simulated = checker.replace(b"\nbase=/\n", b"""
@@ -355,10 +354,24 @@ sleep() { :; }
 printf '%s\\n' 'split {APP} {FILES}'
 """.encode())
                     simulated = simulated.replace(b"/usr/bin/ucode -", f"/bin/sh {fixture_reader} -".encode())
-                source = source.replace(pin, hashlib.sha256(simulated).hexdigest())
-                if fault == "bad-checker":
-                    simulated += b"# changed\n"
-                put("check-installed-ipk.sh", simulated)
+                # Authenticate the untouched shipped script before invoking
+                # its device simulation. Never repin the gate to fixture bytes.
+                source = source.replace(MAIN, r'''
+sh() {
+    [ "$1" = -c ] && [ "$3" = ipk ] || return 99
+    approved=$(printf %s "$2" | sha256sum) || return 99
+    [ "$(printf %s "$approved" | cut -d ' ' -f 1)" = __EXPECTED_IPK_CHECKSUM__ ] || return 99
+    printf x >> ipk-invocations
+    shift 3
+    command sh ./ipk-checker-fixture.sh "$@"
+}
+'''.replace("__EXPECTED_IPK_CHECKSUM__", pin) + MAIN)
+                put("ipk-checker-fixture.sh", simulated)
+                put("check-installed-ipk.sh", checker + (b"# changed\n" if fault == "bad-checker" else b""))
+                if fault == "checker-symlink":
+                    helper_path = root / "check-installed-ipk.sh"
+                    helper_path.rename(root / "same-checker.sh")
+                    helper_path.symlink_to("same-checker.sh")
                 put("bin/opkg", b"inert", 0o755)
                 put("etc/opkg.conf", b"dest root /\noption check_signature\n")
                 release = (f"DISTRIB_ID='OpenWrt'\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233-443ec4032a'\n"
@@ -413,6 +426,12 @@ printf '%s\\n' 'split {APP} {FILES}'
                                        "QA_ACTIVATION": fault or ""},
                                   input=source, text=True, capture_output=True)
 
+            if ipk and fault in ("bad-checker", "checker-symlink"):
+                self.assertFalse((root / "ipk-invocations").exists())
+                self.assertIn("IPK check failed", result.stderr)
+                self.assertEqual((root / "check-installed-ipk.sh").is_symlink(), fault == "checker-symlink")
+            if ipk and result.returncode == 0:
+                self.assertEqual((root / "ipk-invocations").read_bytes(), b"xx")
             if fault and fault.startswith("apk-merge-"):
                 kind = fault.split("-")[2]
                 unresolved = merge_paths[kind]
@@ -702,7 +721,7 @@ printf '%s\\n' 'split {APP} {FILES}'
                 self.assertEqual(got.returncode, 0, got.stderr)
                 self.assertIn("Approved disabled HTTPS settings and ELF match.", got.stdout)
                 self.assertIn("split-recovery", got.stdout)
-            for fault in ("wrong-version", "wrong-target", "other-os", "bad-checker", "wrong-init",
+            for fault in ("wrong-version", "wrong-target", "other-os", "bad-checker", "checker-symlink", "wrong-init",
                           "ipk-config-merge", "ipk-init-merge", "other-copy", "late-ipk",
                           "files-remount-on-hash", "files-uuid-on-hash"):
                 with self.subTest(arch=arch, fault=fault):
@@ -716,7 +735,7 @@ printf '%s\\n' 'split {APP} {FILES}'
     def test_explicit_ipk_first_owner_requires_package_and_two_empty_roots(self):
         for arch in ("x86_64", "aarch64"):
             for fault in (None, "missing-row", "wrong-init", "wrong-target", "opposite-elf", "other-os",
-                          "bad-checker", "missing-pin", "short", "saved-active", "old-registration",
+                          "bad-checker", "checker-symlink", "missing-pin", "short", "saved-active", "old-registration",
                           "old-media-library", "late-ipk", "registered", "files-uuid-on-hash"):
                 with self.subTest(arch=arch, fault=fault):
                     got = self.invoke(fault, recover=False, arch=arch, ipk=True, elf="exact")

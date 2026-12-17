@@ -292,7 +292,7 @@ ipk_check() (
 	code=$(dd if=./check-installed-ipk.sh bs=16385 count=1 2>/dev/null && echo .) || exit 1
 	code=${code%.}
 	hash=$(printf %s "$code" | sha256sum) || exit 1
-	[ "${hash%% *}" = 7a4a601fa168492587c474c23c9d17330db170c5ca8bca5c6a75a89a18f597bb ] || exit 1
+	[ "${hash%% *}" = bac546d674bfb5b3d0a08ca4dd557b5334d503bea683a5ee2b396b857e799265 ] || exit 1
 	if [ -n "$pin" ]; then
 		set -- --disabled-https "$pin" "$port" "$1" "$2"
 	else
