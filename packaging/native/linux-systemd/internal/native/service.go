@@ -3,7 +3,9 @@ package native
 import (
 	"context"
 	"errors"
+	"os"
 	"path"
+	"reflect"
 )
 
 func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
@@ -78,6 +80,19 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	raw, e := RenderUnit(r, owner)
 	if e != nil || digest(raw) != a.UnitSHA256 {
 		return out, errors.New("selected_unit_mismatch")
+	}
+	if prior.Operation == "install" && prior.TerminalStatus == "installed_initialization_required" {
+		alreadyStopped, e := freshLocklessStop(ctx, h, c, s, r, receipt, prior)
+		if e != nil {
+			out.Code = "fresh_stop_not_verified"
+			return out, e
+		}
+		if alreadyStopped {
+			out.Status = "stopped_same_release"
+			out.StopStatus = "verified_stopped"
+			out.RequiresInitialization = true
+			return out, nil
+		}
 	}
 	id, e := randomID()
 	if e != nil {
@@ -164,6 +179,62 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	out.Code = ""
 	out.AllowedActions = []SettlementAction{}
 	return out, nil
+}
+
+// An exact fresh installation intentionally has no product lock. Prove its
+// already-stopped condition read-only, rather than starting a transaction
+// whose ordinary completion would necessarily require that missing lock.
+func freshLocklessStop(ctx context.Context, h ControllerHost, c Custody, before HostSnapshot, r Release, receipt InstallationReceipt, prior Transaction) (bool, error) {
+	owned, ok := c.(*ownedCustody)
+	if !ok {
+		return false, ErrUnavailable
+	}
+	if err := owned.guard(); err != nil {
+		return false, err
+	}
+	lock, err := owned.fs.Stat(path.Join(owned.paths.Data, "state.json.lock"))
+	if err == nil {
+		data, err := owned.fs.Stat(owned.paths.Data)
+		if err != nil {
+			return false, err
+		}
+		// A valid existing lock keeps the ordinary stop semantics. Do not
+		// start that transaction on an unexpected lock object.
+		return false, validateExistingLock(lock, receipt.Owner, data.Device)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if prior.GateState != "selected" || prior.CandidateMayHaveRun || prior.DesiredBoot || prior.DesiredRunning ||
+		prior.OldRelease != (ReleaseIdentity{}) || prior.NewRelease != receipt.Release || prior.OldUnitSHA256 != "" ||
+		before.Unit.UnitFileState != "disabled" || validateStoppedObservation(before) != nil {
+		return false, ErrUnavailable
+	}
+	check := func() error {
+		// With no state lease this existing read-only custody check requires
+		// the completely empty data directory, not an unfinished enrollment.
+		if err := owned.unitMutation(); err != nil {
+			return err
+		}
+		if err := noPending(c); err != nil {
+			return err
+		}
+		return verifySelectedUnit(c, r, receipt.Owner, receipt.UnitSHA256)
+	}
+	if err = check(); err != nil {
+		return false, err
+	}
+	after, err := h.Observe(ctx)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		return false, uncertainOutcome(errors.Join(errors.New("fresh_stop_observation_changed"), err))
+	}
+	if err = check(); err != nil {
+		return false, err
+	}
+	if err = ctx.Err(); err != nil {
+		return false, uncertainOutcome(err)
+	}
+	return true, nil
 }
 
 // Ordinary stop preserves an already established selected/ready authorization;
