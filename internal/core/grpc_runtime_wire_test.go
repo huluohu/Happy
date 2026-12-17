@@ -1205,7 +1205,9 @@ func TestGRPCRuntimeUpstreamRegisterClosedGate(t *testing.T) {
 			if cc.Err() == nil {
 				t.Fatal("late upstream connection left open")
 			}
-			result := grpcDrainResult(t, done)
+			// This is an immediate, forced close: the peer's SETTINGS/ACK may
+			// still be unread, so TCP can report reset rather than EOF.
+			result := grpcServiceClosePeerResult(t, done)
 			if result.headers != 0 {
 				t.Fatal("registration sent an application RPC")
 			}
