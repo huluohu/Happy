@@ -18,7 +18,7 @@ type Row = {
   actionPlan?: string;
   relayPortObservation?: "refused" | "unknown";
 };
-type Review = { row: Row; action: "start" | "stop"; plan: string };
+type Review = { key: symbol; row: Row; action: "start" | "stop"; plan: string };
 const props = defineProps<{ owner: string; session: string; locale: Locale }>();
 const wording: Record<Locale, readonly string[]> = {
   "zh-Hans": [
@@ -308,7 +308,7 @@ async function choose(current: Row, action: Review["action"]) {
       !revision.test(p.plan)
     )
       throw Error("unconfirmed review");
-    review.value = { row: current, action, plan: p.plan };
+    review.value = { key: Symbol(), row: current, action, plan: p.plan };
   } catch {
     if (scope === life) {
       failed.value = true;
@@ -319,12 +319,24 @@ async function choose(current: Row, action: Review["action"]) {
   }
 }
 
-async function confirm() {
-  const life = scope,
-    selected = review.value;
+// Bind each rendered action to its review, not whichever review may
+// replace it after a status/configuration refresh or session transition.
+const reviewActions = computed(() => {
+  const selected = review.value;
+  if (!selected) return;
+  return {
+    confirm: () => confirm(selected),
+    cancel: () => {
+      if (review.value === selected) review.value = undefined;
+    },
+  };
+});
+
+async function confirm(selected: Review) {
+  const life = scope;
   if (
     !life ||
-    !selected ||
+    review.value !== selected ||
     busy.value ||
     outcome.value === "unknown" ||
     !rows.value?.includes(selected.row)
@@ -461,15 +473,21 @@ onUnmounted(() => {
         </button>
       </li>
     </ul>
-    <div v-if="review" role="group">
+    <div v-if="review && reviewActions" :key="review.key" role="group">
       <p>
         {{ review.action === "start" ? copy[3] : copy[4] }} ·
         {{ review.row.id }} · {{ review.row.relayPort }}
       </p>
-      <button id="frp-ordinary-confirm" type="button" @click="confirm">
+      <button
+        id="frp-ordinary-confirm"
+        type="button"
+        v-on="{ click: reviewActions.confirm }"
+      >
         {{ copy[5] }}
       </button>
-      <button type="button" @click="review = undefined">{{ copy[6] }}</button>
+      <button type="button" v-on="{ click: reviewActions.cancel }">
+        {{ copy[6] }}
+      </button>
     </div>
     <p
       v-if="outcome"

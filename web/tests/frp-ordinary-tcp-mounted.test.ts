@@ -424,3 +424,163 @@ test("first use distinguishes an unavailable worker manager from an empty approv
   assert.equal(host.id("frp-ordinary-config-add").props.disabled, false);
   assert.deepEqual(calls, [base, base, base + "/config"]);
 });
+
+for (const transition of [
+  "different service",
+  "same service new revision",
+  "new session",
+  "delayed preview",
+]) {
+  test(
+    "ordinary TCP review actions never apply to a replacement: " + transition,
+    async (t) => {
+      const owner = "a".repeat(64);
+      let session = "b".repeat(64);
+      const base = "/api/frp-peer/ordinary-tcp";
+      const alpha = {
+        id: "alpha",
+        revision: "1".repeat(32),
+        state: "running",
+        relayPort: 24441,
+        targetPort: 24451,
+      };
+      const beta = {
+        id: "beta",
+        revision: "2".repeat(32),
+        state: "running",
+        relayPort: 24442,
+        targetPort: 24452,
+      };
+      let rows = [alpha, beta];
+      let previewCount = 0;
+      const dispatches: unknown[] = [];
+      const delayed = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const host = harness(
+        async () => assert.fail("unexpected API"),
+        undefined,
+        {
+          components: ["./FRPOrdinaryTCPPanel.vue"],
+          api: { managementHeaders: () => ({ "X-Happy-Session": session }) },
+          globals: {
+            AbortSignal,
+            TextDecoder,
+            fetch: async (path: string, init: RequestInit) => {
+              const body =
+                typeof init.body === "string"
+                  ? JSON.parse(init.body)
+                  : undefined;
+              let payload: unknown = rows;
+              if (path === base + "/preview") {
+                const plan = String(++previewCount + 4).repeat(32);
+                if (transition === "delayed preview" && previewCount === 1) {
+                  started.resolve();
+                  await delayed.promise;
+                }
+                payload = { ...body, plan };
+              } else if (path === base && init.method === "POST") {
+                dispatches.push(body);
+                const row = rows.find((r) => r.id === body.id)!;
+                payload = {
+                  ...row,
+                  revision: "9".repeat(32),
+                  state: body.action === "start" ? "starting" : "stopped",
+                  actionPlan: body.plan,
+                  ...(body.action === "stop"
+                    ? {
+                        stoppedFromRevision: body.revision,
+                        relayPortObservation: "refused",
+                      }
+                    : {}),
+                };
+              } else assert.equal(path, base);
+              const bytes = new TextEncoder().encode(JSON.stringify(payload));
+              return new Response(bytes, {
+                headers: {
+                  "Content-Length": String(bytes.length),
+                  "Content-Type": "application/json",
+                },
+              });
+            },
+          },
+        },
+      );
+      const mounted = host.mount("FRPOrdinaryTCPPanel.vue", {
+        owner,
+        session,
+        locale: "en",
+      });
+      t.after(() => mounted.app.unmount());
+      await flush();
+
+      const first = click(host.id("frp-ordinary-stop-alpha"));
+      if (transition === "delayed preview") await started.promise;
+      else await first;
+      const previousConfirm = host
+        .nodes()
+        .find((n) => n.props.id === "frp-ordinary-confirm");
+      const previousGroup = previousConfirm?.parent;
+      const staleConfirm = previousConfirm?.props.onClick;
+      const staleCancel = host
+        .nodes()
+        .find((n) => n.type === "button" && n.text === "Cancel")?.props.onClick;
+      if (transition !== "delayed preview") {
+        assert.ok(previousGroup);
+        assert.equal(typeof staleConfirm, "function");
+        assert.equal(typeof staleCancel, "function");
+      }
+      if (transition === "same service new revision") {
+        rows = [{ ...alpha, revision: "3".repeat(32), state: "stopped" }, beta];
+      }
+      if (transition === "new session" || transition === "delayed preview") {
+        session = "c".repeat(64);
+        mounted.props.session = session;
+        await flush();
+      } else await click(host.id("frp-ordinary-refresh"));
+
+      const replacement =
+        transition === "same service new revision" ? rows[0] : beta;
+      const action = replacement.state === "stopped" ? "start" : "stop";
+      await click(host.id("frp-ordinary-" + action + "-" + replacement.id));
+      if (transition === "delayed preview") {
+        delayed.resolve();
+        await first;
+      } else {
+        assert.notEqual(host.id("frp-ordinary-confirm").parent, previousGroup);
+        assert.ok(!host.nodes().includes(previousGroup!));
+        if (transition === "same service new revision") {
+          await staleCancel();
+          await flush();
+          assert.ok(
+            host.id("frp-ordinary-confirm"),
+            "earlier cancel must leave the replacement review open",
+          );
+        }
+        await staleConfirm();
+        await flush();
+        assert.deepEqual(
+          dispatches,
+          [],
+          "earlier confirmation must not apply the current review",
+        );
+        await staleCancel();
+        await flush();
+      }
+      await click(host.id("frp-ordinary-confirm"));
+      assert.deepEqual(dispatches, [
+        {
+          id: replacement.id,
+          revision: replacement.revision,
+          action,
+          plan: "6".repeat(32),
+          confirm: true,
+        },
+      ]);
+      const unaffected = replacement.id === alpha.id ? beta.id : alpha.id;
+      assert.equal(
+        host.id("frp-ordinary-state-" + unaffected).props["data-state"],
+        "running",
+      );
+    },
+  );
+}
