@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 
@@ -98,6 +99,130 @@ class HubPins:
         # Write a distinct next-hop receipt; retain the initial receipt for recovery.
         ca['receipt']('save', self.next, proof, self.before[4], args.project, self.new,
                       token, args.storage_dir, *self.inputs)
+
+
+def open_private_directory(path):
+    # Traverse every component with no-follow, then retain the exact directory
+    # for all receipt and TLS reads. A canonical path alone is not a read anchor.
+    need(path.is_absolute() and path.parts[0] == '/' and len(path.parts) > 1
+         and '..' not in path.parts, 'unexpected_hub_private_directory')
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open('/', flags)
+    try:
+        for name in path.parts[1:]:
+            child = os.open(name, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        info = os.fstat(directory)
+        need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+             'unexpected_hub_private_directory')
+        return directory
+    except BaseException:
+        os.close(directory)
+        raise
+
+
+def verify_successor(plan, cid, private, arch, *, execute):
+    """Verify a persisted successor; no writes or registry requests."""
+    directory = open_private_directory(private)
+    try:
+        identity = os.fstat(directory)
+
+        def recheck():
+            current = open_private_directory(private)
+            try:
+                need(os.path.samestat(identity, os.fstat(current)), 'hub_private_directory_changed')
+            finally:
+                os.close(current)
+
+        return _verify_successor(plan, cid, private, arch, directory, recheck, execute)
+    finally:
+        os.close(directory)
+
+
+def _verify_successor(plan, cid, private, arch, directory, recheck, execute):
+    docker, env = st['docker_connection'](execute)
+
+    def call(*op):
+        return execute([*docker, *op], env, 15)
+
+    project, image = plan['project'], plan['image']
+    media = plan['media']['Source']
+    source, target = (plan['hub'][role] for role in ('source', 'target'))
+    for ref in (source, target):
+        hub['selection'](ref, arch, project, media)
+    need(source != target and source.split('@')[0] == target.split('@')[0]
+         and not any(st['overlap'](private, plan[k]['Source']) for k in ('app', 'media')),
+         'unexpected_hub_recovery')
+    previous = review['successor'](private, project, source)
+    recheck()
+    try:
+        os.stat(previous.name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        previous = private / ('.happy-hub-initial-' + project + '.json')
+    following = review['successor'](private, project, target)
+    receipts = previous, following
+    def snapshots():
+        recheck()
+        records = tuple(ca['snapshot'](p, directory=directory) for p in receipts)
+        recheck()
+        return records
+
+    saved = snapshots()
+    inputs = ca['inputs'](following, False, directory=directory).split()
+    verifier = Path(__file__).with_name('inspect-initial-tls.sh').read_text()
+
+    def receipt_proof(path, ref, iid, generation):
+        token = ref.split(':')[-1]
+        key, root = hub['fresh']['media_selection'](media, iid, token)
+        expected = f"{docker[-1]} {plan['engine']}:{key} {project}:{root} {generation}"
+        proof, stamp = ca['receipt']('read', path, '', '', project, iid, token, media, *inputs,
+                                    directory=directory).rsplit(' ', 1)
+        need(proof == expected, 'hub_receipt_installation_changed')
+        return stamp, root
+
+    def checked(roots):
+        recheck()
+        live = st['singular'](call('container', 'inspect', cid))
+        _, _, _, app, files = st['topology'](live, cid, 'running')
+        review['check_specs'](live, app, files)
+        need(st['hub_matches'](plan, 'target', live) and live['Image'] == image
+             and app == plan['app'] and files == plan['media']
+             and roots == tuple(tuple(plan[key]) for key in ('applicationIdentity', 'storageIdentity')),
+             'hub_recovery_roots_changed')
+        manifest = plan['hub']['targetDescriptor']
+        if manifest is not None:
+            bound = manifest['platform']
+            need((bound['os'], bound['architecture']) == ('linux', arch), 'wrong_platform_target')
+        platform = ('--platform', 'linux/' + arch) if manifest is not None else ()
+        raw = call('image', 'inspect', *platform, '--format', review['IMAGE_FIELDS'], target)
+        need(0 < len(raw) <= 1 << 20, 'unexpected_image')
+        row = st['PAIR'].read_json(raw)
+        need(type(row) is list and len(row) == 10 and row[-1] == manifest, 'wrong_platform_target')
+        loaded = hub['loaded'](json.dumps(row[:-1], allow_nan=False), target, arch, row[-3])
+        if manifest is not None:
+            review['descriptor'](manifest, 'manifest', loaded)
+            need(image == target.split('@')[1], 'unexpected_index_target')
+        else:
+            need(loaded == image, 'unexpected_image')
+        generation = st['upgrade_volume_generation'](call, app, project)
+        recheck()
+        stamp, root = receipt_proof(previous, source, plan['originalImage'], generation)
+        new_stamp, _ = receipt_proof(following, target, image, generation)
+        need(stamp == new_stamp and ca['inputs'](following, False, directory=directory).split() == inputs
+             and snapshots() == saved, 'hub_receipt_changed')
+        need(call('container', 'exec', cid, '/bin/sh', '-c', verifier, '--', 'verify-next',
+                  *inputs, stamp, root) == b'', 'original_tls_not_confirmed')
+
+    live = st['singular'](call('container', 'inspect', cid))
+    _, port, subnet, _, _ = st['topology'](live, cid, 'running')
+    service = plan['engine'], project, media, port, subnet
+    owner = st['check_owner_status'](cid, image, execute=execute, installation={
+        'service': service, 'verify_roots_and_tls': checked,
+    })
+    need(owner['status'] == 'owner_enrolled_login_not_checked' and snapshots() == saved
+         and ca['inputs'](following, False, directory=directory).split() == inputs
+         and snapshots() == saved, 'hub_receipt_unverified')
 
 
 def upgrade(args, *, execute=st['run']):

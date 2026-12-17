@@ -89,6 +89,48 @@ def formatted(template, record):
 
 
 class Review(unittest.TestCase):
+    def test_anchored_tls_substitution_is_refused_before_read(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            private = Path(scratch)
+            tls = private / 'management-tls.json'
+            tls.write_bytes(b'first-fixture')
+            tls.chmod(0o600)
+            replacement = private / 'replacement'
+            replacement.write_bytes(b'other-fixture')
+            replacement.chmod(0o600)
+            descriptor = os.open(private, os.O_DIRECTORY | os.O_PATH)
+            opened = []
+            processed = []
+            actual_open, actual_fdopen = os.open, os.fdopen
+
+            def swap_before_open(path, flags, *args, **kwargs):
+                if path == tls.name and kwargs.get('dir_fd') == descriptor:
+                    replacement.replace(tls)
+                    fd = actual_open(path, flags, *args, **kwargs)
+                    opened.append(fd)
+                    return fd
+                return actual_open(path, flags, *args, **kwargs)
+
+            def watch_fdopen(fd, *args, **kwargs):
+                stream = actual_fdopen(fd, *args, **kwargs)
+                if fd in opened:
+                    read = stream.read
+
+                    def watch_read(*size):
+                        processed.append(size)
+                        return read(*size)
+                    stream.read = watch_read
+                return stream
+
+            try:
+                with patch.multiple(os, open=swap_before_open, fdopen=watch_fdopen):
+                    with self.assertRaises(ValueError):
+                        hub['ca']['inputs'](private / 'fixture-receipt', False, directory=descriptor)
+                self.assertEqual(len(opened), 1)
+                self.assertEqual(processed, [])
+            finally:
+                os.close(descriptor)
+
     def test_formatted_container(self):
         inspect = review['inspect_record']
         mounts = [dict(Type='volume', Driver='local', Source='/app', Name='home_happy_data',
@@ -433,6 +475,109 @@ class Review(unittest.TestCase):
                 if issue in ('ok', 'lost-start'):
                     recovered = st['inspect_recovery'](str(receipt), execute=execute, approved=(target, candidate))
                     self.assertEqual(recovered['liveRoots']['status'], 'both_roots_observed')
+                    self.assertNotIn('hubSuccessorVerified', recovered)
+                    recovered_successor = st['inspect_recovery'](
+                        str(receipt), execute=execute, approved=(target, candidate),
+                        hub_successor=(private, arch))
+                    expected_recovery = dict(recovered)
+                    if issue == 'ok':
+                        expected_recovery['hubSuccessorVerified'] = True
+                    self.assertEqual(recovered_successor, expected_recovery)
+                    if issue == 'ok':
+                        wrong_arch = 'arm64' if arch == 'amd64' else 'amd64'
+                        def check_extra(directory, selected_arch):
+                            return st['inspect_recovery'](
+                                str(receipt), execute=execute, approved=(target, candidate),
+                                hub_successor=(directory, selected_arch))
+                        saved = hub['ca']['snapshot'](successor)
+                        self.assertEqual(check_extra(private, wrong_arch), recovered)
+                        linked = vault / 'linked-private'
+                        linked.symlink_to(private, target_is_directory=True)
+                        unsafe = vault / 'unsafe-private'
+                        unsafe.mkdir(mode=0o700)
+                        unsafe.chmod(0o755)
+                        aliased_parent = vault / 'linked-ancestor'
+                        aliased_parent.symlink_to(private.parent, target_is_directory=True)
+                        receipt_access = []
+                        def watch(operation):
+                            def observed(path, *args, **options):
+                                if (isinstance(path, (str, os.PathLike))
+                                        and Path(path).name.startswith('.happy-hub-')):
+                                    receipt_access.append(path)
+                                return operation(path, *args, **options)
+                            return observed
+                        with patch.multiple(os, lstat=watch(os.lstat), stat=watch(os.stat), open=watch(os.open)), \
+                                redirect_stdout(io.StringIO()) as output:
+                            for rejected in (linked, aliased_parent / private.name, unsafe):
+                                self.assertEqual(check_extra(rejected, arch), recovered)
+                        self.assertEqual(output.getvalue(), '')
+                        self.assertEqual(receipt_access, [])
+                        incomplete = vault / 'incomplete'
+                        incomplete.mkdir(mode=0o700)
+                        for path in (private / 'management-ca.pem', private / 'management-tls.json',
+                                     private / f'.happy-hub-initial-{PROJECT}.json'):
+                            artifact = incomplete / path.name
+                            artifact.write_bytes(path.read_bytes())
+                            artifact.chmod(0o600)
+                        invalid = incomplete / successor.name
+                        invalid.write_bytes(saved[1][:-1])
+                        invalid.chmod(0o600)
+                        self.assertEqual(check_extra(incomplete, arch), recovered)
+                        self.assertEqual(hub['ca']['snapshot'](successor), saved)
+                        self.assertEqual(invalid.read_bytes(), saved[1][:-1])
+                        moved = vault / 'moved-original'
+                        switched = []
+                        def swap_during_owner_read(argv, env, timeout):
+                            response = execute(argv, env, timeout)
+                            if 'owner-enrollment-status' in argv:
+                                self.assertEqual(switched, [])
+                                private.rename(moved)
+                                incomplete.rename(private)
+                                switched.append(True)
+                            return response
+                        try:
+                            result_after_swap = st['inspect_recovery'](
+                                str(receipt), execute=swap_during_owner_read, approved=(target, candidate),
+                                hub_successor=(private, arch))
+                            self.assertEqual(result_after_swap, recovered)
+                            self.assertEqual(switched, [True])
+                        finally:
+                            if switched:
+                                private.rename(incomplete)
+                                moved.rename(private)
+                        self.assertEqual(hub['ca']['snapshot'](successor), saved)
+                        tls = private / 'management-tls.json'
+                        original_tls = tls.read_bytes()
+                        tls_checks = []
+                        def change_during_final_tls_check(argv, env, timeout):
+                            response = execute(argv, env, timeout)
+                            if 'verify-next' in argv:
+                                tls_checks.append(True)
+                                if len(tls_checks) == 2:
+                                    incoming = private / 'owned-replacement-tls.json'
+                                    incoming.write_bytes(original_tls + b'\n')
+                                    incoming.chmod(0o600)
+                                    incoming.replace(tls)
+                            return response
+                        try:
+                            result_after_tls_change = st['inspect_recovery'](
+                                str(receipt), execute=change_during_final_tls_check, approved=(target, candidate),
+                                hub_successor=(private, arch))
+                            self.assertEqual(tls_checks, [True, True])
+                            self.assertEqual(result_after_tls_change, recovered)
+                        finally:
+                            tls.write_bytes(original_tls)
+                        self.assertEqual(hub['ca']['snapshot'](successor), saved)
+                        # Exercise the actual CLI parser/handler using the same owned Engine fixture.
+                        cli = ['/fixture/upgrade-storage-local.py', '--inspect-recovery', str(receipt),
+                               '--check-running-roots', target, candidate,
+                               '--check-hub-successor', str(private), arch]
+                        captured = io.StringIO()
+                        with patch('sys.argv', cli), patch.dict(st['main'].__globals__, run=execute), \
+                                redirect_stdout(captured):
+                            self.assertEqual(st['main'](), 0)
+                        self.assertEqual(json.loads(captured.getvalue()), expected_recovery)
+                        self.assertEqual(hub['ca']['snapshot'](successor), saved)
                     out = vault/'restore'
                     out.mkdir(mode=0o700)
                     restored = pair.stage(str(vault/intent['pair']), intent['manifestSHA256'], str(out))

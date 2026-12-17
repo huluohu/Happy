@@ -37,6 +37,12 @@ python3 -IB docker/upgrade-hub.py \
 
 `hub_upgrade_healthy` 表示健康检查、挂载根、登记信息、原 TLS 和管理员登记状态通过；私有目录会另存按新索引命名的下次升级回执。**还需本人用原管理员登录并打开升级前的已知文件**，确认后再恢复写入。如中断或没有成功回执，保留原始数据、两版镜像、备份和记录，不要重试或自动回滚。拿到记录目录时用 `python3 -IB docker/upgrade-storage-local.py --inspect-recovery "$RECEIPT"` 只读核对；按下文可附加 `--check-running-roots`。启动过的新版本可能已经写入，不能直接切回旧镜像。
 
+若升级命令没有返回，在上述 `--inspect-recovery` 加 `--check-running-roots TARGET_ID IMAGE_ID`
+时，可再加 `--check-hub-successor /绝对路径/原管理员私有目录 amd64`（ARM 用 `arm64`）。
+仅当原登记、两根、当前健康目标、TLS 和下一次升级回执都重新确认时，结果才附有
+`hubSuccessorVerified: true`。没有这个字段并不证明回执没写入，也不能重试或回滚。
+此检查不会补写回执、登录或检查用户文件。
+
 ## 本地升级
 
 从新目录升级时，不要直接执行 `docker compose up`，否则目录名可能被当成新项目名。用
