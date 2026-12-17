@@ -516,6 +516,8 @@ class Release(unittest.TestCase):
         # packing are synthetic, not a vendor invocation or signing proof.
         tests = Path(__file__).resolve().parents[1]/"packaging/native/fnos/tests/test_build_fpk.py"
         support = runpy.run_path(str(tests))
+        directory = tests.parents[2]/"synology"
+        product = runpy.run_path(str(directory/"tests/test_source_pair.py"))["product"]
         fixture = support["BuildFPK"]()
         fixture.setUp()
         try:
@@ -526,7 +528,7 @@ class Release(unittest.TestCase):
                 fnos = fixture.build(*fixture.args)
             shutil.copytree(fixture.output, self.nas, dirs_exist_ok=True)
             amd64 = fixture.bundle.read_bytes()
-            arm64_product = support["fixture"]["elf_fixture"]("good", "aarch64")
+            arm64_product = product(183, 4)
             fixture.project.elf, old_elf = arm64_product, fixture.project.elf
             fixture.project.package(arch="arm64", profile={"sourceTree":source["sourceTree"], "isa":"v8.0"})
             arm64 = fixture.project.args[0].read_bytes()
@@ -534,11 +536,9 @@ class Release(unittest.TestCase):
         finally:
             fixture.doCleanups()
         # Use stock DSM envelopes and reviewed content with inert ELF fixtures.
-        directory = tests.parents[2]/"synology"
         self.stage = runpy.run_path(str(directory/"prepare-stage.py"))
         spk = self.stage["SPK"]
-        product = runpy.run_path(str(directory/"tests/test_source_pair.py"))["product"]
-        binaries = {"amd64":fixture.project.elf, "arm64":product(183, 4)}
+        binaries = {"amd64":fixture.project.elf, "arm64":arm64_product}
         bundles = {f"happy-native-{tag}-linux-amd64.tar.gz":amd64,
                    f"happy-native-{tag}-linux-arm64.tar.gz":arm64}
         products = self.products = {a:spk.pinned(data) for a,data in binaries.items()}
@@ -629,6 +629,27 @@ class Release(unittest.TestCase):
                     rows[0]["helperSHA256"], rows[1]["helperSHA256"] = rows[1]["helperSHA256"], rows[0]["helperSHA256"]
                 with self.assertRaisesRegex(ValueError, "helper|archive"):
                     self.gather(linux_handoff=value)
+                self.assertFalse(self.out.exists())
+
+    def test_rehashed_linux_metadata_cannot_name_another_source_or_product(self):
+        # All detached evidence agrees. The embedded native archive is the
+        # only witness that disagrees, and no output may be sealed.
+        base = m["record"](self.desktop/"desktop.json")
+        opened = m["record"](self.router/"openwrt.json")
+        mutations = ("sourceTree", "products")
+        for field in mutations:
+            with self.subTest(field=field):
+                b, o, review = (json.loads(json.dumps(x)) for x in (base, opened, self.helper_review))
+                identity = dict(self.identity)
+                if field == "sourceTree":
+                    identity[field] = b[field] = o[field] = review[field] = "d"*40
+                else:
+                    b[field]["arm64"] = o[field]["arm64"] = "d"*64
+                (self.desktop/"desktop.json").write_text(json.dumps(b))
+                (self.router/"openwrt.json").write_text(json.dumps(o))
+                with self.assertRaisesRegex(ValueError, "release source differs|release product differs"):
+                    m["gather"](identity, self.desktop, self.router, self.nas, self.out,
+                                True, linux_handoff=review)
                 self.assertFalse(self.out.exists())
 
     def test_opt_in_is_bound_to_one_version_and_commit(self):

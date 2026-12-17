@@ -182,10 +182,12 @@ class Receive(unittest.TestCase):
     def release_assets(self, arch="amd64", fault=None):
         data, self.helper = bundle(arch)
         tag = "v1.2.3"
-        rows = []
+        rows, products = [], {}
         for candidate in ("amd64", "arm64"):
             archive, helper = (data, self.helper) if candidate == arch else bundle(candidate)
             name = f"happy-native-{tag}-linux-{candidate}.tar.gz"
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                products[candidate] = sha(tar.extractfile("happy").read())
             rows.append(dict(arch=candidate, bundle=name,
                              bundleSHA256=sha(archive), helperSHA256=sha(helper)))
             if candidate == arch:
@@ -197,8 +199,11 @@ class Receive(unittest.TestCase):
             commit = "c"*40  # Both sealed records agree, the held archive does not.
         review = dict(format="happy-native-review-v1", approved=fault == "approval",
                       sourceCommit=commit, sourceTree=tree, artifacts=rows)
+        if fault == "product":
+            products[arch] = "d"*64
         doc = dict(version=tag, mode="release" if fault != "preview" else "dry-run",
-                   sourceCommit=commit, sourceTree=tree, files=files, linuxInstallerHelpers=review)
+                   sourceCommit=commit, sourceTree=tree, files=files, products=products,
+                   linuxInstallerHelpers=review)
         metadata = self.root / "release.json"
         metadata.write_text(json.dumps(doc))
         pins = dict(files, **{"release.json":sha(metadata.read_bytes())})
@@ -250,7 +255,7 @@ class Receive(unittest.TestCase):
                 self.path.unlink()
 
     def test_formal_release_cli_refuses_unapproved_or_changed_inputs(self):
-        for fault in ("approval", "unapproved", "preview", "version", "architecture", "source",
+        for fault in ("approval", "unapproved", "preview", "version", "architecture", "source", "product",
                       "checksum", "manifest", "archive", "duplicate", "helper", "alias"):
             with self.subTest(fault=fault):
                 args = self.release_assets(fault=fault)

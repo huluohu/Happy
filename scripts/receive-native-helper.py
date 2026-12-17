@@ -62,7 +62,7 @@ class Regular(tarfile.TarInfo):
         return info
 
 
-def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, source=None):
+def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, source=None, product_pin=None):
     need(arch in ("amd64", "arm64") and check["H"].fullmatch(archive_pin)
          and check["H"].fullmatch(helper_pin) and archive_pin != helper_pin, "two separate pins required")
     need(hashlib.file_digest(stream, "sha256").hexdigest() == archive_pin, "different archive")
@@ -85,6 +85,8 @@ def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, sour
         if source is not None:
             need((doc["sourceCommit"], doc["sourceTree"]) == source, "release source differs")
         product, = (item["sha256"] for item in doc["files"] if item["path"] == "happy")
+        if product_pin is not None:
+            need(product == product_pin, "release product differs")
         row = check["linux_programs"](outer, doc, {"architecture": arch}, product)
         need(row["helperSHA256"] == helper_pin, "different helper")
         if checker_pin is not None:
@@ -273,6 +275,10 @@ def receive_release(args):
         source = (doc["sourceCommit"], doc["sourceTree"])
         need(doc["version"] == args.version and doc["mode"] == "release"
              and all(check["REV"].fullmatch(x) for x in source), "not the selected formal Release")
+        products = doc["products"]
+        need(type(products) is dict and set(products) == {"amd64", "arm64"}
+             and all(isinstance(p, str) and pin.fullmatch(p) and p != "0"*64 for p in products.values())
+             and len(set(products.values())) == 2, "invalid Release product pins")
         review = doc["linuxInstallerHelpers"]
         need(set(review) == {"format", "approved", "sourceCommit", "sourceTree", "artifacts"}
              and review["format"] == "happy-native-review-v1" and review["approved"] is False
@@ -299,7 +305,8 @@ def receive_release(args):
                          "Release metadata changed")
 
         approved = SimpleNamespace(arch=args.arch, bundle=root/name, directory=args.directory,
-                                  bundle_sha256=entries[name], helper_sha256=args.helper_sha256, source=source)
+                                  bundle_sha256=entries[name], helper_sha256=args.helper_sha256,
+                                   source=source, product_pin=products[args.arch])
         return receive(approved, review_guard=unchanged)
 
 
@@ -315,7 +322,7 @@ def receive(args, *, review_guard=None):
         before, target = identity(source), identity(dest)
         need(not os.listdir(dest), "destination occupied")
         with os.fdopen(os.dup(source), "rb") as stream:
-            extra = {"source": args.source} if hasattr(args, "source") else {}
+            extra = {k: getattr(args, k) for k in ("source", "product_pin") if hasattr(args, k)}
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256, **extra)
 
         def recheck():

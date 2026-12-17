@@ -234,7 +234,7 @@ def https_links(tag, files):
             + f"\n\n[Setup and limitations](https://github.com/huluohu/Happy/blob/{tag}/docs/linux-https-pair.md)\n")
 
 
-def linux_helper_review(identity, files, review, directory=None):
+def linux_helper_review(identity, files, review, directory=None, *, products=None):
     """Verify same-run evidence; this is never a receiver's independent approval."""
     require(isinstance(review, dict) and set(review) ==
             {"format", "approved", "sourceCommit", "sourceTree", "artifacts"}
@@ -242,6 +242,7 @@ def linux_helper_review(identity, files, review, directory=None):
             and all(review[k] == identity[k] for k in ("sourceCommit", "sourceTree"))
             and isinstance(review["artifacts"], list) and len(review["artifacts"]) == len(ARCHES),
             "Missing or mismatched Linux helper review")
+    require(directory is None or products is not None, "Linux installer needs same-run product pins")
     helper_pins = set()
     reader = (runpy.run_path(str(Path(__file__).with_name("receive-native-helper.py")))["read_helper"]
               if directory is not None else None)
@@ -256,7 +257,8 @@ def linux_helper_review(identity, files, review, directory=None):
         helper_pins.add(row["helperSHA256"])
         if reader is not None:
             with (directory/name).open("rb") as stream:
-                reader(stream, arch, row["bundleSHA256"], row["helperSHA256"])
+                reader(stream, arch, row["bundleSHA256"], row["helperSHA256"],
+                       source=(identity["sourceCommit"], identity["sourceTree"]), product_pin=products[arch])
     return review
 
 
@@ -271,7 +273,7 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             "Desktop source or roster differs")
     match_receipt(desktop, "desktop.json", base)
     check_desktop_checksums(tag, base["files"])
-    helpers = linux_helper_review(identity, base["files"], linux_handoff, directory=desktop)
+    helpers = linux_helper_review(identity, base["files"], linux_handoff, directory=desktop, products=products)
     packages = record(router/"openwrt.json")
     require(set(packages["files"]) == router_names(tag) and packages["signed"] is publish
             and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
