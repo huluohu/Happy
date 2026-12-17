@@ -365,9 +365,8 @@ class Hub(unittest.TestCase):
                     self.run_flow(arch, raw, settings, "unknown", Path(tmp), recover=fault)
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(self):
+    def test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(self, deferred_fault=None, arch="amd64"):
         use_probe = app["check_management_port"]
-        arch = "amd64"
         argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
         raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                       env={**os.environ, **settings}, cwd=ROOT, timeout=10)
@@ -380,7 +379,7 @@ class Hub(unittest.TestCase):
                 occupied.listen(1)
             self.run_flow(arch, raw, settings, "late-port", Path(tmp),
                           late_probe=lambda: use_probe(port), after_owner=after_owner,
-                          resume=lambda: occupied.close())
+                          resume=lambda: occupied.close(), deferred_fault=deferred_fault)
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
     def test_prestart_receipt_fits_maximum_legal_hub_repository(self):
@@ -400,11 +399,25 @@ class Hub(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "render_changed_mounts"):
             app["render"](raw, PROJECT, media, IMAGE, "amd64")
 
-    def run_flow(self, arch, raw, settings, fault, private, *, recover=None, late_probe=None, after_owner=None, resume=None):
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_deferred_arm64_uses_same_exact_cid_contract(self):
+        self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(arch="arm64")
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
+    def test_deferred_create_and_start_may_never_be_replayed(self):
+        for problem in ("resume-create-reply-lost", "resume-created-missing", "resume-created-multiple",
+                        "resume-created-oneoff", "resume-created-wrong-mount", "resume-unhealthy",
+                        "resume-start-reply-lost"):
+            with self.subTest(problem=problem):
+                self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(problem)
+
+    def run_flow(self, arch, raw, settings, fault, private, *, recover=None, late_probe=None, after_owner=None,
+                 resume=None, deferred_fault=None):
         image_id = IDS[arch]
         checking = False
         events = []
         run_flags = set()
+        stock_hash = None
         def fixture_report():
             marker = hashlib.sha256(b"happy-identity-required-v1\n").hexdigest()
             policy = hashlib.sha256(b"fixture:password-policy.json").hexdigest()
@@ -426,22 +439,38 @@ class Hub(unittest.TestCase):
                       "com.docker.compose.oneoff": "False"}
             if op[:2] == ["container", "inspect"]:
                 self.assertEqual(op[-1], CID)
-                if op[3] == '{{json .Config.Image}}':
+                if len(op) > 3 and op[3] == '{{json .Config.Image}}':
                     return wire("example/happy:latest" if fault == "wrong-running-reference" else IMAGE)
                 svc = json.loads(raw)["services"]["happy"]
                 ports = {"16666/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16666"}]}
                 cfg = dict(Cmd=svc["command"], Labels=labels, User="10001:10001", Entrypoint=["/usr/local/bin/happy"],
-                           Healthcheck={"Test": svc["healthcheck"]["test"]})
+                           Healthcheck={"Test": svc["healthcheck"]["test"]}, Image=IMAGE)
+                deferred = "resume-create" in events
+                pristine = deferred and "resume-start-id" not in events
+                cfg["Labels"]["com.docker.compose.config-hash"] = stock_hash
+                if fault == "resume-created-oneoff":
+                    cfg["Labels"]["com.docker.compose.oneoff"] = "True"
                 mounts = [dict(Type="volume", Driver="local", Name=project+"_happy_data", Source="/fixture/volumes/"+project+"_happy_data/_data",
                                Destination="/var/lib/happy", RW=True),
                           dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
                 restarted = fault == "restart" and "status" in events
-                return wire(dict(Id=CID, Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
-                    State=dict(Status="running", Running=True, Restarting=False,
-                               StartedAt="2026-01-03T00:00:00Z" if fault == "check-restarted-library" else "2026-01-02T00:00:00Z",
-                               Pid=12, Health={"Status":"healthy"}),
-                    HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports),
-                    NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management":{}})))
+                if fault == "resume-created-wrong-mount":
+                    mounts[1]["Source"] = "/fixture/incorrect-root"
+                state = dict(Status="created" if pristine else "running", Running=not pristine, Restarting=False,
+                             StartedAt="0001-01-01T00:00:00Z" if pristine else
+                                "2026-01-03T00:00:00Z" if fault == "check-restarted-library" else "2026-01-02T00:00:00Z",
+                             FinishedAt="0001-01-01T00:00:00Z", Pid=0 if pristine else 12, ExitCode=0,
+                             Health={"Status":"unhealthy" if fault == "resume-unhealthy" else "healthy"},
+                             Error="", OOMKilled=False, Paused=False, Dead=False)
+                obj = dict(Id=CID, Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
+                    State=state, Created="2026-01-01T12:00:00.012345678Z",
+                    HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports,
+                        NetworkMode=project+"_happy_storage_management", CapDrop=["ALL"],
+                        SecurityOpt=["no-new-privileges:true"], Init=True, Memory=int(svc["mem_limit"]),
+                        PidsLimit=svc["pids_limit"]),
+                    NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management":{
+                        "NetworkID": "" if pristine else "f"*64}}))
+                return wire([obj] if "--format" not in op else obj)
             if op == ["container", "ls", "-aq", "--no-trunc"]:
                 return CID.encode()
             if op[:3] == ["container", "exec", CID]:
@@ -485,6 +514,8 @@ class Hub(unittest.TestCase):
                     ("compose", "-p"),
                 ))
             foreign = "9"*64
+            if op == ["container", "ls", "-aq", "--no-trunc"] and "resume-create" in events:
+                return CID.encode()
             if op == ["container", "ls", "-aq", "--no-trunc"] and "up" not in events and not checking:
                 self.assertNotIn(fault, ("legacy-normal", "legacy-compose-drift", "legacy-source-drift"),
                                  "ordinary apply must not enter resume's foreign-consumer checks")
@@ -500,14 +531,32 @@ class Hub(unittest.TestCase):
                     "Type": "tmpfs", "Source": "",
                 }
                 return json.dumps([foreign, [mount]]).encode()
+            if op == ["container", "start", CID]:
+                self.assertIn("resume-create", events)
+                self.assertNotIn("resume-start-id", events)
+                intent = private / (".happy-hub-starting-" + PROJECT + ".json")
+                created = private / (".happy-hub-created-" + PROJECT + ".json")
+                self.assertEqual(json.loads(intent.read_bytes())["createdSHA256"],
+                                 hashlib.sha256(created.read_bytes()).hexdigest())
+                events.append("resume-start-id")
+                if fault == "resume-start-reply-lost":
+                    raise subprocess.TimeoutExpired("controlled direct start", 60)
+                return CID.encode()
             if op[0] == "container":
                 return running(op)
             if op[0] == "info":
                 if fault == "changed-engine" and (checking or "up" in events):
                     return b"different-engine"
                 return b"new-engine" if fault == "new-engine" and events else b"local-engine"
+            if op[:2] == ["network", "ls"] and "--format" in op:
+                self.assertIn("name="+PROJECT+"_happy_storage_management", op)
+                same = json.dumps(["f"*64,PROJECT+"_happy_storage_management"]).encode()
+                similar = json.dumps(["a"*64,PROJECT+"_happy_storage_management-other"]).encode()
+                return same+b"\n"+similar+b"\n"
             if op[0] == "ps" or op[:2] in (["network", "ls"], ["volume", "ls"]):
-                return CID.encode() if fault == "resume-project-leftover" and op[0] == "ps" else b""
+                if op[0] == "ps" and (fault == "resume-project-leftover" or "resume-create" in events):
+                    return CID.encode()
+                return b""
             if op[:2] == ["network", "inspect"]:
                 return json.dumps([dict(Name=PROJECT+"_happy_storage_management", Driver="bridge",
                     Scope="local", Id=("7" if fault == "resume-network-changed" else "f")*64,
@@ -587,6 +636,7 @@ class Hub(unittest.TestCase):
         real_run = subprocess.run
         compose_parser = os.environ.get('HAPPY_COMPOSE_PARSER')
         def launch(argv, **kwargs):
+            nonlocal stock_hash
             self.assertFalse(checking, "status readback cannot create a one-off container")
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
             if argv[4:10] == ["--project-directory", str(ROOT), "-p", PROJECT, "-f", "-"]:
@@ -599,9 +649,22 @@ class Hub(unittest.TestCase):
                                       stdout=subprocess.PIPE, check=True).stdout
                     held_config[:] = [payload]
                     return subprocess.CompletedProcess(argv, 0, actual)
-                self.assertEqual(op, ["up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy"])
                 self.assertEqual(held_config, [payload], "resume must dispatch the exact verified stdin")
-                events.append("up")
+                if op == ["config", "--hash", "happy"]:
+                    actual = real_run([compose_parser, *argv[4:]], input=payload, env=kwargs["env"], cwd=ROOT,
+                                      timeout=10, stdout=subprocess.PIPE, check=True).stdout
+                    stock_hash = actual.decode().split()[1]
+                    return subprocess.CompletedProcess(argv, 0, actual)
+                if op == ["ps", "--all", "--no-trunc", "--quiet", "happy"]:
+                    ids = {"resume-created-multiple": CID+"\n"+"7"*64,
+                           "resume-created-missing": ""}.get(fault, CID)
+                    return subprocess.CompletedProcess(argv, 0, ids.encode() if "resume-create" in events else b"")
+                self.assertEqual(op, ["create", "--no-build", "--pull", "never", "--no-recreate", "happy"])
+                self.assertNotIn("resume-create", events)
+                self.assertTrue((private / (".happy-hub-creating-" + PROJECT + ".json")).is_file())
+                events.append("resume-create")
+                if fault == "resume-create-reply-lost":
+                    raise subprocess.TimeoutExpired("controlled create", 180)
                 return subprocess.CompletedProcess(argv, 0, b"")
             run = argv.index("run")
             run_flags.add(tuple(argv[run+1:argv.index("happy", run)]))
@@ -732,6 +795,29 @@ class Hub(unittest.TestCase):
                         self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
                         self.assertNotIn("up", events)
                         self.assertFalse(starting.exists())
+                    creating = private / (".happy-hub-creating-" + PROJECT + ".json")
+                    created = private / (".happy-hub-created-" + PROJECT + ".json")
+                    if deferred_fault is not None:
+                        fault = deferred_fault
+                        out = io.StringIO()
+                        with redirect_stdout(out), self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                            app["install"](*args, resume_first_start=True)
+                        self.assertNotIn("Local account mode confirmed", out.getvalue())
+                        self.assertEqual(events.count("resume-create"), 1)
+                        may_have_started = fault in ("resume-unhealthy", "resume-start-reply-lost")
+                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
+                        self.assertTrue(creating.is_file())
+                        self.assertEqual(created.is_file(), may_have_started)
+                        self.assertEqual(starting.is_file(), may_have_started)
+                        first = {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes()) for f in private.iterdir()}
+                        with self.assertRaisesRegex(ValueError, "first_(?:create|start)_may_already_have_dispatched"):
+                            app["install"](*args, resume_first_start=True)
+                        self.assertEqual(events.count("resume-create"), 1)
+                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
+                        self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
+                                                 for f in private.iterdir()})
+                        self.assertEqual(events.count("owner"), 1)
+                        return
                     fault = "resume-foreign-stateless"
                     command = ["install-hub.py", "--image", IMAGE, "--arch", arch, "--project", PROJECT,
                                "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", str(private),
@@ -742,11 +828,18 @@ class Hub(unittest.TestCase):
                             patch.dict(app["main"].__globals__, install=lambda *a, **kw: install(*a, execute=engine, **kw)):
                         app["main"]()
                     self.assertIn("Local account mode confirmed", out.getvalue())
-                    self.assertEqual(events.count("up"), 1)
+                    self.assertEqual(events.count("resume-create"), 1)
+                    self.assertEqual(events.count("resume-start-id"), 1)
+                    self.assertNotIn("up", events)
                     self.assertEqual(events.count("owner"), 1)
                     self.assertTrue(starting.is_file())
+                    created = private / (".happy-hub-created-" + PROJECT + ".json")
+                    cid = json.loads(created.read_bytes())
+                    self.assertEqual(cid["container"], CID)
+                    self.assertEqual(json.loads(starting.read_bytes())["createdSHA256"],
+                                     hashlib.sha256(created.read_bytes()).hexdigest())
                     self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
-                    self.assertEqual(events.count("up"), 1)
+                    self.assertEqual(events.count("resume-start-id"), 1)
             elif fault == "health-start-failure":
                 out = io.StringIO()
                 with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True), \

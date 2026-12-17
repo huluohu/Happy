@@ -11,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 fresh = runpy.run_path(str(ROOT / "docker/check-fresh-storage.py"))
@@ -287,12 +288,14 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         need(model() == expected and inspect() == image, "service_changed")
         guard(phase, proof, image)
 
-    def confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id, *, initial_app=None):
+    def confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id, *, initial_app=None,
+                      required_container=None):
         # Health is not enrollment. Verify only the selected running service.
         def selected():
             verify_service(expected, "next", proof, image)
             ids = call(*compose, "ps", "--all", "--quiet", "happy").decode().splitlines()
-            need(len(ids) == 1 and storage["PAIR"].IDS.fullmatch(ids[0]), "unexpected_project_container")
+            need(len(ids) == 1 and storage["PAIR"].IDS.fullmatch(ids[0])
+                 and (required_container is None or ids[0] == required_container), "unexpected_project_container")
             return ids[0]
 
         cid = selected()
@@ -361,6 +364,8 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         receipt = receipt_path()
         prestart = private / (".happy-hub-prestart-" + project + ".json")
         starting = private / (".happy-hub-starting-" + project + ".json")
+        creating = private / (".happy-hub-creating-" + project + ".json")
+        created = private / (".happy-hub-created-" + project + ".json")
         # Validate directory before reading either receipt. Every opened
         # private artifact stays relative to the same proved directory FD.
         ca["private_parent"](receipt)
@@ -384,6 +389,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 return value
 
             need(record(starting) is None, "first_start_may_already_have_dispatched")
+            need(record(creating) is None and record(created) is None, "first_create_may_already_have_dispatched")
             stage = record(prestart)
             initial = record(receipt)
             need(stage is not None and initial is not None, "closed_prestart_receipt_required")
@@ -423,13 +429,16 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 return subprocess.run([*exact_compose, *op], env=env, input=payload,
                                       capture_output=True, timeout=timeout, check=True).stdout
 
-            def no_foreign_persistent_mounts():
+            def no_foreign_persistent_mounts(selected_id):
                 raw = call("container", "ls", "-aq", "--no-trunc")
                 need(len(raw) <= 256 * 65, "first_start_foreign_mounts_unverifiable")
                 ids = raw.decode("ascii").splitlines()
                 need(len(ids) <= 256 and len(set(ids)) == len(ids)
                      and all(storage["PAIR"].IDS.fullmatch(cid) for cid in ids),
                      "first_start_foreign_mounts_unverifiable")
+                if selected_id is not None:
+                    need(selected_id in ids, "first_created_container_disappeared")
+                    ids.remove(selected_id)
                 if not ids:
                     return
                 template = '[{{json .Id}},{{json .Mounts}}]'
@@ -443,15 +452,16 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                          and all(m["Type"] == "tmpfs" and m["Source"] == "" for m in mounts),
                          "first_start_foreign_persistent_mount")
 
-            def checkpoint(intent):
+            def checkpoint(intent=None, *, create_intent=None, created_record=None, selected_id=None):
                 need(record(prestart) == stage and record(receipt) == initial and record(starting) == intent
+                     and record(creating) == create_intent and record(created) == created_record
                      and ca["inputs"](receipt, False, directory=directory) == private_inputs,
                      "closed_prestart_receipt_changed")
                 same_private()
                 # Do not assume a host bind alias is distinct just because
                 # its inspected source has a different spelling.
-                no_foreign_persistent_mounts()
-                verify_service(expected, "reconcile", proof, image)
+                no_foreign_persistent_mounts(selected_id)
+                verify_service(expected, "reconcile" if selected_id is None else "next", proof, image)
                 row = call("image", "inspect", "--format", FIELDS, reference)
                 need(loaded(row, reference, arch, version) == image
                      and storage["PAIR"].read_json(row)[-1] == selected["sourceCommit"]
@@ -497,20 +507,104 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 check_management_port()
             except ManagementPortUnavailable:
                 raise EnrolledManagementPortUnavailable("management port still unavailable") from None
-            # Exclusive durable intent is the no-replay boundary even if
-            # the process exits or the Engine returns an uncertain status.
-            intent = save_prestart(starting, receipt, initial, {
-                "version": 1, "phase": "first_start_may_have_dispatched",
+            expected_hash = frozen_compose("config", "--hash", "happy").decode("ascii").split()
+            need(len(expected_hash) == 2 and expected_hash[0] == "happy"
+                 and storage["PAIR"].IDS.fullmatch(expected_hash[1]), "compose_service_hash_unconfirmed")
+            # A create that may have reached Docker but did not return
+            # success cannot authorize an identified CID later.
+            create_intent = save_prestart(creating, receipt, initial, {
+                "version": 1, "phase": "first_create_may_have_dispatched",
                 "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
             })
-            checkpoint(intent)
+            checkpoint(create_intent=create_intent)
+            frozen_compose("create", "--no-build", "--pull", "never", "--no-recreate", "happy", timeout=180)
+
+            def selected_project():
+                service_ids = frozen_compose("ps", "--all", "--no-trunc", "--quiet", "happy").decode("ascii").splitlines()
+                project_ids = call("ps", "--all", "--quiet", "--no-trunc", "--filter",
+                                   "label=com.docker.compose.project=" + project).decode("ascii").splitlines()
+                need(service_ids == project_ids and len(service_ids) == 1
+                     and storage["PAIR"].IDS.fullmatch(service_ids[0]), "first_created_project_not_unique")
+                return service_ids[0]
+
+            cid = selected_project()
+            def inspect_created_or_running(status):
+                need(selected_project() == cid, "first_created_container_changed")
+                obj = storage["singular"](call("container", "inspect", cid))
+                name, _, _, app_mount, file_mount = storage["topology"](obj, cid, status, require_healthy=False)
+                cfg, host = obj["Config"], obj["HostConfig"]
+                service = expected["services"]["happy"]
+                network_name = project + "_happy_storage_management"
+                net = obj["NetworkSettings"]["Networks"]
+                valid_network_ids = ("", selected["networkId"]) if status == "created" else (selected["networkId"],)
+                raw_nets = call("network", "ls", "--no-trunc", "--filter", "name=" + network_name,
+                                "--format", '[{{json .ID}},{{json .Name}}]')
+                need(len(raw_nets) <= 65536, "created_networks_unverifiable")
+                listed = [storage["PAIR"].read_json(row) for row in raw_nets.splitlines()]
+                need([row for row in listed if row[1] == network_name] == [[selected["networkId"], network_name]]
+                     and name == project and obj["Image"] == image
+                     and cfg["Image"] in (reference, reference.removeprefix("docker.io/"))
+                     and cfg["Cmd"] == service["command"]
+                     and cfg["Labels"]["com.docker.compose.config-hash"] == expected_hash[1]
+                     and app_mount["Source"] == original_mountpoint and file_mount["Source"] == media
+                     and volume_path() == original_mountpoint and list(net) == [network_name]
+                     and net[network_name]["NetworkID"] in valid_network_ids
+                     and host["NetworkMode"] == network_name
+                     and host["CapDrop"] == ["ALL"] and not host.get("CapAdd")
+                     and host["SecurityOpt"] in (["no-new-privileges:true"], ["no-new-privileges=true"])
+                     and host["Init"] is True and host["Memory"] == int(service["mem_limit"])
+                     and host["PidsLimit"] == service["pids_limit"], "created_target_not_reviewed")
+                storage["engine_timestamp"](obj["Created"])
+                if status == "created":
+                    need(storage["recovery_pristine"](obj), "first_created_target_already_started")
+                return obj
+
+            checkpoint(create_intent=create_intent, selected_id=cid)
+            first = inspect_created_or_running("created")
             observe()
-            checkpoint(intent)
-            frozen_compose("up", "-d", "--wait", "--no-recreate", "--no-build", "--pull", "never", "happy", timeout=180)
-            confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id, initial_app=app)
-            need(record(starting) == intent and record(prestart) == stage and record(receipt) == initial
-                 and ca["inputs"](receipt, False, directory=directory) == private_inputs
-                 and network_for(expected) == selected["networkId"], "resumed_prestart_evidence_changed")
+            checkpoint(create_intent=create_intent, selected_id=cid)
+            need(inspect_created_or_running("created") == first, "first_created_target_changed")
+            created_record = save_prestart(created, receipt, initial, {
+                "version": 1, "phase": "exact_container_created_not_started", "container": cid,
+                "createdAt": first["Created"], "image": image, "networkId": selected["networkId"],
+                "composeServiceHash": expected_hash[1], "createIntentSHA256": hashlib.sha256(create_intent[1]).hexdigest(),
+                "initialSHA256": selected["initialSHA256"], "appIdentity": app, "storageIdentity": media_id,
+            })
+            # A late port clash after create is not the no-create state.
+            # Do not use the no-create retry advice or ever start another CID.
+            try:
+                check_management_port()
+            except ManagementPortUnavailable:
+                raise ValueError("management_port_changed_after_create") from None
+            intent = save_prestart(starting, receipt, initial, {
+                "version": 1, "phase": "first_start_may_have_dispatched", "container": cid,
+                "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
+                "createdSHA256": hashlib.sha256(created_record[1]).hexdigest(),
+            })
+            checkpoint(intent, create_intent=create_intent, created_record=created_record, selected_id=cid)
+            observe()
+            checkpoint(intent, create_intent=create_intent, created_record=created_record, selected_id=cid)
+            need(inspect_created_or_running("created") == first, "first_created_target_changed")
+            call("container", "start", cid, timeout=60)
+
+            deadline = time.monotonic() + 75
+            while True:
+                checkpoint(intent, create_intent=create_intent, created_record=created_record, selected_id=cid)
+                running = inspect_created_or_running("running")
+                need(running["Created"] == first["Created"] and running["RestartCount"] == 0,
+                     "first_started_target_changed")
+                healthy = running["State"]["Health"]["Status"]
+                if healthy == "healthy":
+                    break
+                need(healthy == "starting" and time.monotonic() < deadline, "first_started_target_unhealthy")
+                time.sleep(1)
+            confirm_owner(expected, proof, image, checker, tls, authority, stamp, media_id,
+                          initial_app=app, required_container=cid)
+            checkpoint(intent, create_intent=create_intent, created_record=created_record, selected_id=cid)
+            final = inspect_created_or_running("running")
+            need(final["Created"] == first["Created"] and final["RestartCount"] == 0
+                 and final["State"]["StartedAt"] == running["State"]["StartedAt"]
+                 and final["State"]["Health"]["Status"] == "healthy", "first_started_target_changed")
         finally:
             os.close(directory)
         print("Local account mode confirmed. Sign in at https://localhost:16666 (login not tested).")
