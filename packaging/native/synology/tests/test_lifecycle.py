@@ -7,6 +7,7 @@ import time
 import unittest
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 import test_build_spk as spk
 
@@ -41,6 +42,12 @@ class Lifecycle(unittest.TestCase):
         pin = spk.sha(self.fixture.review.read_bytes())
         result = self.fixture.run_build(pin)
         self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.fixture.out, "r:") as spk_archive:
+            for hook in ("preupgrade", "preuninst"):
+                member = spk_archive.getmember("scripts/"+hook)
+                self.assertEqual(member.mode, 0o755)
+                self.assertEqual(spk_archive.extractfile(member).read(),
+                                 (self.fixture.stage/"scripts"/hook).read_bytes())
         self.assertNotEqual(subprocess.run(self.args, capture_output=True).returncode, 0)
 
     def test_minimum_supports_persistent_package_data(self):
@@ -1253,6 +1260,48 @@ exec /bin/sleep 40
         self.assertFalse(os.path.lexists(self.app/"active"))
         self.assertFalse((self.app/"worker-started").exists())
         self.assertEqual(self.invoke("status"), 3)
+
+    def test_pending_folder_enrollment_blocks_both_packaged_upgrade_pre_hooks(self):
+        self.install()
+        self.enroll()
+        grant = self.app/"enable"
+        marker = self.app/".folders-enrollment-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        for hook in ("preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+        # First enrollment may fail before any committed registration exists.
+        # Preserve the pending record even if a final registration also exists.
+        for committed in (False, True):
+            marker.mkdir(mode=0o700)
+            witness = marker/"private-recovery"
+            witness.write_bytes(b"retain the stopped owner's incomplete work")
+            if committed:
+                self.registration()
+            for hook in ("preupgrade", "preuninst"):
+                with self.subTest(hook=hook, committed=committed):
+                    self.assertEqual(self.invoke(hook, "UPGRADE"), 4)
+                    self.assertEqual(witness.read_bytes(), b"retain the stopped owner's incomplete work")
+                    self.assertEqual(grant.read_text(), self.digest+"\n")
+            self.assertEqual(self.invoke("stop"), 0)
+            self.assertEqual(self.invoke("preuninst", "UNINSTALL"), 0)
+            self.assertFalse((self.app/"worker-started").exists())
+            witness.unlink()
+            marker.rmdir()
+        for hook in ("preupgrade", "preuninst"):
+            self.assertEqual(self.invoke(hook, "UPGRADE"), 0)
+
+    def test_outgoing_upgrade_rechecks_enrollment_before_replacement(self):
+        self.install()
+        self.enroll()
+        hook = self.scripts/"preuninst"
+        original = hook.read_text()
+        point = "                check_outgoing_media(app, target, pin, state)\n"
+        self.assertEqual(original.count(point), 1)
+        hook.write_text(original.replace(point, point+
+                        '                (app/".folders-enrollment-late").mkdir(mode=0o700)\n'))
+        self.assertEqual(self.invoke("preuninst", "UPGRADE"), 4)
+        self.assertTrue((self.app/".folders-enrollment-late").is_dir())
+        self.assertEqual((self.app/"enable").read_text(), self.digest+"\n")
+        self.assertFalse((self.app/"worker-started").exists())
 
     def test_enrollment_stage_refuses_start_and_monitor_recheck(self):
         self.install()

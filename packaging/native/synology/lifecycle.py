@@ -691,11 +691,18 @@ def locked_removal_grant(app, lock, hook, pin, target, *, upgrading):
             # A staged grant belongs to the installed binary. Once replaced,
             # it cannot be finished, and the new package cannot grant afresh.
             # Match check_fresh_slot without treating any name as approval.
-            if upgrading and hook in ("preupgrade", "preuninst") and any(
-                    n.startswith(".launch-") for n in os.listdir(directory)):
-                print("Happy upgrade refused: review the pending manual launch with the installed package "
-                      "before upgrading. Keep Happy stopped.", file=sys.stderr)
-                raise ValueError("pending manual launch")
+            if upgrading and hook in ("preupgrade", "preuninst"):
+                current = os.listdir(directory)
+                if any(n.startswith(".launch-") for n in current):
+                    print("Happy upgrade refused: review the pending manual launch with the installed package "
+                          "before upgrading. Keep Happy stopped.", file=sys.stderr)
+                    raise ValueError("pending manual launch")
+                try:
+                    require_settled_folders(current)
+                except ValueError:
+                    print("Happy upgrade refused: review the pending folder enrollment with the installed package "
+                          "before upgrading. Keep Happy stopped.", file=sys.stderr)
+                    raise
 
         check()
         removal_grant(app, lock, hook, pin, check)

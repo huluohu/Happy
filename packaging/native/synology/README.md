@@ -1286,8 +1286,12 @@ zeroes do not increase a build number. This upgrade path does not accept
 a same-build reinstall or an in-place downgrade.
 
 The pre-hooks check for a stopped worker without sending it commands or
-withdrawing the existing grant. If the upgrade is abandoned before removal,
-the old installation can still be started. The old package's `postuninst`
+withdrawing the existing grant. A pending folder enrollment blocks both
+upgrade pre-hooks, even if the registration was never published. Keep Happy
+stopped and reconcile it with the installed package; do not delete the staged
+files to force an upgrade. If the upgrade is abandoned before removal,
+the old installation can still be started once the pending enrollment is
+resolved. The old package's `postuninst`
 withdraws its grant when removing the old payload. The new package refuses
 an upgrade if the retained application directory is missing or the old
 grant survives into `preinst`. Only a fresh install may create that directory.
