@@ -2158,6 +2158,114 @@ test("mounted an empty download shows zero bytes without a zero-length progress 
   }
 });
 
+test("cancelling a separate upload does not retract a verified browser download", async (t) => {
+  const { click } = await import("./auth-static-harness.ts");
+  const item = p().after;
+  const draft = new File([], "separate-draft.txt");
+  const stage = {
+    id: p().stageId,
+    name: draft.name,
+    bytes: draft.size,
+    status: "reserved",
+    sha256: null,
+    expiresAt: p().expiresAt,
+  };
+  const h = setup((path, body) => {
+    if (path === "/api/files/stages") return stage;
+    if (path === "/api/files/stages/cancel") {
+      assert.deepEqual(body, { stageId: stage.id });
+      return { cancelled: true };
+    }
+    return { ...snapshot(), items: [item] };
+  });
+  const revoked: string[] = [];
+  const handedOff: Array<[string, string]> = [];
+  const url = "blob:already-handed-to-browser";
+  const originalDocument = globalThis.document;
+  let pendingDownload: AbortSignal | undefined;
+  let completeDownload: (() => void) | undefined;
+  let downloadCount = 0;
+  t.after(() => {
+    completeDownload?.();
+    h.unmount();
+    globalThis.document = originalDocument;
+  });
+  t.mock.method(URL, "createObjectURL", () => url);
+  t.mock.method(URL, "revokeObjectURL", (value: string) => revoked.push(value));
+  globalThis.document = {
+    ...originalDocument,
+    createElement: () => {
+      const anchor = {
+        href: "",
+        download: "",
+        click() {
+          handedOff.push([anchor.href, anchor.download]);
+        },
+      };
+      return anchor;
+    },
+  } as any;
+  h.props.transport.upload = async () => ({
+    ...stage,
+    status: "ready",
+    sha256: item.sha256,
+  });
+  h.props.transport.download = async (_: unknown, signal: AbortSignal) => {
+    if (++downloadCount === 2) {
+      pendingDownload = signal;
+      await new Promise<void>((resolve) => {
+        completeDownload = resolve;
+      });
+    }
+    return new Blob([]);
+  };
+  await flush();
+  await click(h.id("file-download-" + item.id));
+  assert.deepEqual(handedOff, [[url, item.name]]);
+  h.id("file-picker").props.onChange({ target: { files: [draft] } });
+  await flush();
+  const form = h
+    .nodes()
+    .find((node) => node.type === "form" && node.contains(h.id("file-upload")));
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(h.vm.c.stageRecord.status, "ready");
+  const pending = click(h.id("file-download-" + item.id));
+  await flush();
+  assert.equal(pendingDownload?.aborted, false);
+  await click(h.id("file-cancel"));
+  assert.equal(h.vm.c.stageRecord, null);
+  assert.equal(
+    pendingDownload?.aborted,
+    true,
+    "cancelled unfinished download must not survive",
+  );
+  completeDownload?.();
+  await pending;
+  assert.deepEqual(
+    revoked,
+    [],
+    "upload cancellation must not retract a separately authorized browser download",
+  );
+  assert.deepEqual(
+    handedOff,
+    [[url, item.name]],
+    "the download was not handed off again",
+  );
+  assert.equal(
+    h.calls.filter((call) => call.path.endsWith("/cancel")).length,
+    1,
+  );
+  h.props.sessionStamp = "replacement-session";
+  await flush();
+  assert.deepEqual(
+    revoked,
+    [url],
+    "a real session change still retires the old handoff",
+  );
+});
+
 test("mounted explicit download cancel settles only its attempt, preserves prior handoff, and allows a fresh manual download", async (t) => {
   const { click } = await import("./auth-static-harness.ts");
   const item = p().after;

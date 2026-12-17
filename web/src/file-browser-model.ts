@@ -1837,7 +1837,8 @@ export class FileBrowserController {
     this.plan = null;
     this.initPlan = null;
     this.awaiting = false;
-    this.revokeDownloads();
+    // Cancel the current work, not earlier handoffs already owned by the
+    // browser. Their original expiry and authority invalidation still apply.
     if (this.unknown) {
       this.publish();
       return;
