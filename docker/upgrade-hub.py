@@ -13,6 +13,35 @@ review = runpy.run_path(str(Path(__file__).with_name('review-hub-update.py')))
 st, hub, ca, need = (review[key] for key in ('st', 'hub', 'ca', 'need'))
 
 
+def frozen_hub_model(model):
+    """Limit stdin replay to the self-contained canonical split-storage shape."""
+    need(set(model) == {'name', 'services', 'volumes', 'networks'}
+         and set(model['services']) == {'happy'}, 'unexpected_frozen_hub_model')
+    service = model['services']['happy']
+    need(set(service) <= {'cap_drop', 'command', 'entrypoint', 'healthcheck', 'image', 'init',
+                          'logging', 'mem_limit', 'networks', 'pids_limit', 'platform', 'ports',
+                          'pull_policy', 'read_only', 'restart', 'security_opt', 'stop_grace_period',
+                          'tmpfs', 'user', 'volumes'}, 'frozen_hub_model_has_external_input')
+    logging = service.get('logging', {})
+    network = model['networks']['happy_storage_management']
+    need(set(logging) <= {'driver', 'options'}
+         and logging.get('driver', 'json-file') == 'json-file'
+         and set(logging.get('options', {})) <= {'max-size', 'max-file'}
+         and set(network) <= {'name', 'ipam'}
+         and set(network.get('ipam', {})) <= {'config'}
+         and len(service['volumes']) == 2
+         and set(service['volumes'][1]) <= {'type', 'source', 'target', 'bind', 'read_only'}
+         and set(service['volumes'][1].get('bind', {})) <= {'create_host_path', 'propagation'},
+         'frozen_hub_model_has_external_input')
+
+    payload = st['record_bytes'](model)
+    # The Hub upgrader already rejects dollar signs in its storage and
+    # project paths. Do not inherit an extra interpolation dialect from a
+    # user-edited model; both config and create receive closed literal input.
+    need(0 < len(payload) <= 65536 and b'$' not in payload, 'unverified_frozen_hub_model')
+    return payload
+
+
 class HubPins:
     """Bind the cold-upgrade transaction to the exact live observations, never a saved review."""
 
@@ -50,6 +79,25 @@ class HubPins:
         expected = self.before[7]
         service = {**expected['services']['happy'], 'image': self.refs[iid]}
         need(model == {**expected, 'services': {'happy': service}}, 'hub_model_changed')
+
+    def create_frozen(self, model, env, *, apply=True):
+        self.check_model(model, self.new)
+        normal, settings = self.choices[self.new]
+        expected_path = Path(__file__).resolve().parents[1] / 'docker-compose.yml'
+        project = self.args.project
+        need(normal == ['compose', '-p', project, '-f', str(expected_path)]
+             and all(env.get(k) == v for k, v in settings.items()), 'hub_compose_context_changed')
+        frozen = frozen_hub_model(model)
+        compose = [*self.docker, 'compose', '--project-directory', str(expected_path.parent),
+                   '-p', project, '-f', '-']
+        environment = dict(env)
+        result = self.execute([*compose, 'config', '--format', 'json'], environment, 15, input_bytes=frozen)
+        hub['render'](result, project, self.args.storage_dir, self.refs[self.new], self.args.arch)
+        need(st['PAIR'].read_json(result) == model, 'frozen_hub_model_changed')
+        if not apply:
+            return None
+        return self.execute([*compose, 'create', '--no-build', '--pull', 'never', '--force-recreate', 'happy'],
+                            environment, 75, input_bytes=frozen)
 
     def check_container(self, live, iid, app, media):
         review['check_specs'](live, app, media)

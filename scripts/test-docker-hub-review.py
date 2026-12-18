@@ -369,11 +369,12 @@ class Review(unittest.TestCase):
         changed_reg = json.dumps({**json.loads(reg), 'epoch': '9'*64}).encode()
         target = 'b'*64
         for issue in ('preview', 'owner', 'app', 'media', 'drift', 'wrong-ref', 'damaged',
-                      'lost-start', 'tls-change', 'registration-during-owner', 'ok'):
+                      'lost-start', 'tls-change', 'registration-during-owner', 'frozen-model-drift', 'frozen-model-refused-before-stop', 'ok'):
             vault = private.parent / ('vault-' + issue)
             vault.mkdir(mode=0o700)
             effects = []
             owner_read = False
+            frozen_inputs = []
             args = SimpleNamespace(source_container=CID, project=PROJECT, arch=arch, storage_dir=media,
                                    private_dir=private, source=old, target=new, apply=issue != 'preview', private_parent=str(vault))
 
@@ -411,8 +412,28 @@ class Review(unittest.TestCase):
                 if op == ['container', 'stop', '--time', '15', CID]:
                     effects.append('stop')
                     return b''
+                if op[:1] == ['compose'] and op[-3:] == ['config', '--format', 'json'] and 'input_bytes' in kw:
+                    self.assertEqual(op[:7], ['compose', '--project-directory', str(ROOT), '-p', PROJECT, '-f', '-'])
+                    payload = kw['input_bytes']
+                    frozen_inputs.append(payload)
+                    rendered = subprocess.run([parser, *op[1:]], env=env, input=payload, capture_output=True,
+                                              check=True, timeout=10).stdout
+                    if (issue == 'frozen-model-drift' and effects) or issue == 'frozen-model-refused-before-stop':
+                        model = json.loads(rendered)
+                        model['services']['happy']['volumes'][1]['source'] = '/owned-unapproved'
+                        return wire(model)
+                    return rendered
                 if op[:1] == ['compose'] and 'create' in op:
                     self.assertEqual(op[-6:], ['create', '--no-build', '--pull', 'never', '--force-recreate', 'happy'])
+                    # At the effect boundary a subsequent read of the source
+                    # path could now choose another host bind. Only the
+                    # already stock-rendered stdin bytes may reach dispatch.
+                    if issue == 'ok' and 'input_bytes' not in kw:
+                        effects.append('unapproved-mutable-path-create')
+                    self.assertEqual(op[:7], ['compose', '--project-directory', str(ROOT), '-p', PROJECT, '-f', '-'])
+                    self.assertEqual(frozen_inputs, [kw['input_bytes']]*2)
+                    self.assertEqual(json.loads(kw['input_bytes'])['services']['happy']['volumes'][1]['source'],
+                                     media)
                     self.assertEqual((env['HAPPY_HUB_REPOSITORY'] + '@sha256:' + env['HAPPY_HUB_INDEX']), new[0])
                     effects.append('create')
                     if issue == 'damaged':
@@ -468,14 +489,14 @@ class Review(unittest.TestCase):
                     with failure:
                         module['upgrade'](args, execute=execute)
                     self.assertFalse(successor.exists())
-                if issue == 'owner':
+                if issue in ('owner', 'frozen-model-refused-before-stop'):
                     self.assertEqual(effects, [])
                     continue
                 expected = ['stop', 'app', 'media', 'create', 'start']
                 if issue in ('app', 'media'):
                     self.assertEqual(effects, expected[:expected.index(issue)+1])
                     continue
-                self.assertEqual(effects, expected[:{'drift':3, 'wrong-ref':4, 'damaged':4}.get(issue, 5)])
+                self.assertEqual(effects, expected[:{'drift':3, 'frozen-model-drift':3, 'wrong-ref':4, 'damaged':4}.get(issue, 5)])
                 receipt, = vault.glob('happy-storage-upgrade.*')
                 intent = json.loads((receipt/'intent.json').read_bytes())
                 self.assertEqual(intent['hub']['target'], new[0])

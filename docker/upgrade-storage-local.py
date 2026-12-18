@@ -42,7 +42,12 @@ def need(ok, name):
         raise ValueError(name)
 
 
-def run(argv, env, timeout, *, output_limit=None):
+def run(argv, env, timeout, *, output_limit=None, input_bytes=None):
+    if input_bytes is not None:
+        need(type(input_bytes) is bytes and 0 < len(input_bytes) <= 65536 and output_limit is None,
+             "invalid_compose_stdin")
+        return subprocess.run(argv, env=env, input=input_bytes, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True, timeout=timeout).stdout
     if output_limit is not None:
         out = io.BytesIO()
         PAIR.restore.copy_bounded_readback(argv, env, out, output_limit, subprocess.Popen, timeout=timeout)
@@ -817,6 +822,9 @@ def upgrade(args, *, execute=run, hub=None):
         need(check(source, old_image, "running")["State"]["StartedAt"] == started, "source_restarted")
         verify_app_volume()
         if hub is not None:
+            compose_for(image)
+            hub.create_frozen(model, env, apply=False)
+            compose_for(old_image)
             hub.before_stop(live_roots, engine, started, original_created)
         call("container", "stop", "--time", "15", source)
         stopped = check(source, old_image, "exited")["State"]
@@ -898,7 +906,11 @@ def upgrade(args, *, execute=run, hub=None):
             # stopped container and the recovery record for operator review.
             require_cold_source((image, arch))
             need(image_info(tag) == (image, arch), "project_image_tag_changed")
-        call(*compose_for(image), "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
+        if hub is not None:
+            compose_for(image)
+            hub.create_frozen(model, env)
+        else:
+            call(*compose_for(image), "create", "--no-build", "--pull", "never", "--force-recreate", "happy", timeout=75)
         target = selected(image)
         need(target != source, "replacement_not_created")
         new = check(target, image, "created")["State"]
