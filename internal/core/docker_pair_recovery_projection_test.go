@@ -40,6 +40,13 @@ func TestDockerPairRecoveryProjectionKeepsLibraryOwnerAndInvalidatesOldProofs(t 
 		t.Fatal(err)
 	}
 	marker := []byte(identityMarker)
+	original := bytes.Clone(raw)
+	if err := CheckDockerPairRecoveryProfile(raw, marker, registration(owner.ID)); err != nil || !bytes.Equal(raw, original) {
+		t.Fatal("dry profile did not accept unchanged approved owner/library")
+	}
+	if err := CheckDockerPairRecoveryProfile(raw, marker, registration(strings.Repeat("2", 64))); err == nil {
+		t.Fatal("dry profile accepted registration belonging to a missing owner")
+	}
 	out, err := ProjectDockerPairRecovery(raw, marker, registration(owner.ID), owner.Username, usersSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +109,9 @@ func TestDockerPairRecoveryProjectionRejectsConfiguredOIDC(t *testing.T) {
 	username := s.Identity.Accounts()[0].Username
 	if account, ok, err := s.Identity.VerifyPassword(username, oidcOwnerPassword); err != nil || !ok || account.ID != owner.Actor {
 		t.Fatal("owner password fixture invalid")
+	}
+	if err := CheckDockerPairRecoveryProfile(raw, []byte(identityMarker), reg); err == nil {
+		t.Fatal("preflight accepted configured OIDC")
 	}
 	if out, err := ProjectDockerPairRecovery(raw, []byte(identityMarker), reg, username, oidcOwnerPassword); err == nil || out != nil {
 		t.Fatal("configured OIDC was silently dropped")

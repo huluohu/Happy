@@ -14,16 +14,8 @@ import (
 // this function neither copies a file nor grants a runtime capability.
 func ProjectDockerPairRecovery(raw, marker, registration []byte, username, password string) ([]byte, error) {
 	refuse := fail("docker_pair_recovery_projection_refused")
-	if !bytes.Equal(marker, []byte(identityMarker)) || len(registration) == 0 || len(registration) > 4096 {
-		return nil, refuse
-	}
-	binding, valid := decodeOwnedFolderRegistration(registration)
-	if !valid || binding.MediaRoot != "/var/lib/happy-storage" || binding.LargeMediaProfile != "" {
-		return nil, refuse
-	}
-	s, err := localDecodeState(raw)
-	if err != nil || s.Identity == nil || s.WriteBlocked || !enrolledStateSchema(s.Schema) ||
-		s.Identity.Epoch() != binding.Epoch || !stockDockerPairRecoveryState(s) {
+	s, binding, err := inspectDockerPairRecoveryState(raw, marker, registration)
+	if err != nil {
 		return nil, refuse
 	}
 	account, ok, err := s.Identity.VerifyPassword(username, password)
@@ -51,6 +43,36 @@ func ProjectDockerPairRecovery(raw, marker, registration []byte, username, passw
 		return nil, refuse
 	}
 	return out, nil
+}
+
+// CheckDockerPairRecoveryProfile is an offline structural check. It never
+// verifies a password, rotates an identity, or emits a projected state.
+func CheckDockerPairRecoveryProfile(raw, marker, registration []byte) error {
+	_, _, err := inspectDockerPairRecoveryState(raw, marker, registration)
+	return err
+}
+
+func inspectDockerPairRecoveryState(raw, marker, registration []byte) (diskState, ownedFolderRegistration, error) {
+	refuse := fail("docker_pair_recovery_projection_refused")
+	if !bytes.Equal(marker, []byte(identityMarker)) || len(registration) == 0 || len(registration) > 4096 {
+		return diskState{}, ownedFolderRegistration{}, refuse
+	}
+	binding, valid := decodeOwnedFolderRegistration(registration)
+	if !valid || binding.MediaRoot != "/var/lib/happy-storage" || binding.LargeMediaProfile != "" {
+		return diskState{}, ownedFolderRegistration{}, refuse
+	}
+	s, err := localDecodeState(raw)
+	if err != nil || s.Identity == nil || s.WriteBlocked || !enrolledStateSchema(s.Schema) ||
+		s.Identity.Epoch() != binding.Epoch || !stockDockerPairRecoveryState(s) {
+		return diskState{}, ownedFolderRegistration{}, refuse
+	}
+	for _, account := range s.Identity.Accounts() {
+		if account.ID == binding.Owner && account.Role == "owner" && !account.Scoped &&
+			!account.Disabled && !account.Deleted {
+			return s, binding, nil
+		}
+	}
+	return diskState{}, ownedFolderRegistration{}, refuse
 }
 
 func stockDockerPairRecoveryState(s diskState) bool {

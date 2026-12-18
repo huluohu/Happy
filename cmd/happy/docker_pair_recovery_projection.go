@@ -17,7 +17,8 @@ const dockerPairRecoveryInputLimit = 20 << 20
 
 func runDockerPairRecoveryProjection(args []string, input io.Reader, output io.Writer) error {
 	refuse := errors.New("docker_pair_recovery_projection_refused")
-	if len(args) != 0 {
+	preflight := len(args) == 1 && args[0] == "--preflight"
+	if len(args) != 0 && !preflight {
 		return refuse
 	}
 	payload, err := io.ReadAll(io.LimitReader(input, dockerPairRecoveryInputLimit+1))
@@ -51,6 +52,16 @@ func runDockerPairRecoveryProjection(args []string, input io.Reader, output io.W
 	}
 	if err = core.VerifyDockerPairRecoveryTLS(request.TLS, request.CA, request.OldCert, request.OldCA, time.Now()); err != nil {
 		return refuse
+	}
+	if preflight {
+		if request.Username != "" || request.Password != "" ||
+			core.CheckDockerPairRecoveryProfile(request.State, request.Marker, request.Registration) != nil {
+			return refuse
+		}
+		if _, err = io.WriteString(output, "docker_pair_restore_profile_confirmed\n"); err != nil {
+			return refuse
+		}
+		return nil
 	}
 	state, err := core.ProjectDockerPairRecovery(request.State, request.Marker, request.Registration, request.Username, request.Password)
 	if err != nil {

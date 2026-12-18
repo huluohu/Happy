@@ -127,26 +127,31 @@ def read_private_files(root):
     return {key: PAIR.small_file(root / key, max_bytes) for key, max_bytes in LIMITS.items()}
 
 
-def request_projection(staged, owner, password, tls, ca, policy, project_state):
-    values = read_private_files(staged)
+def projection_request(values, tls, ca, policy, owner=None, password=None):
     old = PAIR.read_json(values[TLS])
     need(type(old) is dict and set(old) == {"certificatePEM", "privateKeyPEM"}
          and isinstance(old["certificatePEM"], str)
          and 0 < len(tls) <= LIMITS[TLS] and 0 < len(ca) <= LIMITS[CA]
          and sha(tls) != sha(values[TLS]) and sha(ca) != sha(values[CA]),
          "fresh_restore_tls_required")
-    request = ST["record_bytes"]({
+    record = {
         "state": base64.b64encode(values[STATE]).decode("ascii"),
         "marker": base64.b64encode(values[MARKER]).decode("ascii"),
         "registration": base64.b64encode(values[REGISTRATION]).decode("ascii"),
-        "username": owner, "password": password,
         "oldCert": base64.b64encode(old["certificatePEM"].encode("ascii")).decode("ascii"),
         "oldCA": base64.b64encode(values[CA]).decode("ascii"),
         "tls": base64.b64encode(tls).decode("ascii"),
         "ca": base64.b64encode(ca).decode("ascii"),
         "policy": base64.b64encode(policy).decode("ascii"),
-    })
-    raw = project_state(request)
+    }
+    if owner is not None or password is not None:
+        record.update(username=owner, password=password)
+    return ST["record_bytes"](record)
+
+
+def request_projection(staged, owner, password, tls, ca, policy, project_state):
+    values = read_private_files(staged)
+    raw = project_state(projection_request(values, tls, ca, policy, owner, password))
     need(isinstance(raw, bytes) and 0 < len(raw) <= LIMITS[STATE] and raw != values[STATE]
          and isinstance(PAIR.read_json(raw), dict), "pair_identity_projection_failed")
     return raw, {MARKER: values[MARKER], REGISTRATION: values[REGISTRATION]}, {
@@ -330,6 +335,25 @@ class RestoreTarget:
              "restore_project_is_not_fresh")
         HUB["empty_media"](self.media)
 
+    def candidate_peers(self):
+        # The new container does not exist during preflight. Read both
+        # running and stopped inventory without an app root or project create.
+        raw = self.call("container", "ls", "-aq", "--no-trunc", output_limit=256 * 65)
+        ids = raw.decode("ascii").splitlines()
+        need(len(raw) <= 256 * 65 and len(ids) <= 256 and len(set(ids)) == len(ids)
+             and all(PAIR.IDS.fullmatch(cid) for cid in ids), "restore_peer_inventory_unverified")
+        if not ids:
+            return []
+        fields = ('[{{json .Id}},{{json (index .Config.Labels "com.docker.compose.project")}},'
+                  '{{json (index .Config.Labels "com.docker.compose.service")}},{{json .Mounts}}]')
+        raw = self.call("container", "inspect", "--format", fields, *ids, output_limit=1 << 20)
+        need(len(raw) <= (1 << 20), "restore_peer_inventory_unverified")
+        records = [PAIR.read_json(line) for line in raw.splitlines()]
+        need(len(records) == len(ids) and all(type(row) is list and len(row) == 4 and row[0] == cid
+                                             for row, cid in zip(records, ids)),
+             "restore_peer_inventory_unverified")
+        return records
+
     def created_selection(self):
         ids = self.project_ids()
         listed = self.project_call("ps", "--all", "--no-trunc", "--quiet", "happy").decode("ascii").splitlines()
@@ -443,7 +467,12 @@ def local_projector(path, digest, arch, revision):
             details = PAIR.read_json(run(("version", "--json"), b"", 4096))
             need((details["goos"], details["goarch"], details["revision"], details["source"])
                  == ("linux", arch, revision, "clean"), "restore_native_verifier_revision_changed")
-            yield lambda request: run(("docker-pair-recovery-project-state",), request, LIMITS[STATE])
+            def project(request, *, preflight=False):
+                operation = ("docker-pair-recovery-project-state",)
+                if preflight:
+                    operation += ("--preflight",)
+                return run(operation, request, 128 if preflight else LIMITS[STATE])
+            yield project
         finally:
             if executable is not None:
                 os.close(executable)
@@ -459,7 +488,7 @@ def read_owner_password():
         return getpass("Original administrator password: ")
 
 
-def apply_restore(args, username, password):
+def restore_target_scope(args):
     private = PAIR.private_parent(str(args.private_dir))
     need(HUB["selection"](args.image, args.arch, args.project, args.storage_dir) and
          re.fullmatch(r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", args.version)
@@ -482,10 +511,106 @@ def apply_restore(args, username, password):
     target = RestoreTarget(args.project, args.storage_dir, args.port, args.subnet, args.image,
                            args.arch, args.version, args.commit, before)
     need(target.engine == before["engine"], "unreviewed_restore_engine")
+    need(not os.statvfs(args.storage_dir).f_flag & os.ST_RDONLY, "restore_storage_is_readonly")
+    return private, intent, source, before, pair, host, fixed, names, fresh, target
+
+
+def read_preflight_pair(pair, manifest_sha, file_id, file_sha):
+    # Read the selected private backup as data. Do not materialize a stage
+    # directory, extract archives, or emit their sensitive config.
+    manifest_bytes, manifest = PAIR.validate_pair(str(pair), manifest_sha, verify_legacy_v8=True, inventory={})
+    selected = {}
+
+    def app_member(reader, member, parts):
+        need(len(parts) == 1 and parts[0] in EXPECTED | {LOCK} and member.type == b"0",
+             "unsupported_application_archive")
+        name = parts[0]
+        if name == LOCK:
+            reader.discard(member.size)
+        else:
+            need(0 < member.size <= LIMITS[name], "unsupported_application_archive")
+            selected[name] = reader.read(member.size)
+
+    verified, layout = PAIR.verify.archive_checksum(str(pair / "app.tgz"), manifest["app"], app_member,
+                                                    **PAIR.limits("app"))
+    need(verified == manifest["app"] and bool(layout) and set(selected) == EXPECTED,
+         "unsupported_application_archive")
+    media_index = bytearray()
+
+    def media_member(reader, member, parts):
+        if parts == ["private-files-v1", "index.json"]:
+            need(0 < member.size <= 2 << 20, "restore_file_catalog_invalid")
+            media_index.extend(reader.read(member.size))
+        else:
+            reader.discard(member.size)
+
+    verified, layout = PAIR.verify.archive_checksum(str(pair / "media.tgz"), manifest["media"], media_member,
+                                                    require_folder_index=True, **PAIR.limits("media"))
+    need(verified == manifest["media"] and bool(layout)
+         and PAIR.small_file(pair / "manifest.json", 4096) == manifest_bytes, "restore_pair_changed")
+    item, = [r["item"] for r in PAIR.read_json(media_index)["index"]["records"] if r["item"]["id"] == file_id]
+    need(item["sha256"] == file_sha and item["trashed"] is False, "approved_restore_file_missing")
+    return selected
+
+
+def check_restore_peers(peers, before):
+    original = (before["app"], before["media"])
+    known_sources = 0
+    for _, project, service, mounts in peers:
+        need(mounts is None or (isinstance(mounts, list) and all(isinstance(m, dict) and
+             isinstance(m.get("Type"), str) and (m["Type"] != "tmpfs" or
+                 (m.get("Source") in (None, "") and not m.get("Name"))) for m in mounts)),
+             "restore_peer_inventory_unverified")
+        persistent = [mount for mount in mounts or [] if mount["Type"] != "tmpfs"]
+        if not persistent:
+            continue
+        known_sources += 1
+        need(known_sources == 1 and (project, service) == (before["project"], "happy")
+             and len(persistent) == 2, "restore_foreign_persistent_mount")
+        for idx, key in enumerate(("applicationIdentity", "storageIdentity")):
+            known = original[idx]
+            need(known in persistent and list(ST["host_identity"](known["Source"])) == before[key],
+                 "restore_foreign_persistent_mount")
+
+
+def check_new_restore(args):
+    private, intent, source, before, pair, host, fixed, names, fresh, target = restore_target_scope(args)
+    def pair_custody():
+        return tuple(PAIR.verify.fingerprint(path.lstat()) for path in
+                     (pair, pair / "manifest.json", pair / "app.tgz", pair / "media.tgz"))
+
+    target.no_target_project()
+    check_restore_peers(target.candidate_peers(), before)
+    HUB["check_management_port"](args.port)
+    custody = pair_custody()
+    values = read_preflight_pair(pair, before["manifestSHA256"], args.file_id, args.file_sha256)
+    with local_projector(args.native_verifier, args.native_verifier_sha256, args.arch, args.commit) as project:
+        reply = project(projection_request(values, fresh[TLS], fresh[CA], fresh[POLICY]), preflight=True)
+        need(reply == b"docker_pair_restore_profile_confirmed\n", "restore_native_preflight_unconfirmed")
+    need(os.path.samestat(fixed, PAIR.private_parent(str(private)).lstat())
+         and ST["host_identity"](args.storage_dir) == host
+         and PAIR.small_file(intent, ST["RECEIPT_LIMIT"]) == source
+         and pair_custody() == custody
+         and not os.statvfs(args.storage_dir).f_flag & os.ST_RDONLY
+         and all(PAIR.small_file(private / name, LIMITS[name]) == raw for name, raw in fresh.items())
+         and not any(os.path.lexists(private / name) for name in names.values()),
+         "restore_preflight_evidence_changed")
+    require_disjoint_mounts(args.storage_dir, [before["app"]["Source"], before["media"]["Source"]])
+    target.verify_target_base()
+    target.no_target_project()
+    check_restore_peers(target.candidate_peers(), before)
+    HUB["check_management_port"](args.port)
+    return {"status": "isolated_restore_preflight_checked", "ownerPasswordChecked": False,
+            "applicationVolumeCreated": False, "serviceStarted": False, "applyAuthorized": False}
+
+
+def apply_restore(args, username, password):
+    private, intent, source, before, pair, host, fixed, names, fresh, target = restore_target_scope(args)
 
     def fence():
         need(os.path.samestat(fixed, PAIR.private_parent(str(private)).lstat())
              and ST["host_identity"](args.storage_dir) == host
+             and not os.statvfs(args.storage_dir).f_flag & os.ST_RDONLY
              and PAIR.small_file(intent, ST["RECEIPT_LIMIT"]) == source
              and all(PAIR.small_file(private / name, LIMITS[name]) == payload
                      for name, payload in fresh.items()), "restore_custody_changed")
@@ -501,6 +626,7 @@ def apply_restore(args, username, password):
         return sha(ST["record_bytes"](data))
 
     target.no_target_project()
+    check_restore_peers(target.candidate_peers(), before)
     with tempfile.TemporaryDirectory(dir=private, prefix=".restore-work-") as scratch:
         work = PAIR.stage(str(pair), before["manifestSHA256"], scratch, verify_legacy_v8=True)
         PAIR.verify_staged(str(pair), before["manifestSHA256"], str(work/"app"), str(work/"media"),
@@ -540,19 +666,7 @@ def apply_restore(args, username, password):
                 # Include stopped peers; no container other than the exact
                 # selected deployment may already consume either fresh root.
                 peers = ST["recovery_peer_snapshot"](target.call, cid, args.project, app, media)
-                original = (before["app"], before["media"])
-                known_sources = 0
-                for _, project, service, mounts in peers:
-                    persistent = [mount for mount in mounts or [] if mount["Type"] != "tmpfs"]
-                    if not persistent:
-                        continue
-                    known_sources += 1
-                    need(known_sources == 1 and (project, service) == (before["project"], "happy")
-                         and len(persistent) == 2, "restore_foreign_persistent_mount")
-                    for idx, key in enumerate(("applicationIdentity", "storageIdentity")):
-                        known = original[idx]
-                        need(known in persistent and list(ST["host_identity"](known["Source"])) == before[key],
-                             "restore_foreign_persistent_mount")
+                check_restore_peers(peers, before)
 
             def checkpoint():
                 fence()
@@ -645,17 +759,27 @@ def main():
     parser.add_argument("--native-verifier-sha256", required=True)
     parser.add_argument("--upgrade-receipt", required=True, type=Path)
     parser.add_argument("--private-dir", required=True, type=Path)
-    parser.add_argument("--apply-new-restore", required=True, action="store_true",
-                        help="explicitly authorize importing and starting in the selected NEW project")
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--apply-new-restore", action="store_true",
+                         help="explicitly authorize importing and starting in the selected NEW project")
+    actions.add_argument("--check-new-restore", action="store_true",
+                         help="read-only backup profile and target preflight; no credentials or apply approval")
     args = parser.parse_args()
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+    if args.apply_new_restore and (not sys.stdin.isatty() or not sys.stdout.isatty()):
         sys.exit("Run in a private terminal to verify the original administrator. No restore attempted.")
     try:
+        if args.check_new_restore:
+            print(ST["record_bytes"](check_new_restore(args)).decode("ascii"), end="")
+            return
         username = input("Original administrator: ")
         password = read_owner_password()
         print(ST["record_bytes"](apply_restore(args, username, password)).decode("ascii"), end="")
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
             EOFError, GetPassWarning, subprocess.SubprocessError, tarfile.TarError):
+        if args.check_new_restore:
+            sys.exit("Restore preflight not confirmed. No restore was attempted. "
+                     "Check the approved backup, target image and native verifier, private TLS and policy, "
+                     "empty storage directory, and management port.")
         sys.exit("Isolated restore not confirmed. Retain both original and target roots and all receipts. "
                  "Do not retry, start by hand, or delete volumes.")
 

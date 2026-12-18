@@ -149,6 +149,10 @@ class HubPairedRestore(unittest.TestCase):
                     pass
                 def no_target_project(self):
                     test.assertFalse(effects)
+                def candidate_peers(self):
+                    if preview_peer:
+                        return [("7"*64, "another-project", "other", [{"Type": "bind", "Source": "/other"}])]
+                    return []
                 def project_call(self, *op, **kw):
                     test.assertEqual(op, ("create", "--no-build", "--pull", "never", "--no-recreate", "happy"))
                     test.assertTrue(phase_present("prepare"))
@@ -209,7 +213,16 @@ class HubPairedRestore(unittest.TestCase):
             @contextmanager
             def local(path, sha, arch, revision):
                 test.assertEqual((path, sha, arch, revision), (Path("/verified-native"), "5"*64, "amd64", "4"*40))
-                def project(request):
+                def project(request, *, preflight=False):
+                    if preflight:
+                        decoded = json.loads(request)
+                        test.assertNotIn("username", decoded)
+                        test.assertNotIn("password", decoded)
+                        test.assertEqual(base64.b64decode(decoded["registration"]), reg)
+                        preflights.append(True)
+                        if preview_drift:
+                            save(args.private_dir/"management-ca.pem", b"changed during preview")
+                        return b"docker_pair_restore_profile_confirmed\n"
                     projection_dispatches.append(True)
                     if fault == "projection":
                         raise TimeoutError("local projection response lost")
@@ -229,7 +242,9 @@ class HubPairedRestore(unittest.TestCase):
                                     ("after-observation", stable),
                                     ("peer", stable[:1]), ("create", stable[:1]), ("import", stable[:2]), ("start", stable)):
                 with self.subTest(fault=fault):
-                    effects, received, projection_dispatches, final_reads = [], {}, [], []
+                    effects, received, projection_dispatches, final_reads, preflights = [], {}, [], [], []
+                    preview_drift = False
+                    preview_peer = False
                     private = root/("private-" + str(fault))
                     private.mkdir(mode=0o700)
                     args.private_dir = private
@@ -242,6 +257,37 @@ class HubPairedRestore(unittest.TestCase):
                                        check_owner_status=owner_status,
                                        running_storage_registration=lambda *a: (False, bytes.fromhex(RESTORE["sha"](reg)))),                             patch.dict(RESTORE["HUB"], check_management_port=lambda *a: None),                             patch.dict(RESTORE["apply_restore"].__globals__, local_projector=local):
                         if fault is None:
+                            argv = ["paired-restore-hub.py", "--check-new-restore"]
+                            for name, value in vars(args).items():
+                                argv += ["--" + name.replace("_", "-"), str(value)]
+                            output = io.StringIO()
+                            def forbidden(*a, **kw):
+                                self.fail("preview asked for a password, staged files or changed Engine/journal")
+                            with patch("sys.argv", argv), redirect_stdout(output), \
+                                    patch("builtins.input", forbidden), patch("sys.stdin.isatty", return_value=False), \
+                                    patch.dict(RESTORE["main"].__globals__, read_owner_password=forbidden), \
+                                    patch.dict(RESTORE["ST"], save_record=forbidden), patch.object(PAIR, "stage", forbidden):
+                                RESTORE["main"]()
+                                self.assertEqual(json.loads(output.getvalue()), {
+                                    "status": "isolated_restore_preflight_checked", "ownerPasswordChecked": False,
+                                    "applicationVolumeCreated": False, "serviceStarted": False, "applyAuthorized": False})
+                                output.truncate(0)
+                                output.seek(0)
+                                preview_drift = True
+                                with self.assertRaisesRegex(SystemExit, "Restore preflight not confirmed"):
+                                    RESTORE["main"]()
+                                self.assertEqual(output.getvalue(), "")
+                                preview_drift = False
+                                save(private/"management-ca.pem", files["management-ca.pem"])
+                                preview_peer = True
+                                with self.assertRaisesRegex(SystemExit, "Restore preflight not confirmed"):
+                                    RESTORE["main"]()
+                                self.assertEqual(output.getvalue(), "")
+                                preview_peer = False
+                            self.assertEqual(preflights, [True, True])
+                            self.assertEqual(projection_dispatches, [])
+                            self.assertEqual(effects, [])
+                            self.assertEqual(set(x.name for x in private.iterdir()), set(files))
                             result = apply()
                             self.assertEqual(result["status"], "isolated_restore_healthy")
                             self.assertFalse(result["loginAndDownloadChecked"])

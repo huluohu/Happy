@@ -130,7 +130,7 @@ V9 目录校验最多接受 64 个媒体项、单个 32 MiB、合计 124 MiB，�
 
 选用升级记录中的已核准目标镜像。镜像必须支持成对恢复，且已在同一受信的 Linux Engine 本地可用。另从可信发布清单核对同一提交、同一架构的 Linux 原生 Happy 可执行文件及独立 SHA-256。程序先用它离线核对新密码策略、TLS 和原管理员，再创建容器并写入两处新数据目录。选择从未使用的新项目、空的独立文件目录（`10001:10001`、`0700`）、另一个回环管理端口及不重叠的私有网段。在独立的 `0700` 私有目录准备新的 localhost TLS 证书及私钥、新 CA 和密码策略。执行期间须独占 Docker 与所选路径；除原项目外，不得有其他使用持久挂载的容器。恢复命令须能从宿主机核对实际卷路径；目前仅核对 ext4、XFS 或 tmpfs 的挂载坐标和完整目录，不支持其内再挂载子卷。不应为通过核对而放宽目录权限。
 
-从独立可信记录取得事先核对的原升级意图和原文件摘要，勿从待恢复目录临时推定。在私有终端执行：
+从独立可信记录取得事先核对的原升级意图和原文件摘要，勿从待恢复目录临时推定。先运行以下只读预检，无需输入管理员账号或密码：
 
 ```sh
 python3 -IB docker/paired-restore-hub.py \
@@ -139,7 +139,9 @@ python3 -IB docker/paired-restore-hub.py \
   --project happy-restored --storage-dir /srv/happy-restored-files --private-dir /your/restore-private \
   --native-verifier /trusted/happy --native-verifier-sha256 "$REVIEWED_NATIVE_SHA256" \
   --port 18666 --subnet 172.30.93.0/24 --file-id "$KNOWN_FILE_ID" --file-sha256 "$KNOWN_FILE_SHA256" \
-  --apply-new-restore
+  --check-new-restore
 ```
+
+预检只核对已批准的备份、恢复范围、新 TLS 与密码策略、目标镜像、空目录、端口以及其他容器是否占用持久挂载，不创建卷、不导入文件、不启动服务或写入回执。收到 `isolated_restore_preflight_checked` 后，如果决定恢复，在私有终端使用**相同参数**，仅把 `--check-new-restore` 换成 `--apply-new-restore`。这是一次新的授权，程序会重新核对，不凭预检输出继续。预检没有验证原管理员密码，也不保证后续容器能启动。
 
 ARM64 使用 `--arch arm64`。程序会提示输入原管理员账号密码；旧 TLS、会话、API 及设备授权不随实例启用；恢复后的本地账号仍使用各自原有密码。收到 `isolated_restore_healthy` 后，用独立浏览器配置访问输出的回环地址，信任**新 CA**，以原管理员登录并下载已知文件核对 SHA-256。只有本次命令成功退出并输出该状态，才表示通过了最后一次核对。磁盘上的观察回执仅保留核对记录、阻止重试，不代表恢复成功。程序核对了账号模式和独立文件盘中的原文件字节，并未代替网页登录及下载。中断或报错后保留所有回执及两套数据，**不要重试、手工启动或删除卷**。
