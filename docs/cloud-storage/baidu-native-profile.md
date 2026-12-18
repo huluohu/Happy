@@ -24,7 +24,7 @@
 
 ## systemd 安装版：启用只读
 
-此入口需要单独发行的 [ABI 2 回环 HTTPS 包](../../packaging/native/linux-systemd/README.md#separate-abi-2-loopback-https-candidate)、配套的 `happy-native`、已核准的 systemd 257 或更新版本，以及已停妥并禁用开机启动的普通服务。不改变默认原生包，不另外部署 Happy，也不启用百度上传。
+此入口需要单独发行的 [ABI 2 回环 HTTPS 包](../native-linux-systemd.md#在浏览器登录-linux-https-候选版)、配套的 `happy-native`、已核准的 systemd 257 或更新版本，以及已停妥并禁用开机启动的普通服务。不改变默认原生包，不另外部署 Happy，也不启用百度上传。
 
 由本机管理员在 `/etc/happy/credentials/baidu/` 放置 `profile.json` 和 `app-key`。两文件须为 root:root、0600 的普通文件，不能是链接；配置只含 `version: 1`、`clientId`、`folder` 和与百度登记完全相同的 `callback`，不含 `clientSecretFile` 或上传记录。应用密钥只写入 `app-key`，不要放进命令行或应用数据备份。
 
