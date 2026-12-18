@@ -22,6 +22,7 @@ type session struct {
 type Server struct {
 	dsm              *dsmReadback
 	regionalStorage  map[string]regionalStorageProvider
+	managedBaidu     *managedBaiduSelection // set only during authorized native startup
 	oneDriveUpload   *onedrive.UploadWorkflow
 	oneDrive         *onedrive.Connection
 	oneDriveControls chan struct{}

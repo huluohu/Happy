@@ -11,6 +11,7 @@ import (
 	"happy.local/happy/internal/dockermanager"
 	"happy.local/happy/internal/localai"
 	"happy.local/happy/internal/server"
+	"happy.local/happy/packaging/native/linux-systemd/bootstrap"
 	"happy.local/happy/web"
 	"io"
 	"io/fs"
@@ -134,6 +135,33 @@ func savedSMBPortReservations(port int, management, challenge string) ([]int, er
 }
 
 func run() error {
+	const selectedCommand = "baidu-managed-start"
+	if !slices.Contains(os.Args[1:], selectedCommand) {
+		return runWithNativeBaidu(nil)
+	}
+	if len(os.Args) != 2 || os.Args[1] != selectedCommand {
+		return fmt.Errorf("baidu_managed_start_refused")
+	}
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "HAPPY_BAIDU_NETDISK_") {
+			return fmt.Errorf("baidu_managed_start_refused")
+		}
+	}
+	p, err := bootstrap.ReadBaiduManagedForProduct(context.Background())
+	if err != nil {
+		return fmt.Errorf("baidu_managed_start_refused")
+	}
+	// Change the Go argument slice, not the original kernel cmdline.
+	// The systemd observer therefore checks exactly the selected subcommand.
+	saved := os.Args
+	defer func() { os.Args = saved }()
+	os.Args = []string{os.Args[0], "-listen", "127.0.0.1:16666", "-data", "/var/lib/happy",
+		"-password-policy", "/var/lib/happy/password-policy.json", "--management-origin", "https://127.0.0.1:16666",
+		"--management-tls-input", "/var/lib/happy/management-tls.json", "--management-trust-ca"}
+	return runWithNativeBaidu(&p)
+}
+
+func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	if len(os.Args) > 1 && os.Args[1] == folderInspectCommand {
 		return runFolderEnrollmentInspect(os.Args[2:], os.Stdout)
 	}
@@ -1477,6 +1505,12 @@ func run() error {
 
 	if e = configureRegionalStorageStartup(h, managementTLS != nil && mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork), googleComposeUploadAdmission(*listen, *containerBind, *managementNetwork, *managementOrigin, *managementTLSInput, managementTLS != nil), *data, *baiduProfile, *baiduRelay, *baiduManualPin, *baiduComposeSync); e != nil {
 		return e
+	}
+	if managed != nil {
+		if managementTLS == nil || !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) ||
+			h.ConfigureRegionalManagedBaiduReadonly(*managed) != nil {
+			return fmt.Errorf("baidu_managed_start_refused")
+		}
 	}
 	h.ConfigureMCPNativeLocal(mcpNativeAvailable(*listen, l.Addr().String(), *containerBind, *managementNetwork, managementTLS != nil))
 	h.ConfigureMCPNativeOwnerOff(mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork))

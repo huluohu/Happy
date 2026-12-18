@@ -15,13 +15,25 @@ import (
 
 // Only public release/activation files and this service UID's own data are read.
 // This type never constructs linuxHost/ownedCustody or opens the controller lock.
-type linuxServiceReader struct{ fs *linuxFS }
+type linuxServiceReader struct {
+	fs         *linuxFS
+	renderUnit func(Release, Owner) ([]byte, error)
+	product    bool
+}
 
 func NewServiceReader() (ServiceReader, error) {
+	return newServiceReader(RenderUnit)
+}
+
+func NewBaiduManagedServiceReader() (ServiceReader, error) {
+	return newServiceReader(renderBaiduManagedOptInUnit)
+}
+
+func newServiceReader(render func(Release, Owner) ([]byte, error)) (ServiceReader, error) {
 	if os.Geteuid() == 0 || os.Getegid() == 0 || os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
 		return nil, errors.New("nonroot_service_required")
 	}
-	return &linuxServiceReader{fs: &linuxFS{paths: ProductionPaths(), owner: Owner{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}, anchors: map[string]ObjectIdentity{}}}, nil
+	return &linuxServiceReader{fs: &linuxFS{paths: ProductionPaths(), owner: Owner{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}, anchors: map[string]ObjectIdentity{}}, renderUnit: render}, nil
 }
 func (s *linuxServiceReader) ReadActivation(ctx context.Context) (Activation, error) {
 	var a Activation
@@ -114,7 +126,7 @@ func (s *linuxServiceReader) VerifySelected(ctx context.Context, a Activation) (
 	if r.ID != a.ReleaseID || r.BinarySHA256 != a.BinarySHA256 || r.HelperSHA256 != a.HelperSHA256 {
 		return zero, errors.New("selected_release_mismatch")
 	}
-	f, _, e := verifyProgram(s.fs, r, "happy")
+	f, product, e := verifyProgram(s.fs, r, "happy")
 	if e != nil {
 		return zero, e
 	}
@@ -124,15 +136,19 @@ func (s *linuxServiceReader) VerifySelected(ctx context.Context, a Activation) (
 		return zero, e
 	}
 	helper.Close()
+	wantSHA := a.HelperSHA256
+	if s.product {
+		id, wantSHA = product, a.BinarySHA256
+	}
 	own, hash, e := selfExecutable()
-	if e != nil || !sameObject(own, id) || hash != a.HelperSHA256 {
-		return zero, errors.New("selected_helper_not_self")
+	if e != nil || !sameObject(own, id) || hash != wantSHA {
+		return zero, errors.New("selected_executable_not_self")
 	}
 	unit, e := readBounded(s.fs, ProductionPaths().Unit, 64<<10)
 	if e != nil {
 		return zero, e
 	}
-	expected, e := RenderUnit(r, Owner{UID: a.UID, GID: a.GID})
+	expected, e := s.renderUnit(r, Owner{UID: a.UID, GID: a.GID})
 	if e != nil {
 		return zero, e
 	}

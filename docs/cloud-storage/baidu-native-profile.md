@@ -1,8 +1,8 @@
 # 百度网盘原生启用、只读试用与退回
 
-仅适用于在 Linux 便携包中直接运行 `happy`，并在同一台设备用系统浏览器完成百度官方目录授权。Linux systemd 安装器没有启用此配置的受管入口。原生 Happy 须绑定明确的 IPv4 回环地址，用 HTTPS 管理并已经登记本机管理员。正式使用需有百度审核通过的自有应用，按 [百度 SDK](https://github.com/baidu-netdisk/baidu-drive-sdk-go/blob/343069e9af8fef055da425b513cbbde6dcd99086/README.md#认证-auth) 登记完全一致的回环回调。不适用于不在同一设备的远程浏览器、把回调端口对局域网公开、普通容器公开回调或复制凭据。
+本页介绍 Linux 便携版及可选的 systemd 只读入口。两者都要求在运行 Happy 的同一台设备上用浏览器完成百度官方目录授权。Happy 须使用回环 HTTPS 管理，并已登记本机管理员。正式使用需有百度审核通过的自有应用，按 [百度 SDK](https://github.com/baidu-netdisk/baidu-drive-sdk-go/blob/343069e9af8fef055da425b513cbbde6dcd99086/README.md#认证-auth) 登记完全一致的回环回调。不适用于不在同一设备的远程浏览器、把回调端口对局域网公开、普通容器公开回调或复制凭据。
 
-## 首次启用
+## 便携版首次启用
 
 原生部署不必新增卷。可在既有持久盘上给 Happy 数据、百度私有配置和上传记录各用一个互不包含的目录。管理台负责目录授权、配对及任务；应用注册和私有密钥仍需在首次启用时提供，不能在管理台录入。重启后即使仍使用原配置，也不会继续之前待确认的回调或自动启动定时任务。
 
@@ -21,6 +21,40 @@
 
 3. 保持原有的原生 HTTPS 参数、服务账号和数据目录，只给 Happy 增加 `--baidu-profile=/path/to/private/baidu.json`。不要再设置旧的 `HAPPY_BAIDU_NETDISK_*` 接入环境变量。回调端口必须与管理台不同，并在开始授权时可用。不应把旧实例和新实例同时跑在相同目录上。
 4. 用原管理员登录，在同机浏览器选「准备目录授权」。到百度选择与配置完全一致的专用目录，然后回到 Happy 点「授权后完成连接」。如果在授权前刷新页面，原登录会话可以重新打开仍有效的授权链接，无需重新准备。Happy 在收到有效回调后立即关闭本机回调端口，不会在浏览器收到回执时就交换凭据。先验可独立核对字节的文件，再按需启用[定时导入](baidu-scheduled-import.md)。
+
+## systemd 安装版：启用只读
+
+此入口需要单独发行的 [ABI 2 回环 HTTPS 包](../../packaging/native/linux-systemd/README.md#separate-abi-2-loopback-https-candidate)、配套的 `happy-native`、已核准的 systemd 257 或更新版本，以及已停妥并禁用开机启动的普通服务。不改变默认原生包，不另外部署 Happy，也不启用百度上传。
+
+由本机管理员在 `/etc/happy/credentials/baidu/` 放置 `profile.json` 和 `app-key`。两文件须为 root:root、0600 的普通文件，不能是链接；配置只含 `version: 1`、`clientId`、`folder` 和与百度登记完全相同的 `callback`，不含 `clientSecretFile` 或上传记录。应用密钥只写入 `app-key`，不要放进命令行或应用数据备份。
+
+在本机用已独立核准的 systemd 程序摘要和运行资格摘要生成申请。以下操作不启动 Happy，也不交换百度授权：
+
+~~~sh
+umask 077
+happy-native review-baidu-readonly --manager-sha256 "$MANAGER_SHA256" \
+  --qualification-sha256 "$QUALIFICATION_SHA256" > approval.json
+~~~
+
+在独立审核的环境中核对申请，用已信任的 Ed25519 签名者对 `signing-input.bin` 签名。Happy 不读签名私钥。用该签名者的公钥和签名原始字节的小写十六进制值生成审核包：
+
+~~~sh
+happy-native baidu-review-signing-input < approval.json > signing-input.bin
+# 由审核者签名 signing-input.bin，得到原始签名字节。
+happy-native pack-baidu-readonly-review --public-key "$ISSUER_PUBLIC_KEY_HEX" \
+  --signature "$SIGNATURE_HEX" < approval.json > approved-review.json
+~~~
+
+在原本机分别核对完整审核包的 SHA-256，以及从独立可信记录取得的签名公开密钥**原始 32 字节**的 SHA-256。将核对过的值传给下列命令，不从收到的审核包自取信任依据：
+
+~~~sh
+happy-native provision-baidu-readonly --bundle-sha256 "$REVIEW_BUNDLE_SHA256" \
+  --signer-sha256 "$ISSUER_SHA256" < approved-review.json
+happy-native select-baidu-readonly
+happy-native start-baidu-managed
+~~~
+
+导入证据、切换服务和启动是三个独立动作。导入不会覆盖其他审核，只有同一份审核可以补完中断的导入。启动后，在同机 Happy 面板里完成目录授权。要回到普通服务，依次执行 `happy-native stop-baidu-managed`、`happy-native disable-baidu-readonly`；回退后服务保持停止，原数据不变。
 
 ## 可选启用上传
 

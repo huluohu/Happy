@@ -5,13 +5,17 @@ import "errors"
 // These pure checks are shared by real Linux manager execution and boundary
 // tests. Passing them never substitutes for descriptor durability or live health.
 func validateExecutableManager(action ManagerAction, tx Transaction, a Activation, r InstallationReceipt, s HostSnapshot) error {
+	return validateExecutableManagerWithUnit(action, tx, a, r, s, validateOwnedUnit)
+}
+
+func validateExecutableManagerWithUnit(action ManagerAction, tx Transaction, a Activation, r InstallationReceipt, s HostSnapshot, validateUnit func(UnitSnapshot) error) error {
 	if e := validateTransaction(tx, r.Owner); e != nil {
 		return e
 	}
 	if tx.TerminalStatus != "" || !tx.CandidateMayHaveRun || r.RetainedData || r.Release != tx.SelectedRelease || r.UnitSHA256 != selectedUnitHash(tx) || !matchingActivation(a, tx, r.InstallID) {
 		return errors.New("manager_executable_binding_required")
 	}
-	if e := validateOwnedUnit(s.Unit); e != nil {
+	if e := validateUnit(s.Unit); e != nil {
 		return e
 	}
 	if len(tx.Attempts) == 0 {

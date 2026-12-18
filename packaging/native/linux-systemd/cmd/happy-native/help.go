@@ -49,6 +49,16 @@ var usage = []struct{ name, args, detail string }{
 	{"backup-app", "", "Back up application data only when stopped and boot-disabled. Mounted user files are excluded."},
 	{"check-app-backup", "--backup-id ID --receipt-sha256 SHA256", "Reverify one existing application-only backup with its independently retained receipt hash, while already stopped. No restore, start, repair or user-file verification."},
 	{"service-check", "", "Read-only admission check for the configured service account."},
+	{"review-baidu-readonly", "--manager-sha256 SHA256 --qualification-sha256 SHA256", "Write canonical unsigned approval JSON for independent review of a stopped Baidu configuration. Keep it private. Does not sign, install or start Happy."},
+	{"baidu-review-signing-input", "", "Read canonical approval JSON on standard input and write binary input for the independent signer. Does not sign or access a service."},
+	{"pack-baidu-readonly-review", "--public-key HEX --signature HEX", "Verify the independent signature over the approval on standard input and write a canonical review bundle. No private key or service is accessed."},
+	{"provision-baidu-readonly", "--bundle-sha256 SHA256 --signer-sha256 SHA256", "Import an independently signed review bundle from standard input to the stopped installation. Does not start or select the service."},
+	{"select-baidu-readonly", "", "Select an independently approved Baidu read-only configuration on a stopped Linux installation. Does not start Happy."},
+	{"disable-baidu-readonly", "", "Return a stopped Baidu-managed Linux installation to the original service definition. Does not start Happy."},
+	{"start-baidu-managed", "", "Start the already selected and approved Baidu read-only Linux service without enabling automatic startup."},
+	{"stop-baidu-managed", "", "Stop the selected Baidu-managed Linux service. Does not switch service definitions."},
+	{"reconcile-baidu-readonly", "--transaction ID --action check|rollback", "Check the exact Baidu service-definition transaction or roll it back. Does not start Happy."},
+	{"baidu-managed-service-check", "", "Read-only admission check for the selected Baidu-managed Linux service. Does not change its state."},
 	{"bundle", "--inventory FILE --release-id ID --release-sequence N --out FILE", "Build and verify an archive without installing it. Output must not exist."},
 }
 

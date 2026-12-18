@@ -268,6 +268,10 @@ func (h *linuxHost) Observe(ctx context.Context) (HostSnapshot, error) {
 	return s, nil
 }
 
+func managerOwnsUnitContent(observed, chosen string, pending bool, prior string) bool {
+	return chosen != "" && (observed == chosen || pending && observed == prior)
+}
+
 // Only owned enablement at the fixed target is accepted. Every other matching
 // link, alias, transient/vendor definition and drop-in is an ownership conflict.
 // A ready gate plus its archived transaction must account for the boot intent.
@@ -320,7 +324,7 @@ func (h *linuxHost) verifyUnitFiles(u UnitSnapshot) error {
 	}
 	if b, e := readBounded(fs, p.Unit, 64<<10); e == nil {
 		sum := digest(b)
-		if expected == "" || sum != expected && (!hasTx || sum != tx.OldUnitSHA256) {
+		if !managerOwnsUnitContent(sum, expected, hasTx, tx.OldUnitSHA256) {
 			return errors.New("unit_content_not_owned")
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -376,6 +380,13 @@ func (h *linuxHost) verifyUnitFiles(u UnitSnapshot) error {
 	return nil
 }
 func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnapshot, error) {
+	return h.manager(ctx, action, nil, nil)
+}
+
+func (h *linuxHost) manager(ctx context.Context, action ManagerAction, baidu *baiduRootStartupApproval, stop *baiduStopWitness) (UnitSnapshot, error) {
+	if baidu != nil && action != ManagerStart || stop != nil && action != ManagerStop {
+		return UnitSnapshot{}, errBaiduSelectedStartRefused
+	}
 	if h.active == nil {
 		return UnitSnapshot{}, errors.New("operation_lock_required")
 	}
@@ -441,8 +452,19 @@ func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnap
 		if e = decodeClosed(raw, transactionLimit, &prior); e != nil {
 			return s, e
 		}
-		if e = validateOrdinaryStopIntent(tx, a, receipt, prior, s); e != nil {
+		unit := validateOwnedUnit
+		if stop != nil {
+			unit = validateBaiduSelectedUnit
+		}
+		if e = validateStopIntentWithUnit(tx, a, receipt, prior, s, unit); e != nil {
 			return s, e
+		}
+		if stop != nil {
+			r, e := h.active.VerifyRelease(receipt.Release)
+			if e != nil || verifyBaiduSelectedInstalledUnit(h.active, r, tx.Owner, receipt.UnitSHA256) != nil ||
+				!h.sameBaiduStopTarget(ctx, *stop, r, tx.Owner) {
+				return s, errBaiduSelectedStartRefused
+			}
 		}
 	} else if action == ManagerStart || action == ManagerEnable {
 		var receipt InstallationReceipt
@@ -453,15 +475,23 @@ func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnap
 		if e != nil {
 			return s, e
 		}
-		if e = validateExecutableManager(action, tx, a, receipt, current); e != nil {
+		unit := validateOwnedUnit
+		if baidu != nil {
+			unit = validateBaiduSelectedUnit
+		}
+		if e = validateExecutableManagerWithUnit(action, tx, a, receipt, current, unit); e != nil {
 			return s, e
 		}
 		r, e := h.active.VerifyRelease(tx.SelectedRelease)
 		if e != nil {
 			return s, e
 		}
-		if e = verifySelectedUnit(h.active, r, tx.Owner, selectedUnitHash(tx)); e != nil {
-			return s, e
+		if baidu == nil {
+			if e = verifySelectedUnit(h.active, r, tx.Owner, selectedUnitHash(tx)); e != nil {
+				return s, e
+			}
+		} else if selected, e := h.active.readBaiduSelectedStartApproval(r, a, tx, receipt); e != nil || selected != *baidu {
+			return s, errBaiduSelectedStartRefused
 		}
 		if action == ManagerStart && h.active.state != nil {
 			return s, errors.New("state_lock_must_be_released_before_start")
@@ -474,8 +504,17 @@ func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnap
 				return current.Unit, nil
 			}
 		}
-		if e = h.verifyLoadedDefinition(ctx, r, tx.Owner); e != nil {
-			return s, e
+		if baidu == nil {
+			if e = h.verifyLoadedDefinition(ctx, r, tx.Owner); e != nil {
+				return s, e
+			}
+		} else {
+			if e = h.verifyBaiduSelectedLoadedDefinition(ctx, r, tx.Owner, a, current, *baidu); e != nil {
+				return s, e
+			}
+			if selected, e := h.active.readBaiduSelectedStartApproval(r, a, tx, receipt); e != nil || selected != *baidu {
+				return s, errBaiduSelectedStartRefused
+			}
 		}
 	} else if a.State != "blocked" || a.TransactionID != tx.ID {
 		return s, errors.New("blocked_transaction_gate_required")
@@ -503,6 +542,9 @@ func (h *linuxHost) Manager(ctx context.Context, action ManagerAction) (UnitSnap
 	args := []string{command, "happy.service"}
 	if action == ManagerReload {
 		args = []string{"daemon-reload"}
+	}
+	if stop != nil && !h.sameBaiduStopTarget(ctx, *stop, stop.release, tx.Owner) {
+		return s, errBaiduSelectedStartRefused
 	}
 	if _, e = h.systemctl(ctx, args...); e != nil {
 		return UnitSnapshot{}, managerMutationError(e)

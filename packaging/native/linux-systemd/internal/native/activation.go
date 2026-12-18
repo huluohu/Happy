@@ -75,7 +75,7 @@ func setGate(c Custody, tx *Transaction, installID, boot, state string) error {
 	tx.GateState = state
 	return nil
 }
-func authorizeAndStart(ctx context.Context, h ControllerHost, c Custody, tx *Transaction, installID string, r Release, boot string, lease io.Closer) error {
+func dispatchStartIntent(c Custody, tx *Transaction, installID, boot string, lease io.Closer) error {
 	// The private bit is irreversible, including the public-gate-before-command gap.
 	tx.CandidateMayHaveRun = true
 	tx.Phase = "candidate_may_have_run"
@@ -92,6 +92,13 @@ func authorizeAndStart(ctx context.Context, h ControllerHost, c Custody, tx *Tra
 	}
 	if e := lease.Close(); e != nil {
 		return uncertainOutcome(e)
+	}
+	return nil
+}
+
+func authorizeAndStart(ctx context.Context, h ControllerHost, c Custody, tx *Transaction, installID string, r Release, boot string, lease io.Closer) error {
+	if e := dispatchStartIntent(c, tx, installID, boot, lease); e != nil {
+		return e
 	}
 	if _, e := h.Manager(ctx, ManagerStart); e != nil {
 		return e
@@ -112,13 +119,17 @@ func verifyManagementReady(ctx context.Context, h ControllerHost, r Release, o O
 }
 
 func observeManagementReady(ctx context.Context, h ControllerHost, r Release, o Owner, u UnitSnapshot) (ProcessTuple, error) {
-	if e := validateOwnedUnit(u); e != nil {
+	return observeManagementReadyWith(ctx, r, o, u, validateOwnedUnit, h.HealthAndOwnership)
+}
+
+func observeManagementReadyWith(ctx context.Context, r Release, o Owner, u UnitSnapshot, unit func(UnitSnapshot) error, healthProbe func(context.Context, Release, Owner) (ProcessHealth, error)) (ProcessTuple, error) {
+	if e := unit(u); e != nil {
 		return ProcessTuple{}, e
 	}
 	if u.MainPID == 0 || u.ActiveState != "active" || u.SubState != "running" || u.Job != "" {
 		return ProcessTuple{}, errors.New("management_not_ready")
 	}
-	health, e := h.HealthAndOwnership(ctx, r, o)
+	health, e := healthProbe(ctx, r, o)
 	if e != nil {
 		return ProcessTuple{}, e
 	}

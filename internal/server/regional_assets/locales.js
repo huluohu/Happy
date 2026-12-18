@@ -79,6 +79,13 @@ translations["lzh-Hant"].push("驗百度應用之號（任填，非密鑰）","�
 translations.en.push("Check Baidu App ID (optional, not the secret)","The App ID, callback, or folder doesn’t match this deployment. Authorization did not start.");
 translations.fr.push("Vérifier l’identifiant de l’application Baidu (facultatif, pas le secret)","L’identifiant, le rappel ou le dossier ne correspond pas à ce déploiement. L’autorisation n’a pas démarré.");
 translations.eo.push("Kontrolu la identigilon de la Baidu-apo (laŭvole, ne la sekreton)","La identigilo, revokadreso aŭ dosierujo ne kongruas kun ĉi tiu deplojo. Rajtigo ne komenciĝis.");
+keys.push("baiduDirectoryClaimInstalled");
+translations["zh-Hans"].push("领用已审核的只读应用并准备授权");
+translations["zh-Hant"].push("選用已審核的唯讀應用程式並準備授權");
+translations["lzh-Hant"].push("領已核唯讀之應用，備其許");
+translations.en.push("Select this approved read-only app and prepare authorization");
+translations.fr.push("Sélectionner l’application approuvée en lecture seule et préparer l’autorisation");
+translations.eo.push("Elekti la aprobitan nurlegan apon kaj prepari rajtigon");
 keys.push("baiduDirectoryReady");
 translations["zh-Hans"].push("已收到百度授权回调。请确认完成连接；尚未连接百度网盘。");
 translations["zh-Hant"].push("已收到百度授權回呼。請確認完成連線；尚未連線至百度網盤。");

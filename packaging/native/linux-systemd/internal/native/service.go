@@ -8,14 +8,20 @@ import (
 	"reflect"
 )
 
-func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
+func Stop(ctx context.Context, h ControllerHost) (Outcome, error) {
+	return stopWithProfile(ctx, h, validateOwnedUnit, RenderUnit, nil)
+}
+
+type stopDispatchPreparation func(context.Context, HostSnapshot, Custody, Release, Owner) (func(context.Context) error, error)
+
+func stopWithProfile(ctx context.Context, h ControllerHost, validUnit func(UnitSnapshot) error, render func(Release, Owner) ([]byte, error), prepare stopDispatchPreparation) (out Outcome, err error) {
 	out = outcome("stop", "refused", "")
 	defer func() { classifyUnknownOutcome(&out, err) }()
 	s, e := h.Observe(ctx)
 	if e != nil {
 		return out, e
 	}
-	if e = validateOwnedUnit(s.Unit); e != nil {
+	if e = validUnit(s.Unit); e != nil {
 		return out, e
 	}
 	owner := Owner{Name: s.Account.Name, UID: s.Account.UID, GID: s.Account.GID}
@@ -40,7 +46,7 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if e != nil {
 		return out, e
 	}
-	if e = validateOwnedUnit(s.Unit); e != nil {
+	if e = validUnit(s.Unit); e != nil {
 		return out, e
 	}
 	if e = validateAccount(owner, s.Account); e != nil {
@@ -77,11 +83,11 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if e != nil {
 		return out, e
 	}
-	raw, e := RenderUnit(r, owner)
+	raw, e := render(r, owner)
 	if e != nil || digest(raw) != a.UnitSHA256 {
 		return out, errors.New("selected_unit_mismatch")
 	}
-	if prior.Operation == "install" && prior.TerminalStatus == "installed_initialization_required" {
+	if prepare == nil && prior.Operation == "install" && prior.TerminalStatus == "installed_initialization_required" {
 		alreadyStopped, e := freshLocklessStop(ctx, h, c, s, r, receipt, prior)
 		if e != nil {
 			out.Code = "fresh_stop_not_verified"
@@ -92,6 +98,17 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 			out.StopStatus = "verified_stopped"
 			out.RequiresInitialization = true
 			return out, nil
+		}
+	}
+	dispatch := func(ctx context.Context) error { _, e := h.Manager(ctx, ManagerStop); return e }
+	if prepare != nil {
+		actual, e := c.ReadUnit()
+		if e != nil || !reflect.DeepEqual(actual, raw) {
+			return out, errors.New("selected_unit_mismatch")
+		}
+		dispatch, e = prepare(ctx, s, c, r, owner)
+		if e != nil {
+			return out, e
 		}
 	}
 	id, e := randomID()
@@ -116,11 +133,11 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	out.AllowedActions = []SettlementAction{StopSelected, LeaveStopped}
 	// Ordinary stop does not change boot links or the existing activation bytes.
 	// The previous terminal transaction remains the ready/selected provenance.
-	if e = validateOrdinaryStopIntent(tx, a, receipt, prior, s.Unit); e != nil {
+	if e = validateStopIntentWithUnit(tx, a, receipt, prior, s.Unit, validUnit); e != nil {
 		return out, e
 	}
 	// Never replay an unknown stop and never escalate to SIGKILL.
-	if _, e = h.Manager(ctx, ManagerStop); e != nil {
+	if e = dispatch(ctx); e != nil {
 		return out, e
 	}
 	stopped, e := h.Observe(ctx)
@@ -130,7 +147,7 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if e = validateStoppedObservation(stopped); e != nil {
 		return out, e
 	}
-	if e = validateOwnedUnit(stopped.Unit); e != nil {
+	if e = validUnit(stopped.Unit); e != nil {
 		return out, e
 	}
 	if (stopped.Unit.UnitFileState == "enabled") != tx.DesiredBoot {
@@ -154,7 +171,7 @@ func Stop(ctx context.Context, h ControllerHost) (out Outcome, err error) {
 	if e = validateStoppedObservation(stopped); e != nil {
 		return out, e
 	}
-	if e = validateOwnedUnit(stopped.Unit); e != nil {
+	if e = validUnit(stopped.Unit); e != nil {
 		return out, e
 	}
 	if (stopped.Unit.UnitFileState == "enabled") != tx.DesiredBoot {
@@ -271,10 +288,13 @@ func validateEstablishedActivation(r InstallationReceipt, a Activation, prior Tr
 	return nil
 }
 func validateOrdinaryStopIntent(tx Transaction, a Activation, r InstallationReceipt, prior Transaction, u UnitSnapshot) error {
+	return validateStopIntentWithUnit(tx, a, r, prior, u, validateOwnedUnit)
+}
+func validateStopIntentWithUnit(tx Transaction, a Activation, r InstallationReceipt, prior Transaction, u UnitSnapshot, valid func(UnitSnapshot) error) error {
 	if e := validateEstablishedActivation(r, a, prior); e != nil {
 		return e
 	}
-	if e := validateOwnedUnit(u); e != nil {
+	if e := valid(u); e != nil {
 		return e
 	}
 	if tx.Operation != "stop" || tx.Phase != "stop_intent" || tx.TerminalStatus != "" || !validID(tx.ID) || tx.ID == a.TransactionID || tx.Owner != r.Owner || tx.SelectedRelease != r.Release || tx.OldRelease != r.Release || tx.NewRelease != r.Release || tx.OldUnitSHA256 != r.UnitSHA256 || tx.NewUnitSHA256 != r.UnitSHA256 || tx.CandidateMayHaveRun != a.CandidateMayHaveRun || tx.GateState != a.State || tx.DesiredBoot != (u.UnitFileState == "enabled") {

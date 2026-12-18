@@ -17,6 +17,23 @@ func validateLoadedDefinition(raw []byte, r Release, o Owner) error {
 }
 
 func validateLoadedDefinitionWithTypedEnvironmentFiles(raw []byte, r Release, o Owner, typed func() ([]byte, error)) error {
+	var proof func() error
+	if typed != nil {
+		proof = func() error {
+			raw, err := typed()
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(raw, []byte("a(sb) 0\n")) {
+				return errors.New("manager_environment_files_not_proven_empty")
+			}
+			return nil
+		}
+	}
+	return validateLoadedDefinitionWithFixedCommands(raw, o, strings.Join(serviceArguments(r), " "), r.Directory+"/happy-native service-check", proof)
+}
+
+func validateLoadedDefinitionWithFixedCommands(raw []byte, o Owner, start, precheck string, typed func() error) error {
 	if len(raw) > 64<<10 || strings.ContainsAny(string(raw), "\x00\r") {
 		return errors.New("manager_definition_invalid")
 	}
@@ -45,7 +62,7 @@ func validateLoadedDefinitionWithTypedEnvironmentFiles(raw []byte, r Release, o 
 			return errors.New("manager_definition_mismatch")
 		}
 	}
-	for name, argv := range map[string]string{"ExecStart": strings.Join(serviceArguments(r), " "), "ExecStartPre": r.Directory + "/happy-native service-check"} {
+	for name, argv := range map[string]string{"ExecStart": start, "ExecStartPre": precheck} {
 		text := values[name]
 		if !strings.HasPrefix(text, "{ ") || !strings.HasSuffix(text, " }") {
 			return errors.New("manager_exec_invalid")
@@ -81,12 +98,8 @@ func validateLoadedDefinitionWithTypedEnvironmentFiles(raw []byte, r Release, o 
 	// An omitted row alone never authorizes execution. The fixed unit's
 	// lossless D-Bus value must positively be the empty array of tuples.
 	if !filesReported {
-		proof, e := typed()
-		if e != nil {
-			return e
-		}
-		if !bytes.Equal(proof, []byte("a(sb) 0\n")) {
-			return errors.New("manager_environment_files_not_proven_empty")
+		if err := typed(); err != nil {
+			return err
 		}
 	}
 	return nil

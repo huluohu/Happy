@@ -179,7 +179,9 @@ async function scenario(kind){
   let injectFinishStatusFault=false;
   const changedCallback=kind==="cold-app-callback-changed";
   const replacedFinish=kind==="cold-app-finish-review-replaced";
-  const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel||
+  const managedInstalled=kind==="managed-installed"||kind==="managed-installed-missing";
+  const installedSelection="R".repeat(43);
+  const coldConsent=managedInstalled||inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel||
     changedCallback||replacedFinish||!!finishStatusFault||!!finishRecovery, consentPolls=[];
   const initialDirectoryCallback="http://127.0.0.1:36217/baidu-callback";
   let directoryCallback=initialDirectoryCallback;
@@ -537,7 +539,7 @@ async function scenario(kind){
       if(kind==="setup-mode-unknown")return result({code:"baidu_mode_unconfirmed"},409);
       return result({state:"mode_saved",mode:"manual"});
     }
-    case "setup/status":return result(custody?{mode:manualOnly?(kind==="setup-mode-unknown"?"mode-change-unconfirmed":"managed-manual-upload"):"managed-sync",
+    case "setup/status":return result(managedInstalled?{mode:"managed-read-only",directory:true,consent:grant?"connected":awaiting?"pending":"required",settingsEditable:false,writeCustody:"not-applicable"}:custody?{mode:manualOnly?(kind==="setup-mode-unknown"?"mode-change-unconfirmed":"managed-manual-upload"):"managed-sync",
       directory:true,consent:(modeFixture&&!grant)?"required":coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:modeFixture,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
       if(finishLost&&finishRecovery){
@@ -591,6 +593,11 @@ async function scenario(kind){
       if(invalidGrant==="owner")return result({code:"cloud_storage_owner_required"},403);
       if(invalidGrant)return result({available:true,connected:true,authorized:true,directory:true,folder:"/approved"});
       if(plainBaidu)return result({available:true,connected:!!grant,authorized:!!grant,folder:setupFolder,baiduDisconnectRevision:connectionRevision});
+      if(managedInstalled)return result({available:true,connected:!!grant,authorized:!!grant,directory:true,folder:setupFolder,
+        baiduManagedReadonly:true,baiduDirectoryCallback:directoryCallback,
+        ...(grant?{baiduDirectoryGrant:grant,baiduDisconnectRevision:connectionRevision}:awaiting?
+          {awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,...(!callbackReady?{baiduPendingUrl:authorizeURL()}:{})}:
+          kind==="managed-installed-missing"?{}:{baiduInstalledSelection:installedSelection})});
       const response=result({...((disconnecting||handoff||batch||modeFixture)&&grant?{baiduDisconnectRevision:connectionRevision}:{}),
         baiduDirectoryCallback:directoryCallback,
         ...(disconnecting&&awaiting?{awaiting:true,ready:false,baiduDirectoryReview:reviewID}:{}),
@@ -635,6 +642,7 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(managedInstalled&&grant)return result({coverage:"authorized-subset",entries});
       if(guarded&&outcome.startsWith("leave")){
         if(outcome==="leaveGrant"||outcome==="leaveFolder"){
           grant=grantB;
@@ -948,7 +956,7 @@ async function scenario(kind){
         assert.deepEqual(request,{folder:setupFolder,callback:initialDirectoryCallback});
         return result({code:"baidu_setup_profile_changed"},412);
       }
-      assert.deepEqual(request,{folder:setupFolder,callback:directoryCallback});
+      assert.deepEqual(request,{folder:setupFolder,callback:directoryCallback,...(managedInstalled?{installedSelection}:{})});
       awaiting=true;
       if(++begins===2)reviewID="d".repeat(43);
       return result({folder:setupFolder,url:authorizeURL(),baiduDirectoryReview:reviewID});
@@ -975,7 +983,8 @@ async function scenario(kind){
       grant=reviewID;
       awaiting=false;
       return result({available:true,authorized:true,connected:true,directory:true,folder:setupFolder,
-        baiduDirectoryCallback:directoryCallback,baiduDirectoryGrant:grant,baiduScheduleUpload:true});
+        baiduDirectoryCallback:directoryCallback,baiduDirectoryGrant:grant,...(managedInstalled?
+          {baiduManagedReadonly:true,baiduDisconnectRevision:connectionRevision}:{baiduScheduleUpload:true})});
     case "schedule/start":{
       const payload=JSON.parse(init.body);
       inboundRequests.push(payload);
@@ -3725,6 +3734,29 @@ async function scenario(kind){
     assert.deepEqual(unexpected,[]);
     return;
   }
+  if(managedInstalled){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const control=name=>pane.querySelector("[data-baidu-directory-"+name+"]");
+    if(kind==="managed-installed-missing"){
+      assert.equal(control("begin"),null,"no installed revision cannot fall back to old Begin");
+      assert.deepEqual(traces.filter(([,method])=>method==="POST"),[]);
+      return;
+    }
+    assert.match(control("begin").textContent,/领用.*已审核/);
+    await control("begin").click();
+    assert.ok(control("finish").disabled,"callback remains a separate exact confirmation");
+    callbackReady=true;
+    await consentPolls.shift()();
+    await control("finish").click();
+    await pane.querySelector("[data-action=baidu-browse]").click();
+    assert.equal(pane.querySelector("[data-action=baidu-import-choose]"),null,"readonly selection does not offer local import");
+    assert.ok(pane.querySelector("[data-action=baidu-browse]"));
+    assert.equal(button("start"),null,"readonly selection does not offer schedules");
+    assert.deepEqual(traces.filter(([,method])=>method==="POST").map(([route])=>route.split("/baidu/")[1]),
+      ["directory/begin-reviewed","directory/finish"]);
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(coldConsent){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const control=name=>pane.querySelector("[data-baidu-directory-"+name+"]");
@@ -4962,6 +4994,8 @@ test("Baidu partial scheduled receipt preserves verified upload and never retrie
     ]},
 }));
 
+test("Baidu owner claims only the installed read-only application from the actual page",()=>scenario("managed-installed"));
+test("Baidu installed selection never uses old Begin without the exact revision",()=>scenario("managed-installed-missing"));
 test("Baidu cold archived pair needs fresh explicit consent then a new manual start review",()=>scenario("cold-app-consent"));
 test("Baidu cold Begin refuses a changed registered callback before a new explicit review",()=>scenario("cold-app-callback-changed"));
 test("Baidu cold Finish cannot consume a replacement ready review",()=>scenario("cold-app-finish-review-replaced"));

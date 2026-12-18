@@ -3109,6 +3109,8 @@
         const response=disconnectedStatus?null:await req(provider,"status");
         const s=disconnectedStatus||await response.json();
         if (paintID!==paintRequest) return;
+        const installedBaidu=provider==="baidu"&&s?.baiduManagedReadonly===true;
+        if(provider==="baidu"&&s&&Object.hasOwn(s,"baiduManagedReadonly")&&!installedBaidu)throw Error();
         if(cold){
           if(cold.ticket!==setupRequest||cold.previous!==displayedColdPair||pendingLocalStop)return;
           if(response.redirected||response.status!==200||coldPairScope(s)?.folder!==cold.previous.folder){
@@ -3147,11 +3149,12 @@
           reloadBaiduActions?.remove();
           reloadBaiduActions=null;
           displayedBaiduUpload=s.connected===true?s.baiduUpload===true:null;
-          displayedColdPair=coldPairScope(s);
+          displayedColdPair=installedBaidu?null:coldPairScope(s);
           openBaiduScheduleCheck=null;
           baiduManualFillScope=null;
           if(s.connected)baiduConsentNotice="";
-          scheduleView(s);uploadScheduleView(s);pairScheduleView(s);
+          const scheduleState=installedBaidu?{}:s;
+          scheduleView(scheduleState);uploadScheduleView(scheduleState);pairScheduleView(scheduleState);
         }
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
         if(open115){bindReceipts115(s);device115Mode=s.official115Device===true;scheduleView(s);}
@@ -3195,12 +3198,18 @@
             }
             if(typeof s.baiduDirectoryCallback!=="string" || !s.baiduDirectoryCallback || typeof s.folder!=="string" || !s.folder)throw Error();
             add(actions,"p",t("baiduDirectoryCallback")+" "+s.baiduDirectoryCallback);
+            const selection=s.baiduInstalledSelection;
+            if(installedBaidu&&(typeof selection!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(selection))){
+              report(t("baiduSetupUnavailable"));
+              button(actions,t("baiduSetupReload"),()=>paint());
+              return;
+            }
             const appLabel=add(actions,"label",t("baiduDirectoryAppReview")+" ");
             const appInput=add(appLabel,"input");
             appInput.type="text";appInput.maxLength=192;appInput.autocomplete="off";appInput.spellcheck=false;
             appInput.dataset.baiduDirectoryAppReview="";
             let preparing=false;
-            const begin=button(actions,t("baiduDirectoryBegin"),async()=>{
+            const begin=button(actions,t(installedBaidu?"baiduDirectoryClaimInstalled":"baiduDirectoryBegin"),async()=>{
               if(!begin.isConnected||preparing)return;
               preparing=true;
               begin.disabled=true;
@@ -3208,6 +3217,7 @@
               displayedColdPair=null;
               reloadBaiduActions?.remove();
               const input={folder:s.folder,callback:s.baiduDirectoryCallback};
+              if(installedBaidu)input.installedSelection=selection;
               if(appInput.value!=="")input.appId=appInput.value;
               appInput.value="";
               appInput.disabled=true;
@@ -3216,8 +3226,9 @@
                 if(!begin.isConnected)return;
                 if(old)displayedColdPair={...old};
                 if(error.changedBaiduSetup===true){
+                  if(installedBaidu)await paint(); // Read current local proof; never retry Begin.
+                  else {preparing=false;begin.disabled=false;appInput.disabled=false;}
                   report(t("baiduDirectoryAppMismatch"));
-                  preparing=false;begin.disabled=false;appInput.disabled=false;
                   return;
                 }
                 // A lost response might still have opened the callback. Read
@@ -3249,6 +3260,7 @@
             const ownsConsentControl=()=>paintID===paintRequest&&finish.isConnected;
             const exactFinish=(reply,current)=>reply.status===200&&!reply.redirected&&
               current?.available===true&&current.directory===true&&current.connected===true&&current.authorized===true&&
+              (!installedBaidu||current.baiduManagedReadonly===true)&&
               (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
               current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===review&&
               current.folder===s.folder&&current.baiduDirectoryCallback===s.baiduDirectoryCallback;
@@ -3296,7 +3308,7 @@
                 // Only an exact pending and ready local observation can
                 // authorize this click to dispatch the one-shot exchange.
                 if(checked.status!==200||checked.redirected||current?.available!==true||current.directory!==true||
-                   typeof current.connected!=="boolean"||
+                   (installedBaidu&&current.baiduManagedReadonly!==true)||typeof current.connected!=="boolean"||
                    (current.awaiting!==undefined&&typeof current.awaiting!=="boolean")||
                    (current.ready!==undefined&&typeof current.ready!=="boolean")||
                    (current.ready===true&&(current.awaiting!==true||current.connected))){
@@ -3757,7 +3769,7 @@
           });
           recover.dataset[action]="";
         };
-        if (provider === "baidu" && s.directory) {
+        if (provider === "baidu" && s.directory && !installedBaidu) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
             openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus,source,state)=>{
@@ -4580,7 +4592,7 @@
                   else selected.delete(file.id);
                   updateSelection();
                 });
-                if (provider === "baidu") button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
+                if (provider === "baidu" && !installedBaidu) button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
                   check:checkAttachment,
                   review:importReview
                 })).dataset.action="baidu-import-choose";
@@ -4709,7 +4721,7 @@
                 updateSelection();
               }
             });
-            if (provider==="baidu" || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
+            if ((provider==="baidu"&&!installedBaidu) || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
               if(provider==="google"){batchScope=add(exportPanel,"p",t("googleBatchScope")); batchScope.hidden=true;}
               batchButton=button(exportPanel,t("batchOpen"),
                 ()=>(!baiduImports||attachmentCurrent())&&renderCloudBatch("root",[],[...selected.values()],generation,null,{review:importReview}));

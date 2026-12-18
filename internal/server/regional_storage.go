@@ -157,6 +157,14 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := s.regionalStorage[provider]
+	var installed *managedBaiduSelection
+	if provider == "baidu" {
+		installed = s.managedBaidu
+		if installed != nil && !managedBaiduRoute(action) {
+			problem(w, http.StatusNotFound, "cloud_storage_unavailable")
+			return
+		}
+	}
 	if provider == "baidu" && action == "setup/mode" {
 		s.regionalBaiduSetMode(w, r, p, c)
 		return
@@ -188,7 +196,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, cloudstorage.BrowserStatus{})
 			return
 		}
-		write(w, 200, c.Status(p.Session))
+		writeRegionalBaiduSelectionStatus(w, c, p.Session, installed)
 		return
 	}
 	if c == nil {
@@ -516,11 +524,16 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		var in struct {
-			Folder   string  `json:"folder"`
-			Callback string  `json:"callback"`
-			AppID    *string `json:"appId"`
+			Folder             string  `json:"folder"`
+			Callback           string  `json:"callback"`
+			AppID              *string `json:"appId"`
+			InstalledSelection *string `json:"installedSelection"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if installed == nil && in.InstalledSelection != nil {
+			problem(w, http.StatusBadRequest, "invalid_input")
 			return
 		}
 		appMatches := in.AppID == nil || profile.MatchesBaiduDirectoryApp(*in.AppID)
@@ -528,7 +541,22 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusPreconditionFailed, "baidu_setup_profile_changed")
 			return
 		}
-		start, err := profile.Begin(p.Session)
+		var start cloudstorage.BrowserStart
+		var err error
+		if installed == nil {
+			start, err = profile.Begin(p.Session)
+		} else {
+			status := http.StatusOK
+			start, err, status = installed.begin(s, r, p, profile, in.InstalledSelection)
+			if status != http.StatusOK {
+				code := "cloud_storage_owner_required"
+				if status == http.StatusPreconditionFailed {
+					code = "baidu_setup_profile_changed"
+				}
+				problem(w, status, code)
+				return
+			}
+		}
 		if !s.regionalAfterProvider(w, r, p, err) {
 			if err == nil {
 				_ = profile.CancelDirectoryReview(p.Session, start.BaiduDirectoryReview)
@@ -556,7 +584,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			e = profile.FinishDirectoryReview(r.Context(), p.Session, input.Review)
 		}
 		if s.regionalAfterProvider(w, r, p, e) {
-			write(w, 200, c.Status(p.Session))
+			writeRegionalBaiduSelectionStatus(w, c, p.Session, installed)
 		}
 	case "begin", "disconnect":
 		if provider == cloudstorage.OfficialAlipanProvider && action == "disconnect" {

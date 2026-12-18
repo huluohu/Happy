@@ -56,6 +56,9 @@ func observeOwned(ctx context.Context, h ControllerHost) (HostSnapshot, Owner, e
 	return s, o, nil
 }
 func established(v OwnedReader, o Owner) (InstallationReceipt, Activation, Release, error) {
+	return establishedWith(v, o, verifySelectedUnit)
+}
+func establishedWith(v OwnedReader, o Owner, verify func(OwnedReader, Release, Owner, string) error) (InstallationReceipt, Activation, Release, error) {
 	var r InstallationReceipt
 	var a Activation
 	var tx Transaction
@@ -79,7 +82,7 @@ func established(v OwnedReader, o Owner) (InstallationReceipt, Activation, Relea
 	if e != nil {
 		return r, a, release, e
 	}
-	if e = verifySelectedUnit(v, release, o, r.UnitSHA256); e != nil {
+	if e = verify(v, release, o, r.UnitSHA256); e != nil {
 		return r, a, release, e
 	}
 	return r, a, release, nil
@@ -99,6 +102,9 @@ func verifySelectedUnit(v OwnedReader, r Release, o Owner, hash string) error {
 	return nil
 }
 func openEstablished(ctx context.Context, h ControllerHost) (Custody, HostSnapshot, InstallationReceipt, Activation, Release, error) {
+	return openEstablishedWith(ctx, h, validateOwnedUnit, verifySelectedUnit)
+}
+func openEstablishedWith(ctx context.Context, h ControllerHost, validUnit func(UnitSnapshot) error, verify func(OwnedReader, Release, Owner, string) error) (Custody, HostSnapshot, InstallationReceipt, Activation, Release, error) {
 	var receipt InstallationReceipt
 	var a Activation
 	var r Release
@@ -106,7 +112,7 @@ func openEstablished(ctx context.Context, h ControllerHost) (Custody, HostSnapsh
 	if e != nil {
 		return nil, s, receipt, a, r, e
 	}
-	if e = validateOwnedUnit(s.Unit); e != nil {
+	if e = validUnit(s.Unit); e != nil {
 		return nil, s, receipt, a, r, e
 	}
 	c, e := h.OpenOwned(ctx, ProductionPaths(), o, ExistingInstall)
@@ -126,10 +132,10 @@ func openEstablished(ctx context.Context, h ControllerHost) (Custody, HostSnapsh
 	if o2 != o {
 		return fail(errors.New("owner_changed"))
 	}
-	if e = validateOwnedUnit(s.Unit); e != nil {
+	if e = validUnit(s.Unit); e != nil {
 		return fail(e)
 	}
-	receipt, a, r, e = established(c, o)
+	receipt, a, r, e = establishedWith(c, o, verify)
 	if e != nil {
 		return fail(e)
 	}

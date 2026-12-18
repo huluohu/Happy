@@ -25,6 +25,10 @@ func namespaceInode(name string) (uint64, error) {
 	return v.Ino, nil
 }
 func (h *linuxHost) processTuple(ctx context.Context, r Release, o Owner) (ProcessTuple, error) {
+	return h.processTupleWith(ctx, r, o, validateOwnedUnit, exactProcessArguments)
+}
+
+func (h *linuxHost) processTupleWith(ctx context.Context, r Release, o Owner, unit func(UnitSnapshot) error, argv func([]byte, Release) bool) (ProcessTuple, error) {
 	var v ProcessTuple
 	if e := ctx.Err(); e != nil {
 		return v, e
@@ -33,7 +37,7 @@ func (h *linuxHost) processTuple(ctx context.Context, r Release, o Owner) (Proce
 	if e != nil {
 		return v, e
 	}
-	if e = validateOwnedUnit(u); e != nil {
+	if e = unit(u); e != nil {
 		return v, e
 	}
 	if u.MainPID == 0 || u.ActiveState != "active" || u.SubState != "running" || u.Job != "" || u.ControlGroup != "/system.slice/happy.service" {
@@ -63,7 +67,7 @@ func (h *linuxHost) processTuple(ctx context.Context, r Release, o Owner) (Proce
 	if e != nil {
 		return v, e
 	}
-	if !exactProcessArguments(args, r) {
+	if !argv(args, r) {
 		return v, errors.New("process_arguments_mismatch")
 	}
 	v.DataPath = ProductionPaths().Data
@@ -203,6 +207,10 @@ func verifySharedExecutableDigest(named, process *os.File, expected ObjectIdenti
 }
 
 func (h *linuxHost) HealthAndOwnership(ctx context.Context, r Release, o Owner) (ProcessHealth, error) {
+	return h.healthAndOwnershipWith(ctx, r, o, h.processTuple)
+}
+
+func (h *linuxHost) healthAndOwnershipWith(ctx context.Context, r Release, o Owner, tuple func(context.Context, Release, Owner) (ProcessTuple, error)) (ProcessHealth, error) {
 	if e := validateRelease(r); e != nil {
 		return ProcessHealth{}, e
 	}
@@ -239,5 +247,5 @@ func (h *linuxHost) HealthAndOwnership(ctx context.Context, r Release, o Owner) 
 			return nil
 		}
 	}
-	return observeReadiness(ctx, r, o, func(ctx context.Context) (ProcessTuple, error) { return h.processTuple(ctx, r, o) }, probe, pause)
+	return observeReadiness(ctx, r, o, func(ctx context.Context) (ProcessTuple, error) { return tuple(ctx, r, o) }, probe, pause)
 }

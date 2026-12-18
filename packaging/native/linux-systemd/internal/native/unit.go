@@ -111,7 +111,17 @@ func oneOf(s string, values ...string) bool {
 	return false
 }
 func validateOwnedUnit(s UnitSnapshot) error {
-	if s.LoadState != "loaded" || s.FragmentPath != ProductionPaths().Unit || len(s.DropInPaths) > 0 || len(s.Triggers) > 0 || len(s.TriggeredBy) > 0 || !oneOf(s.UnitFileState, "enabled", "disabled") {
+	return validateSelectedUnitState(s, "enabled", "disabled")
+}
+
+// An explicitly chosen managed unit has no [Install] target and must never
+// acquire a boot association. This is not an allowed ordinary unit state.
+func validateBaiduSelectedUnit(s UnitSnapshot) error {
+	return validateSelectedUnitState(s, "static")
+}
+
+func validateSelectedUnitState(s UnitSnapshot, states ...string) error {
+	if s.LoadState != "loaded" || s.FragmentPath != ProductionPaths().Unit || len(s.DropInPaths) > 0 || len(s.Triggers) > 0 || len(s.TriggeredBy) > 0 || !oneOf(s.UnitFileState, states...) {
 		return errors.New("unit_not_exclusively_owned")
 	}
 	return nil
