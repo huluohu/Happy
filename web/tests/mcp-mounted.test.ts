@@ -45,6 +45,8 @@ function setup(opts: any = {}) {
   };
   let items: any[] = opts.items ?? [];
   let processId = pid;
+  let issuedCount = 0;
+  let activePlan = plan;
   const host = harness(
     async () => {
       throw Error("unexpected generic API");
@@ -71,6 +73,7 @@ function setup(opts: any = {}) {
   // eslint-disable-next-line prefer-const
   let mounted: any;
   const current = () =>
+    (opts.liveAuthority?.() ?? true) &&
     (mounted?.props.active ?? true) &&
     (mounted?.props.state.canManageMCPGrants ?? opts.owner ?? true)
       ? (mounted?.props.context ?? c)
@@ -103,7 +106,11 @@ function setup(opts: any = {}) {
       };
     if (action === "preview") {
       if (opts.waitPreview) await new Promise((r) => (release = r));
-      return plan;
+      activePlan =
+        opts.secondCredential && issuedCount === 1
+          ? { ...plan, id: "1".repeat(48) }
+          : plan;
+      return activePlan;
     }
     if (action === "cancel") {
       if (opts.cancelFailure) throw Error("cancel response lost");
@@ -112,10 +119,19 @@ function setup(opts: any = {}) {
     if (action === "execute") {
       if (opts.planMissing) throw new APIError("plan_missing");
       if (opts.waitExecute) await new Promise((r) => (release = r));
+      const second = ++issuedCount === 2 && opts.secondCredential;
+      const currentReceipt = second
+        ? {
+            ...receipt,
+            planId: activePlan.id,
+            id: "2".repeat(48),
+            grantId: "3".repeat(48),
+          }
+        : receipt;
       items = [
         {
-          id: grant,
-          planId: id,
+          id: currentReceipt.grantId,
+          planId: currentReceipt.planId,
           names: ["alpha"],
           expires: expiry,
           configVersion: 4,
@@ -123,7 +139,14 @@ function setup(opts: any = {}) {
         },
       ];
       if (opts.lose) throw Error("lost");
-      return { receipt, credential: opts.nullCredential ? null : credential };
+      return {
+        receipt: currentReceipt,
+        credential: opts.nullCredential
+          ? null
+          : second
+            ? opts.secondCredential
+            : credential,
+      };
     }
     if (action === "receipt") {
       if (opts.missing) throw Error("mcp_receipt_missing");
@@ -1667,4 +1690,107 @@ test("a mismatched native MCP snapshot and a stale end-tracking click cannot dis
     x.calls.map((c) => c.action),
     ["list", "preview", "list", "execute", "list", "list", "list"],
   );
+});
+
+test("returning to a visible page retires an expired native credential without waiting for a paused timer", async (t) => {
+  for (const event of ["focus", "pageshow"] as const) {
+    await t.test(event, async (t) => {
+      let wall = 0;
+      class ResumeClock extends Date {
+        static now() {
+          return wall;
+        }
+      }
+      const lifecycle = new EventTarget();
+      const browserWindow = Object.assign(lifecycle, {
+        isSecureContext: true,
+        location: {
+          hostname: "management.test",
+          origin: "http://management.test",
+        },
+        innerWidth: 390,
+        innerHeight: 844,
+      });
+      const x = setup({
+        failAfterExecute: true,
+        observedAt: "2098-12-31T23:59:59.997Z",
+        globals: {
+          window: browserWindow,
+          Date: ResumeClock,
+          performance: { now: () => 0 },
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+        },
+      });
+      t.after(() => x.mounted.app.unmount());
+      await review(x);
+      await execute(x);
+      assert.ok(x.host.id("mcp-secret"));
+      const calls = x.calls.length;
+      lifecycle.dispatchEvent(new Event(event));
+      await flush();
+      assert.ok(text(x).includes(x.credential.token));
+      wall = 127;
+      // Do not fire a timer or visibilitychange. The visible browser window returns.
+      lifecycle.dispatchEvent(new Event(event));
+      await flush();
+      assert.ok(!text(x).includes(x.credential.token));
+      assert.ok(text(x).includes(mcpMessages.en.credentialRetired));
+      assert.equal(x.calls.length, calls);
+      assert.equal(x.copied.length, 0);
+    });
+  }
+});
+
+test("a retired connector's original copy and clear controls cannot operate on a replacement", async (t) => {
+  const second = {
+    version: 1,
+    endpoint: "http://127.0.0.1:16666/api/mcp/read",
+    token: "e".repeat(64),
+  };
+  const x = setup({ secondCredential: second });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  const copyOld = x.host.id("mcp-copy").props.onClick;
+  const clearOld = x.host.id("mcp-clear").props.onClick;
+  await click(x.host.id("mcp-clear"));
+  const selection = x.host
+    .nodes()
+    .find((n) => n.type === "input" && n.props.type === "checkbox");
+  assert.ok(selection);
+  await selection.props.onChange({ target: { checked: false } });
+  await review(x);
+  await execute(x);
+  assert.ok(text(x).includes(second.token));
+  const calls = x.calls.length;
+  await copyOld();
+  await clearOld();
+  await flush();
+  assert.deepEqual(x.copied, []);
+  assert.ok(text(x).includes(second.token));
+  assert.equal(x.calls.length, calls);
+  await click(x.host.id("mcp-copy"));
+  assert.deepEqual(x.copied, [JSON.stringify(second)]);
+});
+
+test("resuming the owner window with unverified authority scrubs without publishing a new owner's notice", async (t) => {
+  const lifecycle = new EventTarget();
+  let live = true;
+  const x = setup({
+    globals: { window: lifecycle },
+    liveAuthority: () => live,
+  });
+  t.after(() => x.mounted.app.unmount());
+  await review(x);
+  await execute(x);
+  assert.ok(text(x).includes(x.credential.token));
+  const calls = x.calls.length;
+  live = false; // Live authority became unavailable before the prop snapshot settles.
+  lifecycle.dispatchEvent(new Event("focus"));
+  await flush();
+  assert.ok(!text(x).includes(x.credential.token));
+  assert.ok(!text(x).includes(mcpMessages.en.credentialRetired));
+  assert.equal(x.calls.length, calls);
+  assert.deepEqual(x.copied, []);
 });

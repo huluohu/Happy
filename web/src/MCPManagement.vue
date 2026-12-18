@@ -115,6 +115,15 @@ const credentialWithheld = computed(
       (grant) => grant?.id === secret.value?.grantId,
     ),
 );
+const credentialActions = computed(() => {
+  const shown = secret.value;
+  // A control from a retired reveal cannot copy or clear its replacement.
+  const same = () => shown !== null && secret.value === shown;
+  return {
+    copy: () => (same() ? copyCredential() : undefined),
+    discard: () => (same() ? discard() : undefined),
+  };
+});
 const renderedReview = ref(0);
 const reviewActions = computed(() => {
   const epoch = renderedReview.value;
@@ -297,6 +306,16 @@ function retireElapsedCredential() {
     void restore(l, "mcp-heading", s);
   }
   return true;
+}
+function recheckCredentialOnResume() {
+  if (!secret.value) return;
+  // A window can regain focus or be restored without a visibility change.
+  // Read only the current authority and existing deadlines, never the server.
+  if (!current() || props.blocked || props.state.writeBlocked) {
+    clearSecret();
+    return;
+  }
+  retireElapsedCredential();
 }
 function watchCredentialDeadline(deadline: number, wallDeadline: number) {
   credentialDeadline = deadline;
@@ -999,7 +1018,9 @@ watch(
 );
 onMounted(() => {
   document.addEventListener("focusin", focusEvent);
-  document.addEventListener("visibilitychange", retireElapsedCredential);
+  document.addEventListener("visibilitychange", recheckCredentialOnResume);
+  window.addEventListener("focus", recheckCredentialOnResume);
+  window.addEventListener("pageshow", recheckCredentialOnResume);
   void read();
 });
 onUnmounted(() => {
@@ -1007,7 +1028,9 @@ onUnmounted(() => {
   generation++;
   clearSecret();
   document.removeEventListener("focusin", focusEvent);
-  document.removeEventListener("visibilitychange", retireElapsedCredential);
+  document.removeEventListener("visibilitychange", recheckCredentialOnResume);
+  window.removeEventListener("focus", recheckCredentialOnResume);
+  window.removeEventListener("pageshow", recheckCredentialOnResume);
   emit("pending", false);
 });
 </script>
@@ -1247,13 +1270,13 @@ onUnmounted(() => {
           <button
             id="mcp-copy"
             :disabled="copying || !current()"
-            @click="copyCredential"
+            :onClick="credentialActions.copy"
           >
             {{ copy.copy }}</button
           ><button
             id="mcp-clear"
             :disabled="copying || !current()"
-            @click="discard"
+            :onClick="credentialActions.discard"
           >
             {{ copy.discard }}
           </button>
