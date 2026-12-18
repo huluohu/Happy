@@ -607,8 +607,8 @@ def remote_guard(identity, *, timeout=None, require_current_default=False):
 
     require(object_id(source_commit), "Invalid release source commit")
     require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and e["GITHUB_EVENT_NAME"] == "push"
-            and e["GITHUB_REF_PROTECTED"] == "true"
-            and e["GITHUB_REF"] == "refs/tags/"+tag, "Protected version tag required")
+            and e.get("NEW_RELEASE_TAG") == "true"
+            and e["GITHUB_REF"] == "refs/tags/"+tag, "New version tag push required")
     repo = "repos/"+e["GITHUB_REPOSITORY"]
     from urllib.parse import quote
     default = quote(e["DEFAULT_BRANCH"], safe="")
@@ -621,8 +621,7 @@ def remote_guard(identity, *, timeout=None, require_current_default=False):
         require(isinstance(metadata, dict) and metadata.get("full_name") == e["GITHUB_REPOSITORY"]
                 and metadata.get("default_branch") == e["DEFAULT_BRANCH"], "Release default branch changed")
     branch = read(repo+"/branches/"+default)
-    require(isinstance(branch, dict) and branch.get("protected") is True,
-            "Protect the default branch before publishing")
+    require(isinstance(branch, dict), "Invalid default branch response")
     commit = branch.get("commit")
     require(isinstance(commit, dict) and object_id(commit.get("sha")), "Invalid default branch commit")
     relation = read(repo+"/compare/"+source_commit+"..."+commit["sha"]+"?per_page=1")
@@ -785,7 +784,7 @@ def distribution_links(identity, final):
 
 
 def download_url(tag, name):
-    # Protected releases are restricted by remote_guard to this repository.
+    # Formal releases are restricted by remote_guard to this repository.
     # Only supported numeric tags and sealed ASCII asset names are passed.
     return f"https://github.com/huluohu/Happy/releases/download/{tag}/{name}"
 
@@ -968,7 +967,7 @@ def main():
     e = os.environ
     if args.operation == "verify-formal-nas-source":
         require(e.get("GITHUB_REF_TYPE") == "tag" and e.get("EVENT_CREATED") == "true"
-                and e.get("EVENT_DELETED") == "false", "Only a newly created protected tag can prepare formal NAS packages")
+                and e.get("EVENT_DELETED") == "false", "Only a newly created version tag can prepare formal NAS packages")
         # Formal packaging may start or resume long after the plan passed.
         # This read-only guard does not read vendor inputs or replace the CI gate.
         remote_guard(identity, timeout=45, require_current_default=True)
@@ -983,7 +982,7 @@ def main():
     if args.operation == "validate":
         if e["GITHUB_EVENT_NAME"] == "push":
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
-                    "Only a newly created protected tag can publish")
+                    "Only a newly created version tag can publish")
             if not core_release(args.tag):
                 nas_plan(identity, e.get("NAS", ""))
             repo = remote_guard(identity)

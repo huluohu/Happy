@@ -49,8 +49,8 @@ def checked_event(version, sha, publish):
     require(VERSION.fullmatch(version) and re.fullmatch("[a-f0-9]{40}", sha) and
             git("rev-parse", "HEAD") == sha, "Expected vX.Y.Z and the exact event commit")
     if publish:
-        require(os.environ.get("PROTECTED") == "true" and os.environ["GITHUB_EVENT_NAME"] == "push"
-                and os.environ["GITHUB_REF"] == "refs/tags/" + version, "Only protected release tag pushes")
+        require(os.environ.get("NEW_RELEASE_TAG") == "true" and os.environ["GITHUB_EVENT_NAME"] == "push"
+                and os.environ["GITHUB_REF"] == "refs/tags/" + version, "Only new release tag pushes")
 
 
 def output(name, value):

@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name == 'push' && github.ref_protected && github.ref == format('refs/tags/{0}', inputs.version)
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced && github.ref == format('refs/tags/{0}', inputs.version)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: openwrt-feed
@@ -68,5 +68,5 @@ jobs:
           PLANNED_FEED_PARENT: ${{ inputs.feed_parent }}
           PLANNED_FEED_COMMIT: ${{ inputs.feed_commit }}
           PUBLISH: 'true'
-          PROTECTED: ${{ github.ref_protected }}
+          NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
         run: python3 -IB packaging/native/openwrt-procd/release-feed.py publish

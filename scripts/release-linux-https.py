@@ -64,8 +64,8 @@ def main():
     if args.stage == "propose":
         pair["propose"](source, directory/"HappyHTTPS")
         return
-    require(e["GITHUB_EVENT_NAME"] == "push" and e["GITHUB_REF_PROTECTED"] == "true"
-            and e["GITHUB_REF"] == "refs/tags/" + version, "Protected tag required")
+    require(e["GITHUB_EVENT_NAME"] == "push" and e.get("NEW_RELEASE_TAG") == "true"
+            and e["GITHUB_REF"] == "refs/tags/" + version, "New version tag push required")
     if args.stage == "authority":
         key, pin = authority(e)
         result = "key=" + key + "\nfingerprint=" + pin

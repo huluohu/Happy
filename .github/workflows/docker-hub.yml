@@ -68,7 +68,7 @@ permissions:
 env:
   VERSION: ${{ inputs.version }}
   INDEX_DIGEST: ${{ inputs.digest }}
-  REF_PROTECTED: ${{ github.ref_protected }}
+  NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
 
 jobs:
   build:
@@ -160,10 +160,10 @@ jobs:
           path: ${{ runner.temp }}/happy.oci.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
 
   publish:
-    if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy'
+    if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy'
     environment: happy-release
     permissions:
       contents: read
@@ -205,7 +205,7 @@ jobs:
         env:
           HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
         run: python3 -IB scripts/docker-hub.py verify
-      - name: Recheck the protected tag before Docker Hub publication
+      - name: Recheck the new version tag before Docker Hub publication
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

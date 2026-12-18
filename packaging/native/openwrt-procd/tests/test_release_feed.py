@@ -728,9 +728,9 @@ class ReleaseFeed(unittest.TestCase):
 
     def test_tag_event_policy(self):
         with patch.object(feed, "git", return_value="1"*40), patch.dict(
-                os.environ, PROTECTED="true", GITHUB_REF="refs/tags/v1.2.3", GITHUB_EVENT_NAME="push"):
+                os.environ, NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/v1.2.3", GITHUB_EVENT_NAME="push"):
             feed.checked_event(self.v, "1"*40, True)
-            for env in (dict(PROTECTED="false"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
+            for env in (dict(NEW_RELEASE_TAG="false"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
                         dict(GITHUB_REF="refs/tags/v1.2.2")):
                 with patch.dict(os.environ, env), self.assertRaises(ValueError):
                     feed.checked_event(self.v, "1"*40, True)

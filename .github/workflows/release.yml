@@ -14,11 +14,12 @@ permissions:
 
 # Hold the shared feed branch from planning through final publication.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && 'happy-release-protected-tags' || format('happy-release-{0}', github.ref) }}
+  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}
   queue: max
   cancel-in-progress: false
 
 env:
+  NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
 jobs:
@@ -42,7 +43,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -IBS scripts/test-release-downloads.py
-      - name: Verify the triggering commit, protected tag and branch ancestry
+      - name: Verify the triggering commit, new version tag and branch ancestry
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,20 +108,20 @@ jobs:
       publish: ${{ github.event_name == 'push' }}
       native_artifact_id: ${{ needs.native.outputs.openwrt_input_id }}
       native_pins: ${{ needs.native.outputs.openwrt_input_pins }}
-    # Resolve the signing environment's named secrets only for a protected tag push.
+    # Resolve the signing environment's named secrets only for a new version tag push.
     secrets:
       OPENWRT_APK_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
         github.repository == 'huluohu/Happy' &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_APK_PRIVATE_B64 || '' }}
       OPENWRT_INDEX_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
         github.repository == 'huluohu/Happy' &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_INDEX_PRIVATE_B64 || '' }}
       OPENWRT_IPK_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
         github.repository == 'huluohu/Happy' &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_IPK_PRIVATE_B64 || '' }}
@@ -192,7 +193,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
-      - name: Recheck the live protected tag before formal NAS packaging
+      - name: Recheck the live new version tag before formal NAS packaging
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -213,7 +214,7 @@ jobs:
           name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyNAS/
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
 
   https-review:
     needs: [plan, native]
@@ -285,7 +286,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Refuse fallback on a later rerun of the protected path
+      - name: Refuse fallback on a later rerun of the reviewed HTTPS path
         if: github.event_name == 'push' && needs.plan.outputs.https == 'on'
         env:
           FALLBACK: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != '' }}
@@ -399,7 +400,6 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           FEED_SHA256: ${{ needs.openwrt.outputs.feed_sha256 }}
           DOWNLOAD_SEAL: ${{ steps.bundle.outputs.seal }}
-          PROTECTED: ${{ github.ref_protected }}
           PUBLISH: 'true'
         run: python3 -IBS packaging/native/openwrt-procd/release-feed.py plan
       - id: keep
@@ -408,7 +408,7 @@ jobs:
           name: happy-downloads-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/downloads/
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
+          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
           compression-level: 0
 
   draft:

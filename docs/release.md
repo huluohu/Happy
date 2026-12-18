@@ -1,6 +1,6 @@
 # 下载与发布
 
-自动发布的唯一入口是 [Happy release](../.github/workflows/release.yml)。手动运行只预演。**创建受保护的新版本标签才会启动正式发布**，不需要先在 GitHub 手动创建 Release。请勿从未经审核的分支打标签。
+自动发布的唯一入口是 [Happy release](../.github/workflows/release.yml)。手动运行只预演。**推送新的版本标签才会启动正式发布**，不需要先在 GitHub 手动创建 Release。请勿从未经审核的分支打标签。
 
 ## v0.1.0 下载范围
 
@@ -14,17 +14,17 @@ v0.1.0 不包含群晖、威联通、飞牛或 macOS。Docker 镜像不会作为
 
 ## 发布前配置
 
-1. 在 GitHub 为默认分支以及 `v*` 标签建立保护规则，限制标签创建、修改和删除。正式发布仅接受 `huluohu/Happy` 默认分支历史中已经审核的提交。保护工作流及其调用的脚本；不能只依赖脚本自检。允许指定发布作业使用 `GITHUB_TOKEN` 的 `contents: write`，其余作业保持只读。建议开启 GitHub 不可变发布。
-2. 建立 `happy-release`、`openwrt-signing`、`openwrt-feed` 环境，限制到受保护的版本标签，按需配置必需审核人。仅在 `happy-release` **环境变量**中将 `HAPPY_RELEASE_ENABLED` 设为小写 `true`。这个开关不是审批，也不会授予仓库写权限。预演环境 `openwrt-preview` 不放任何密钥。
+1. 不需要为发版更改 GitHub 仓库设置。可按团队需要保护默认分支或版本标签，这不是发布前提。正式发布仅接受 `huluohu/Happy` 默认分支历史中已经审核的提交。保护工作流及其调用的脚本；不能只依赖脚本自检。允许指定发布作业使用 `GITHUB_TOKEN` 的 `contents: write`，其余作业保持只读。建议开启 GitHub 不可变发布。
+2. 建立 `happy-release`、`openwrt-signing`、`openwrt-feed` 环境，限制到版本标签，按需配置必需审核人。仅在 `happy-release` **环境变量**中将 `HAPPY_RELEASE_ENABLED` 设为小写 `true`。这个开关不是审批，也不会授予仓库写权限。预演环境 `openwrt-preview` 不放任何密钥。
 3. 按 [Docker Hub 配置](docker-hub.md) 创建镜像仓库并锁定版本标签。仓库变量 `DOCKERHUB_REPOSITORY` 使用 `namespace/repository`。只在 `happy-release` 环境中提供 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，不要设置同名仓库或组织机密。
 4. 参照 [OpenWrt 软件源](../packaging/native/openwrt-procd/README.md#github-actions)，为 OpenWrt 设置独立的 APK、索引、IPK 软件源密钥。仅在 `openwrt-signing` 环境中为每个角色设置 `OPENWRT_{APK,INDEX,IPK}_PRIVATE_B64` 机密和对应的 `_PUBLIC_B64`、`_PUBLIC_SHA256` 变量。允许 `openwrt-feed` 作业更新同名软件源分支。公开密钥应通过独立可信渠道交给安装者。正式发布后 x86_64 入口：[25.12 APK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb)、[24.10 IPK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/Packages.gz)。ARM64 路径中将 `x86_64` 换成 `aarch64_generic`。
 5. v0.1.0 跳过此项。包含 NAS 的版本按 [NAS 发布要求](nas-release.md) 准备 `HAPPY_NAS_APPROVALS` 仓库变量。DSM 构建序号必须递增。QNAP 必须提供已独立审核的厂商服务；不能把手动前台目录重命名为 QPKG。NAS 产物不带厂商签名，不代表已通过应用商店或设备验收。
 
-## 先预演，再发布
+## 正常推送触发检查，推标签正式发布
 
-先确定准备发布的提交。不要给提交消息带 `[skip ci]`、`[skip actions]` 或 `skip-checks: true` 等[跳过指令](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)的提交打发布标签；它们可能抑制标签的 `push` 工作流。手动预演仍可运行并给出警告。应先选择不带指令的、已经审核的默认分支提交，再对该提交预演、审批，最后由获准发布者向同一提交推送一个未使用的受保护标签。不要移动或重建已有标签，也不要用另一项 GitHub Actions 作业的默认 `GITHUB_TOKEN` 推送该标签：这类推送[不会启动新的工作流](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。
+先确定准备发布的提交。不要给提交消息带 `[skip ci]`、`[skip actions]` 或 `skip-checks: true` 等[跳过指令](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)的提交打发布标签；它们可能抑制标签的 `push` 工作流。手动预演仍可运行并给出警告。应先选择不带指令的、已经审核的默认分支提交，再对该提交预演、审批，最后由获准发布者向同一提交推送一个未使用的版本标签。不要移动或重建已有标签，也不要用另一项 GitHub Actions 作业的默认 `GITHUB_TOKEN` 推送该标签：这类推送[不会启动新的工作流](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。
 
-在 **Actions → Happy release → Run workflow** 选择默认分支，输入如 `v1.2.3`。每段最多四位，不能带前导零，数字与点合计最多十个字符，不接受全零、后缀或分支名。预演不调用发布步骤。检查本次运行中的 `happy-downloads-…` 下载集合。包含 NAS 的版本另查 `happy-nas-…` 审核材料；审批未齐备时，预演包可能不含相应平台。预演的 `release.json` 标为 `dry-run`，OpenWrt 未签名。不能把预演成功当作已发布。
+普通推送到默认分支会触发 CI 和自动预览，不需要点 Run workflow。若要单独手动预演，可在 **Actions → Happy release → Run workflow** 选择默认分支并输入版本号。每段最多四位，不能带前导零，数字与点合计最多十个字符，不接受全零、后缀或分支名。预演不调用发布步骤。检查本次运行中的 `happy-downloads-…` 下载集合。包含 NAS 的版本另查 `happy-nas-…` 审核材料；审批未齐备时，预演包可能不含相应平台。预演的 `release.json` 标为 `dry-run`，OpenWrt 未签名。不能把预演成功当作已发布。
 
 正式发布所需的本次运行工件请求保留 35 天，以覆盖环境审批；预演保留期不变。发布前请核对仓库及上级组织或企业的 GitHub Actions 工件保留上限至少为 35 天。该设置只影响新工件，不会延长已上传的工件；工件已过期时，不能换用其他运行的工件继续审批或发布。
 

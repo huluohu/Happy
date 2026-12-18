@@ -24,7 +24,7 @@ class Release(unittest.TestCase):
         self.path = Path(tmp.name) / "happy.oci.tar"
         self.env = dict(VERSION="v1.2.3", GITHUB_SHA="a"*40, GITHUB_REF="refs/tags/v1.2.3",
                         GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                        REF_PROTECTED="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", OCI_ARTIFACT_ID="23456", HUB_REPOSITORY="org/happy", PLANNED_HUB="org/happy",
+                        NEW_RELEASE_TAG="true", HAPPY_RELEASE_ENABLED="true", PUBLISH="true", OCI_ARTIFACT_ID="23456", HUB_REPOSITORY="org/happy", PLANNED_HUB="org/happy",
                         DOCKERHUB_USERNAME="robot", DOCKERHUB_TOKEN="dummy-fixture")
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
@@ -234,7 +234,7 @@ class Release(unittest.TestCase):
 
     def test_protected_tag_only(self):
         for key, value in (("HAPPY_RELEASE_ENABLED", "false"), ("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "pull_request"),
-                           ("GITHUB_EVENT_NAME", "workflow_dispatch"), ("REF_PROTECTED", "false"),
+                           ("GITHUB_EVENT_NAME", "workflow_dispatch"), ("NEW_RELEASE_TAG", "false"),
                            ("GITHUB_REPOSITORY", "another/Happy"), ("VERSION", "latest"),
                            ("VERSION", "v0.0.0"), ("VERSION", "v1.01.2"), ("VERSION", "v1.2.4"),
                            ("HUB_REPOSITORY", "host.invalid/org/other"), ("HUB_REPOSITORY", "org/name:tag"),
@@ -285,7 +285,7 @@ class Release(unittest.TestCase):
         self.assertNotIn("secrets: inherit", publisher)
         self.assertIn("publish: true", publisher)
         formal = job("docker-hub.yml", "publish")
-        self.assertIn("github.ref_protected", formal)
+        self.assertIn("github.event.created", formal)
         self.assertIn("environment: happy-release", formal)
         for name in names:
             self.assertIn(f"${{{{ secrets.{name} }}}}", formal)

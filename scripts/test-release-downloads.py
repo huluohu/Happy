@@ -192,20 +192,20 @@ class SourceCIPlan(unittest.TestCase):
                         self.assertTrue(queried)
 
 
-    def test_exact_release_plan_rejects_malformed_protection_and_object_ids_before_ci(self):
+    def test_exact_release_plan_rejects_malformed_branch_and_tag_object_ids_before_ci(self):
         tag, commit, head = "v1.2.3", "a"*40, "b"*40
         repo = "repos/huluohu/Happy"
         opts = dict(GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                    GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/"+tag, DEFAULT_BRANCH="release/main",
+                    NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/"+tag, DEFAULT_BRANCH="release/main",
                     EVENT_CREATED="true", EVENT_DELETED="false", GITHUB_SHA=commit, RUNNER_TEMP="/owned-test")
         branch = repo+"/branches/release%2Fmain"
         ref = repo+"/git/ref/tags/"+tag
         ahead = repo+"/compare/"+commit+"..."+head+"?per_page=1"
-        for case, invalid in (("protection", "false"), ("protection", 1), ("branch", "c"*8),
+        for case, invalid in (("branch", "c"*8),
                               ("branch", "../outside"), ("branch", "0"*40), ("tag", "d"*8),
                               ("tag", "../outside"), ("tag", "0"*40)):
             with self.subTest(case=case, invalid=invalid):
-                replies = {branch: {"protected": invalid if case == "protection" else True,
+                replies = {branch: {"protected": False,
                                     "commit": {"sha": invalid if case == "branch" else head}},
                            ahead: {"status": "ahead"},
                            ref: {"ref": "refs/tags/"+tag, "object": {"type": "tag", "sha": invalid}}}
@@ -218,7 +218,7 @@ class SourceCIPlan(unittest.TestCase):
                     calls.append(args[-1])
                     return json.dumps(replies[args[-1]]).encode()
 
-                wanted = {"protection":"Protect the default branch", "branch":"Invalid default branch commit",
+                wanted = {"branch":"Invalid default branch commit",
                           "tag":"Invalid remote tag object"}
                 with patch.dict(os.environ, opts, clear=True), patch("subprocess.check_output", side_effect=read), \
                      patch("sys.argv", ["release", "validate", tag]), \
@@ -235,7 +235,7 @@ class SourceCIPlan(unittest.TestCase):
         branch_endpoint = repo+"/branches/release%2Fmain"
         git = ["git", "rev-parse", "HEAD", "HEAD^{tree}"]
         env = dict(GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                   GITHUB_REF_TYPE="tag", GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/"+tag,
+                   GITHUB_REF_TYPE="tag", NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/"+tag,
                    EVENT_CREATED="true", EVENT_DELETED="false", DEFAULT_BRANCH=branch, GITHUB_SHA=commit)
         for case in ("exact", "moved-tag", "outside-default", "renamed-default", "unprotected", "truthy-protection",
                      "short-branch-oid", "invalid-branch-oid", "bad-annotated-tag-oid",
@@ -275,7 +275,7 @@ class SourceCIPlan(unittest.TestCase):
                      patch("sys.argv", ["release", "verify-formal-nas-source", tag]), \
                      patch.dict(ops, nas_plan=lambda *_: self.fail("no vendor approvals may be consumed"), \
                                 require_source_ci=lambda *_: self.fail("do not reset the existing CI gate")):
-                    if case == "exact":
+                    if case in ("exact", "unprotected", "truthy-protection"):
                         self.assertIsNone(m["main"]())
                         self.assertEqual([row[-1] for row in calls[1:]], list(replies))
                     else:
@@ -287,7 +287,7 @@ class SourceCIPlan(unittest.TestCase):
 class RetryContract(unittest.TestCase):
     def test_protected_nas_checks_live_source_before_vendor_packaging_without_token_reuse(self):
         nas = self.workflow.split("\n  nas:\n", 1)[1].split("\n  https-review:\n", 1)[0]
-        gate = nas.split("Recheck the live protected tag before formal NAS packaging\n", 1)[1]
+        gate = nas.split("Recheck the live new version tag before formal NAS packaging\n", 1)[1]
         gate, vendor = gate.split("      - name: Prepare native NAS packages or offline review material\n", 1)
         self.assertIn("if: github.event_name == 'push'\n", gate)
         self.assertIn("GH_TOKEN: ${{ github.token }}", gate)
@@ -313,7 +313,7 @@ class RetryContract(unittest.TestCase):
     def test_protected_releases_hold_one_queue_across_planning_draft_and_publish(self):
         queue = self.workflow.split("\nconcurrency:\n",1)[1].split("\n\n",1)[0]
         self.assertEqual(queue.splitlines(), [
-            "  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'huluohu/Happy' && 'happy-release-protected-tags' || format('happy-release-{0}', github.ref) }}",
+            "  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}",
             "  queue: max",
             "  cancel-in-progress: false",
         ])
@@ -417,7 +417,7 @@ class RetryContract(unittest.TestCase):
             scope = publish if child == "docker-hub" else code.split("\njobs:")[0]
             self.assertIn("actions: read", scope)
             self.assertIn("contents: "+access, scope)
-            self.assertIn("github.ref_protected",publish)
+            self.assertIn("github.event.created",publish)
             block = publish.split("actions/download-artifact@",1)[1].split("\n      - ",1)[0]
             self.assertIn("github-token: ${{ github.token }}",block)
             self.assertIn("repository: ${{ github.repository }}",block)
@@ -1304,20 +1304,20 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gather()
 
-    def test_unprotected_or_manual_refused(self):
+    def test_existing_or_manual_tag_refused(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="workflow_dispatch",
-                        GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/v1.2.3"):
+                        NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/v1.2.3"):
             with self.assertRaises(ValueError):
                 m["remote_guard"](self.identity)
-            os.environ.update(GITHUB_EVENT_NAME="push", GITHUB_REF_PROTECTED="false")
+            os.environ.update(GITHUB_EVENT_NAME="push", NEW_RELEASE_TAG="false")
             with self.assertRaises(ValueError):
                 m["remote_guard"](self.identity)
 
-    def test_protected_annotated_tag_and_default_ancestry(self):
+    def test_annotated_tag_and_default_ancestry_without_rulesets(self):
         tag = self.tag
         commit = self.identity["sourceCommit"]
         with patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
-                        GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/"+tag, DEFAULT_BRANCH="main"):
+                        NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/"+tag, DEFAULT_BRANCH="main"):
             replies = {"branches/main":{"protected":True,"commit":{"sha":"d"*40}},
                        "compare/"+commit+"..."+"d"*40+"?per_page=1":{"status":"ahead"},
                        "git/ref/tags/"+tag:{"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":"e"*40}},
@@ -1327,9 +1327,9 @@ class Release(unittest.TestCase):
                 replies["git/tags/"+"e"*40]["object"]["sha"] = "a"*40
                 with self.assertRaises(ValueError):
                     m["remote_guard"](self.identity)
+                replies["git/tags/"+"e"*40]["object"]["sha"] = commit
                 replies["branches/main"]["protected"] = False
-                with self.assertRaises(ValueError):
-                    m["remote_guard"](self.identity)
+                self.assertEqual(m["remote_guard"](self.identity),"repos/huluohu/Happy")
 
     def test_draft_then_publish_retry_and_conflict(self):
         self.check_retry(False)
