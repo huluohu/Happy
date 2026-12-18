@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,31 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestNativeSiteACMERenewalNoticeRetainsConfirmedActivation(t *testing.T) {
+	failure := errors.New("acme_auto_activation_not_confirmed")
+	const activated = "Website HTTPS certificate renewed and activated."
+	for _, tt := range []struct {
+		name              string
+		changed, canceled bool
+		err               error
+		want              string
+	}{
+		{"terminal activation", true, false, nil, activated},
+		{"no change", false, false, nil, ""},
+		{"partial activation", true, false, failure, activated + " Later renewal progress could not be confirmed (acme_auto_activation_not_confirmed); no automatic replay."},
+		{"no confirmed activation", false, false, failure, "Website ACME renewal not confirmed (acme_auto_activation_not_confirmed); no automatic replay."},
+		{"redacted later error", true, false, errors.New("fixture private diagnostic"), activated + " Later renewal progress could not be confirmed (acme_auto_not_admitted); no automatic replay."},
+		{"shutdown after activation", true, true, failure, activated},
+		{"shutdown without activation", false, true, failure, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nativeSiteACMERenewalNotice(tt.changed, tt.err, tt.canceled); got != tt.want {
+				t.Fatalf("notice = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestNativeSiteACMEReverseProxyKeepsOneAuthority(t *testing.T) {
 	const origin = "owned.test:18443"

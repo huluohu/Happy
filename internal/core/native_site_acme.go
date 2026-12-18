@@ -179,11 +179,8 @@ func RunNativeSiteACME(parent context.Context, file string) error {
 			return
 		}
 		changed, e := driver.Run(ctx, m)
-		if e != nil && ctx.Err() == nil {
-			log.Printf("Website ACME renewal not confirmed (%s); no automatic replay.", NativeAutoACMERenewalStatus(e))
-		}
-		if changed && e == nil {
-			log.Print("Website HTTPS certificate renewed and activated.")
+		if notice := nativeSiteACMERenewalNotice(changed, e, ctx.Err() != nil); notice != "" {
+			log.Print(notice)
 		}
 	}()
 	defer func() { cancel(); <-renewalDone }()
@@ -205,4 +202,19 @@ func RunNativeSiteACME(parent context.Context, file string) error {
 			}
 		}
 	}
+}
+
+func nativeSiteACMERenewalNotice(changed bool, err error, canceled bool) string {
+	const activated = "Website HTTPS certificate renewed and activated."
+	if err != nil && !canceled {
+		status := NativeAutoACMERenewalStatus(err)
+		if changed {
+			return activated + " Later renewal progress could not be confirmed (" + status + "); no automatic replay."
+		}
+		return "Website ACME renewal not confirmed (" + status + "); no automatic replay."
+	}
+	if changed {
+		return activated
+	}
+	return ""
 }
