@@ -85,7 +85,11 @@ func releaseSupervisorSlot(data, slot *os.File, worker *retainedQNAPWorker) erro
 }
 
 func supervisorProtocol(input io.Reader, output io.Writer, worker *retainedQNAPWorker,
-	prepare func() (*exec.Cmd, func(), error)) error {
+	prepare qnapPrepareCommand, restartPreflight func() error) error {
+	if restartPreflight == nil {
+		return errors.New("QNAP local supervisor restart authorization unavailable")
+	}
+	worker.restartPreflight = restartPreflight
 	reply := func(s string) error {
 		n, err := io.WriteString(output, s)
 		if err == nil && n != len(s) {
@@ -178,14 +182,14 @@ func qnapWorkerCommand(p plan, exact *os.File) *exec.Cmd {
 }
 
 func runQNAPLocalSupervisor(args []string, input io.Reader, output io.Writer) error {
-	return withQNAPLocalSupervisor(args, func(c *retainedQNAPWorker, prepare qnapPrepareCommand) error {
-		return supervisorProtocol(input, output, c, prepare)
+	return withQNAPLocalSupervisor(args, func(c *retainedQNAPWorker, prepare qnapPrepareCommand, restartPreflight func() error) error {
+		return supervisorProtocol(input, output, c, prepare, restartPreflight)
 	})
 }
 
 type qnapPrepareCommand func() (*exec.Cmd, func(), error)
 
-func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qnapPrepareCommand) error) error {
+func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qnapPrepareCommand, func() error) error) error {
 	p, lease, err := claimReviewedPackage(args)
 	if err != nil {
 		return err
@@ -238,9 +242,9 @@ func withQNAPLocalSupervisor(args []string, session func(*retainedQNAPWorker, qn
 	}
 	defer slot.Close()
 	c := retainedQNAPWorker{knownStopped: true, authorize: authorize}
-	err = session(&c, func() (*exec.Cmd, func(), error) {
-		return prepareQNAPLocalWorker(p)
-	})
+	prepare := func() (*exec.Cmd, func(), error) { return prepareQNAPLocalWorker(p) }
+	restartPreflight := func() error { return preflightQDKRestart(args, p, prepare) }
+	err = session(&c, prepare, restartPreflight)
 	if err != nil {
 		// Session loss permits only best-effort stop of its own exact child.
 		// Even if stop succeeds, keep the slot for an independent review.

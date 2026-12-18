@@ -34,7 +34,7 @@ func runQDKActorMain(args []string) {
 func runQDKActorLauncher(args []string, input io.Reader, output io.Writer) error {
 	// The existing supervisor verifies the actor, the owner plan and live dual
 	// storage custody before acquiring the private worker slot.
-	return withQNAPLocalSupervisor(args, func(w *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+	return withQNAPLocalSupervisor(args, func(w *retainedQNAPWorker, prepare qnapPrepareCommand, _ func() error) error {
 		p, err := selectSupervisorPlan(args, checkStart)
 		if err != nil {
 			return err

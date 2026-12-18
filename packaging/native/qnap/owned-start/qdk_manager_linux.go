@@ -49,13 +49,17 @@ func runQDKManager(args []string, output io.Writer) error {
 		return err
 	}
 	defer ch.Close()
-	return withQNAPLocalSupervisor(args, func(worker *retainedQNAPWorker, prepare qnapPrepareCommand) error {
-		return serveQDKManager(ch, args[1], args[3], output, worker, prepare)
+	return withQNAPLocalSupervisor(args, func(worker *retainedQNAPWorker, prepare qnapPrepareCommand, restartPreflight func() error) error {
+		return serveQDKManager(ch, args[1], args[3], output, worker, prepare, restartPreflight)
 	})
 }
 
 func serveQDKManager(ch *qdkChannel, actorPin, reviewPin string, output io.Writer,
-	worker *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+	worker *retainedQNAPWorker, prepare qnapPrepareCommand, restartPreflight func() error) error {
+	if restartPreflight == nil {
+		return errors.New("QDK manager restart authorization unavailable")
+	}
+	worker.restartPreflight = restartPreflight
 	// Readiness refers only to the credential-checked control channel. The
 	// manager must not issue a callback until SO_PASSCRED is armed here.
 	const ready = "ready\n"

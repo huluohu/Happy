@@ -1073,6 +1073,11 @@ happy-qnap-owned-start --supervise-local-as "$ACTOR_FILE" "$APPROVED_ACTOR_SHA25
   "$OWNER_REVIEW_FILE" "$APPROVED_OWNER_REVIEW_SHA256"
 ```
 
+For this entry and the inherited-manager entry below, `restart` rejects a
+changed approval, invalid loopback TLS, different enrolled user-files root, or
+changed retained child before stopping the original worker. On refusal,
+check `status` on the same private channel; do not assume it stopped.
+
 The supervisor writes `ready` after taking an exclusive, durable worker slot
 in the reviewed application-state directory. This means the local protocol
 is ready, not Happy. Send one exact newline-terminated command at a time:

@@ -35,7 +35,7 @@ func TestQDKManagerFixtureProcess(t *testing.T) {
 			child := exec.Command("/bin/sleep", "15")
 			children = append(children, child)
 			return child, func() {}, nil
-		})
+		}, func() error { return nil })
 	if err != nil {
 		_ = w.stop(context.Background())
 		t.Fatal(err)

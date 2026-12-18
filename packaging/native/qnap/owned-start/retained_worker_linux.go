@@ -37,12 +37,13 @@ type qnapChild struct {
 // a private reviewed state generation, and must supply an exact owned command.
 // Never set knownStopped on supervisor loss or from an absent process/PID.
 type retainedQNAPWorker struct {
-	operations   sync.Mutex
-	mu           sync.Mutex
-	authorize    func() error
-	knownStopped bool
-	child        *qnapChild
-	signalChild  func(int) error // Private test substitution, never a CLI input.
+	operations       sync.Mutex
+	mu               sync.Mutex
+	authorize        func() error
+	restartPreflight func() error // Set for the direct serial and inherited-manager entries.
+	knownStopped     bool
+	child            *qnapChild
+	signalChild      func(int) error // Private test substitution, never a CLI input.
 }
 
 func probeQNAPWorkerKernel() error {
@@ -236,6 +237,12 @@ func (c *retainedQNAPWorker) dispatch(ctx context.Context, args []string, prepar
 			return 0
 		}
 	case "restart":
+		// Direct supervisors do not have the foreground launcher's outer
+		// callback guard. Observe the same exact child on both sides of
+		// their non-serving preflight, before any signal is possible.
+		if c.restartPreflight != nil && !qdkRestartReady(c, c.restartPreflight) {
+			return 1
+		}
 		if c.stop(ctx) == nil && c.startPrepared(ctx, prepare) == nil {
 			return 0
 		}

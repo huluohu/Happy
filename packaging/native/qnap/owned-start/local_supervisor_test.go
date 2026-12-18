@@ -85,7 +85,7 @@ func TestQNAPLocalSupervisorRunsOwnChildThroughSamePinnedActor(t *testing.T) {
 		child = exec.Command("/bin/sleep", "15")
 		return child, func() {}, nil
 	}
-	if err := supervisorProtocol(strings.NewReader("start\nstatus\nstop\nstatus\nquit\n"), &out, &c, makeOwnChild); err != nil {
+	if err := supervisorProtocol(strings.NewReader("start\nstatus\nstop\nstatus\nquit\n"), &out, &c, makeOwnChild, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "ready\n0\n0\n0\n3\n" || child == nil || child.ProcessState == nil {
@@ -117,7 +117,7 @@ func TestQNAPLocalSupervisorUnknownStaysUnknownAndRetainsSlot(t *testing.T) {
 	noLaunch := func() (*exec.Cmd, func(), error) {
 		return nil, nil, errors.New("test refused wrong review")
 	}
-	if err := supervisorProtocol(strings.NewReader("status\nquit\n"), &out, &stopped, noLaunch); err == nil || out.String() != "ready\n1\n" {
+	if err := supervisorProtocol(strings.NewReader("status\nquit\n"), &out, &stopped, noLaunch, func() error { return nil }); err == nil || out.String() != "ready\n1\n" {
 		t.Fatalf("unknown worker was reported stopped: %v %q", err, out.String())
 	}
 	if err := releaseSupervisorSlot(dir, slot, &stopped); err == nil {
@@ -144,7 +144,7 @@ func TestQNAPLocalSupervisorRejectsUnframedOrUnadmittedStart(t *testing.T) {
 		err := supervisorProtocol(strings.NewReader(raw), &out, &worker, func() (*exec.Cmd, func(), error) {
 			t.Fatalf("invalid framing reached worker: %q", raw)
 			return nil, nil, os.ErrInvalid
-		})
+		}, func() error { return nil })
 		if raw == "start\r\nquit\n" {
 			if err != nil || out.String() != "ready\n1\n" {
 				t.Fatalf("invalid command incorrectly accepted: %v %q", err, out.String())
