@@ -98,6 +98,11 @@ func (s *Server) serveOrdinaryFRPTCP(w http.ResponseWriter, r *http.Request) {
 			fileServerProblem(w, 400, "frp_ordinary_invalid")
 			return
 		}
+		// The owner may have logged out while the confirmation body was read.
+		if s.gateway.CheckMCPGrantOwner(p) != nil {
+			fileServerProblem(w, 403, "frp_ordinary_forbidden")
+			return
+		}
 		out, err := m.Change(r.Context(), c)
 		if err != nil {
 			code := "frp_ordinary_stop_unconfirmed"

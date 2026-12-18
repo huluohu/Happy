@@ -3,9 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type ordinaryTCPAuthorizedFixture struct {
@@ -73,5 +77,63 @@ func TestOrdinaryTCPRouteRequiresCurrentOwnerAndExplicitConfirmation(t *testing.
 	}
 	if got := owner.call(t, path, nil); got.status != 200 || strings.Contains(string(got.body), "stoppedFromRevision") || m.changes.Load() != 1 {
 		t.Fatal("status borrowed a mutation receipt", got.status)
+	}
+}
+
+func TestOrdinaryTCPLogoutDuringConfirmationCannotDispatch(t *testing.T) {
+	for _, action := range []string{"start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			s, owner, _ := deviceHTTPSFixture(t, false)
+			deviceReviewPasswordLogin(t, owner, "fixture-owner")
+			m := &ordinaryTCPAuthorizedFixture{}
+			s.ConfigureOrdinaryFRPTCP(m)
+			input := OrdinaryTCPCommand{ID: "alpha", Revision: strings.Repeat("a", 32), Action: action}
+			p := owner.call(t, ordinaryFRPTCPReviewPath, input)
+			var plan OrdinaryTCPReview
+			if p.status != http.StatusOK || json.Unmarshal(p.body, &plan) != nil || plan.Plan == "" {
+				t.Fatal("review not admitted", p.status)
+			}
+			input.Plan, input.Confirm = plan.Plan, true
+			raw, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, owner.origin+ordinaryFRPTCPPath, strings.NewReader(string(raw)))
+			req.RemoteAddr = "127.0.0.1:59999"
+			req.Header.Set("Origin", owner.origin)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Happy-Session", owner.stamp)
+			req.Header.Set("X-Happy-Owner", owner.owner)
+			for _, cookie := range owner.client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			req.Body = &acmeObservedBody{ReadCloser: req.Body, entered: entered, release: release}
+			response := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() { s.ServeHTTP(response, req); close(done) }()
+			select {
+			case <-entered:
+			case <-done:
+				t.Fatal("request did not reach confirmation body", response.Code)
+			case <-time.After(3 * time.Second):
+				t.Fatal("request did not reach confirmation body")
+			}
+			if got := owner.call(t, "/api/logout", struct{}{}); got.status != http.StatusOK {
+				t.Fatal("could not retire managed session", got.status)
+			}
+			once.Do(func() { close(release) })
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("retired request did not finish")
+			}
+			if response.Code != http.StatusForbidden || m.changes.Load() != 0 {
+				t.Fatalf("retired owner sent %s to controller: status=%d dispatches=%d", action, response.Code, m.changes.Load())
+			}
+		})
 	}
 }
