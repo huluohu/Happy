@@ -238,6 +238,20 @@ jobs:
           path: ${{ runner.temp }}/happy-linux-helper-review.json
           if-no-files-found: error
           retention-days: 14
+      - name: Stage original Linux pair review records
+        if: inputs.main_preview && !inputs.publish
+        run: >-
+          python3 -IBS scripts/stage-linux-preview-evidence.py
+          --version "$CANDIDATE_REF" --output "$RUNNER_TEMP/HappyLinuxPairEvidence"
+      - name: Upload original Linux pair review records
+        if: inputs.main_preview && !inputs.publish
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-preview-linux-pair-evidence-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyLinuxPairEvidence/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Seal the original native programs for Docker
         id: docker_native_pins
         if: inputs.version != ''

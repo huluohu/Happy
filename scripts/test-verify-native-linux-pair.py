@@ -80,7 +80,7 @@ class Transfer(unittest.TestCase):
         isa = "GOAMD64" if arch == "amd64" else "GOARM64"
         env = native["target_environment"]("linux", arch)
         source = dict(sourceCommit=self.args["revision"], sourceTree=self.args["tree"])
-        target = dict(source, arch=arch, os="linux", isa=env[isa], goVersion="go1.27.4", cgoEnabled=False)
+        target = dict(source, arch=arch, os="linux", isa=env[isa], goVersion="go"+(HERE.parent/".go-version").read_text().strip(), cgoEnabled=False)
         inventory = dict(format="happy-native-inventory-v1", sourceDateEpoch=epoch, predecessors=[],
                          compatibilityFiles=[], payloadFiles=[])
         manifest = dict(target, format="happy-native-linux-v1", adapterABI=abi, cliProfile="happy-060bf561-v1",
@@ -95,7 +95,7 @@ class Transfer(unittest.TestCase):
             package = "./"+native["PROGRAM_PATHS"][kind].split("/",2)[2]
             settings = {key:env[key] for key in ("GOOS","GOARCH","CGO_ENABLED",isa)}
             settings.update({"vcs":"git","vcs.modified":"false","vcs.revision":source["sourceCommit"]})
-            old = "/producer-not-present/"+arch+"/"+name
+            old = "/producer-not-present/bin/"+(f"packages/happy-v1-linux-{arch}/happy" if kind == "product" else f"native-helper/happy-native-v1-linux-{arch}")
             record = dict(source, kind=kind, format="happy-native-build-verification-v1",
                           scope="compile-and-metadata-only", sourceDateEpoch=epoch, environment=env,
                           exit=0, sha256=pin, size=len(raw), goVersion=target["goVersion"], path=old,
@@ -108,7 +108,7 @@ class Transfer(unittest.TestCase):
             inventory[kind] = dict(target, sha256=pin, path=old, verificationSHA256=digest(encoded))
         meta = dict(path="happy.service.in", size=len(unit), mode=0o644, sha256=digest(unit))
         manifest["files"].append(meta)
-        inventory["payloadFiles"].append(dict(meta, sourcePath="/producer-not-present/happy.service.in"))
+        inventory["payloadFiles"].append(dict(meta, sourcePath="/producer-not-present/packaging/native/linux-systemd/internal/native/assets/happy.service.in"))
         files["happy.service.in"] = b"edit" if changed else unit
         if checker is not None:
             name = "scripts/check-native-storage-layout.py"
@@ -495,6 +495,98 @@ for arch in (["amd64"] if "--linux-amd64" in sys.argv else ["amd64","arm64"]):
             for arch in ("amd64", "arm64"):
                 self.make(arch, web=bad)
             self.invoke()
+
+    def test_preview_evidence_rejoins_original_desktop_archives_offline(self):
+        self.make("amd64", web="1"*64)
+        self.make("arm64", web="1"*64)
+        exporter = runpy.run_path(str(HERE/"stage-linux-preview-evidence.py"))
+        outer = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        received = outer/"received"
+        self.assertEqual(self.invoke(success=True)["status"], "linux-pair-content-only")
+        exporter["stage"](self.root, "v1", received, Path("/producer-not-present"))
+        exported = {p.relative_to(received).as_posix() for p in received.rglob("*") if p.is_file()}
+        self.assertEqual(exported, {"native-evidence/happy-v1/"+n for n in exporter["RECORDS"]})
+        for record in self.evidence.iterdir():
+            self.assertEqual((received/"native-evidence/happy-v1"/record.name).read_bytes(),record.read_bytes())
+        for archive in self.root.glob("*.tar.gz"):
+            (received/archive.name).write_bytes(archive.read_bytes())
+        self.args["directory"] = str(received)
+        self.assertEqual(self.invoke(success=True)["status"],"linux-pair-content-only")
+
+    def test_preview_evidence_refuses_extra_and_unportable_input(self):
+        self.make("amd64", web="1"*64)
+        self.make("arm64", web="1"*64)
+        exporter = runpy.run_path(str(HERE/"stage-linux-preview-evidence.py"))
+        outer = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        out = outer/"received"
+        add = self.evidence/"extra.json"
+        add.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            exporter["stage"](self.root, "v1", out, Path("/producer-not-present"))
+        add.unlink()
+        record = self.evidence/"amd64-helper.json"
+        changed = json.loads(record.read_bytes())
+        changed["path"] = "/private/nonproducer/path"
+        record.write_text(json.dumps(changed))
+        with self.assertRaises(ValueError):
+            exporter["stage"](self.root, "v1", out, Path("/producer-not-present"))
+        self.assertFalse(out.exists())
+
+    def test_preview_evidence_refuses_paths_embedded_in_values_or_hidden_members(self):
+        self.make("amd64", web="1"*64)
+        self.make("arm64", web="1"*64)
+        exporter = runpy.run_path(str(HERE/"stage-linux-preview-evidence.py"))
+        outer = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        out = outer/"received"
+        record = self.evidence/"amd64-helper.json"
+        inventory = self.evidence/"amd64-inventory.json"
+        before, before_inv = record.read_bytes(), inventory.read_bytes()
+        for field, value in (("flag", "prefix=/private/topsecret"), ("flag", "-I /private/topsecret"),
+                             ("flag", "../private"), ("flag", "totally-arbitrary"), ("path", ".git/config")):
+            with self.subTest(field=field,value=value):
+                doc, inv = json.loads(before),json.loads(before_inv)
+                if field == "flag":
+                    doc["buildSettings"]["arbitraryFlag"] = value
+                else:
+                    doc["path"] = "/producer-not-present/"+value
+                    doc["command"][-2] = doc["path"]
+                    inv["helper"]["path"] = doc["path"]
+                changed = json.dumps(doc).encode()
+                record.write_bytes(changed)
+                inv["helper"]["verificationSHA256"] = digest(changed)
+                inventory.write_text(json.dumps(inv))
+                with self.assertRaises(ValueError):
+                    exporter["stage"](self.root, "v1", out, Path("/producer-not-present"))
+                self.assertFalse(out.exists())
+
+    def test_preview_evidence_refuses_untracked_licenses_and_old_compiler_records(self):
+        exporter = runpy.run_path(str(HERE/"stage-linux-preview-evidence.py"))
+        outer = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        out = outer/"received"
+        for fault in ("regular license","runtime license","v1 product","alternate Go patch"):
+            with self.subTest(fault=fault):
+                self.make("amd64", web="1"*64)
+                self.make("arm64", web="1"*64)
+                record = self.evidence/"amd64-product.json"
+                inventory = self.evidence/"amd64-inventory.json"
+                doc, inv = json.loads(record.read_bytes()), json.loads(inventory.read_bytes())
+                if fault in ("regular license","runtime license"):
+                    name = "licenses/NamedPrivateOwner.md" if fault == "regular license" else "licenses/runtime/privateowner@v1.0.0/LICENSE"
+                    original = ("/producer-not-present/bin/packages/happy-v1-linux-amd64/"+name if fault == "regular license"
+                                else "/producer-not-present/docs/reference/licenses/runtime/privateowner@v1.0.0/LICENSE")
+                    inv["payloadFiles"].append(dict(path=name,sourcePath=original,mode=0o644,size=1,sha256="a"*64))
+                elif fault == "v1 product":
+                    doc["format"] = "happy-native-build-verification-v1"
+                    del doc["webDistSHA256"]
+                else:
+                    doc["goVersion"] = inv["product"]["goVersion"] = "go1.27.99"
+                encoded = json.dumps(doc).encode()
+                record.write_bytes(encoded)
+                inv["product"]["verificationSHA256"] = digest(encoded)
+                inventory.write_text(json.dumps(inv))
+                with self.assertRaises(ValueError):
+                    exporter["stage"](self.root, "v1", out, Path("/producer-not-present"))
+                self.assertFalse(out.exists())
 
     def test_relocated_pair_without_producer_or_engine(self):
         report = self.invoke(success=True)
