@@ -72,16 +72,26 @@ def checksums(directory, names):
     return "".join(sha(directory/name)+"  "+name+"\n" for name in sorted(names))
 
 
+def core_release(tag):
+    # A missing NAS approval must never silently narrow a different release.
+    return tag == "v0.1.0"
+
+
+def scoped_linux_names(tag):
+    return {n for n in linux_names(tag) if not core_release(tag) or "-darwin-" not in n}
+
+
 def linux_names(tag):
     return {f"happy-{tag}-{system}-{arch}.tar.gz" for system in ("linux", "darwin") for arch in ARCHES} | {
         f"happy-native-{tag}-linux-{arch}.tar.gz" for arch in ARCHES}
 
 
-def check_desktop_checksums(tag, files):
+def check_desktop_checksums(tag, files, *, scoped=False):
     # The stock package job writes an ASCII sorted desktop-only checksum
     # manifest. Verify its hash against that exact projection of the already
     # checked transported archives, rather than trusting a hash of any text.
-    expected = "".join(files[name]+"  "+name+"\n" for name in sorted(linux_names(tag)))
+    names = scoped_linux_names(tag) if scoped else linux_names(tag)
+    expected = "".join(files[name]+"  "+name+"\n" for name in sorted(names))
     require(files["SHA256SUMS"] == hashlib.sha256(expected.encode("ascii")).hexdigest(),
             "Desktop archive checksums differ")
 
@@ -283,19 +293,25 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
             "OpenWrt source, products, signing mode or roster differs")
     match_receipt(router, "openwrt.json", packages)
-    status = record(nas/"nas-status.json")
-    build = status["dsmBuild"]
-    readback = None
-    if publish and "dsmReadback" in status:
-        readback = dsm_readback_profile()
-        require(status["dsmReadback"] == readback["profile"], "Unknown DSM staged readback profile")
-    extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop, dsm_readback=readback)
-    require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
-            and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
-            and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
-            and status["artifacts"] == extras and (not publish or (status["state"] == "ready" and not status["blocked"])),
-            "NAS status or approvals differ")
-    sources = [(desktop,base["files"]), (router,packages["files"]), (nas,extras)]
+    build = readback = None
+    if core_release(tag):
+        require(not nas.exists() and not nas.is_symlink(), "Unexpected NAS input for this version")
+        require(stcp is None and https is None, "Unexpected optional assets for this version")
+        sources = [(desktop, {n: base["files"][n] for n in scoped_linux_names(tag)}),
+                   (router, packages["files"])]
+    else:
+        status = record(nas/"nas-status.json")
+        build = status["dsmBuild"]
+        if publish and "dsmReadback" in status:
+            readback = dsm_readback_profile()
+            require(status["dsmReadback"] == readback["profile"], "Unknown DSM staged readback profile")
+        extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop, dsm_readback=readback)
+        require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
+                and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
+                and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
+                and status["artifacts"] == extras and (not publish or (status["state"] == "ready" and not status["blocked"])),
+                "NAS status or approvals differ")
+        sources = [(desktop,base["files"]), (router,packages["files"]), (nas,extras)]
     optional = {}
     if readback is not None:
         optional["dsmReadback"] = readback
@@ -316,6 +332,10 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             shutil.copyfile(folder/name, output/name)
             require(sha(output/name) == digest, "Asset changed during assembly")
             expected[name] = digest
+    if core_release(tag):
+        (output/"SHA256SUMS").write_text(checksums(output, scoped_linux_names(tag)), encoding="ascii")
+        expected["SHA256SUMS"] = sha(output/"SHA256SUMS")
+        optional["releaseScope"] = "linux-openwrt-docker"
     # NAS flags state the support policy, not availability. Only the files field lists
     # the actual downloads; an unapproved dry run can have no NAS packages.
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
@@ -332,7 +352,14 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
     require(manifest["mode"] == "release" and manifest["openwrtSigned"] is True
             and manifest.get("nasSigned") is False and manifest.get("qnapFreshOnly") is True
             and all(manifest[k] == identity[k] for k in identity), "Wrong source, release mode or NAS policy")
-    expected = linux_names(identity["version"]) | router_names(identity["version"], signed=True) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
+    core = core_release(identity["version"])
+    require(("releaseScope" in manifest) == core, "Different approved release scope")
+    expected = scoped_linux_names(identity["version"]) | router_names(identity["version"], signed=True) | {"SHA256SUMS"}
+    if core:
+        require(manifest["releaseScope"] == "linux-openwrt-docker" and manifest["dsmBuild"] is None
+                and not stcp and https is None and "dsmReadback" not in manifest, "Different approved release scope")
+    else:
+        expected |= nas_names(identity["version"], manifest["dsmBuild"])
     if "dsmReadback" in manifest:
         require(manifest["dsmReadback"] == dsm_readback_profile(), "Wrong sealed DSM readback profile")
     require(("stcp" in manifest) == stcp, "Changed STCP selection")
@@ -352,7 +379,7 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
     require(all(files[n] == manifest["files"][n] for n in expected)
             and checksums(folder, expected|{"release.json"}).encode() == (folder/"SHA256SUMS.release").read_bytes(),
             "Sealed release contents differ")
-    check_desktop_checksums(identity["version"], files)
+    check_desktop_checksums(identity["version"], files, scoped=True)
     linux_helper_review(identity, files, manifest.get("linuxInstallerHelpers"))
     if with_products:
         require(with_build, "Expected both build and native products")
@@ -766,20 +793,24 @@ def download_url(tag, name):
 def native_downloads(tag, files):
     """Direct Release assets, not package repository or installation claims."""
     v = numeric(tag)
-    expected = linux_names(tag) | router_names(tag, signed=True) | {"SHA256SUMS.release", "release.json"}
+    expected = scoped_linux_names(tag) | router_names(tag, signed=True) | {"SHA256SUMS.release", "release.json"}
     require(expected <= files.keys(), "Missing sealed native download")
 
     def link(name):
         require(name in expected, "Unexpected native download")
         return f"[{name}]({download_url(tag,name)})"
 
+    platforms = "Linux and OpenWrt" if core_release(tag) else "Linux, macOS and OpenWrt"
+    mac_row = "" if core_release(tag) else (
+        f"| macOS portable | {link(f'happy-{tag}-darwin-amd64.tar.gz')} | {link(f'happy-{tag}-darwin-arm64.tar.gz')} |\n"
+    )
     return (
-        f"\n\n### Linux, macOS and OpenWrt downloads · {tag}\n\n"
+        f"\n\n### {platforms} downloads · {tag}\n\n"
         "| Package | x86-64 | ARM64 |\n"
         "| --- | --- | --- |\n"
         f"| Linux portable | {link(f'happy-{tag}-linux-amd64.tar.gz')} | {link(f'happy-{tag}-linux-arm64.tar.gz')} |\n"
         f"| Linux systemd | {link(f'happy-native-{tag}-linux-amd64.tar.gz')} | {link(f'happy-native-{tag}-linux-arm64.tar.gz')} |\n"
-        f"| macOS portable | {link(f'happy-{tag}-darwin-amd64.tar.gz')} | {link(f'happy-{tag}-darwin-arm64.tar.gz')} |\n"
+        f"{mac_row}"
         f"| OpenWrt 25.12 APK | {link(f'happy-{v}-r0-x86_64.apk')} | {link(f'happy-{v}-r0-aarch64_generic.apk')} |\n"
         f"| OpenWrt 24.10 IPK | {link(f'happy_{v}-r0_x86_64.ipk')} | {link(f'happy_{v}-r0_aarch64_generic.ipk')} |\n\n"
         "OpenWrt public keys (approve each fingerprint through an independent trusted channel before import): "
@@ -854,14 +885,22 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
         require_source_ci(repo, os.environ["DEFAULT_BRANCH"], identity["sourceCommit"])
 
     releases = repo+"/releases"
+    scope_note = (
+        "Linux: portable + systemd. OpenWrt: signed APK / signed IPK feed.\n"
+        "NAS and macOS packages are not included in this version.\n"
+        if core_release(tag) else
+        "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
+    )
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
-            "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
-            "Docker images are distributed separately.")
+            f"{scope_note}Docker images are distributed separately.")
     if stcp:
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
     if https is not None:
         body += https_links(tag, files)
-    body += native_downloads(tag, files) + nas_downloads(tag, build, files) + links
+    body += native_downloads(tag, files)
+    if not core_release(tag):
+        body += nas_downloads(tag, build, files)
+    body += links
     final = number is not None
     created = False
     if not final:
@@ -945,14 +984,18 @@ def main():
         if e["GITHUB_EVENT_NAME"] == "push":
             require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
                     "Only a newly created protected tag can publish")
-            nas_plan(identity, e.get("NAS", ""))
+            if not core_release(args.tag):
+                nas_plan(identity, e.get("NAS", ""))
             repo = remote_guard(identity)
             subprocess.run(["git","merge-base","--is-ancestor","HEAD","refs/remotes/origin/"+e["DEFAULT_BRANCH"]], check=True)
             require_source_ci(repo, e["DEFAULT_BRANCH"], identity["sourceCommit"])
         else:
             require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
                     and e["GITHUB_REF"] == "refs/heads/"+e["DEFAULT_BRANCH"], "Dry run from default branch only")
-        result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))
+        if core_release(args.tag):
+            result = "version="+args.tag+"\nhttps=off\nstcp=off\nnas=off"
+        else:
+            result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))+"\nnas=on"
         if e["GITHUB_EVENT_NAME"] == "push":
             result += "\nhub="+hub_repository()
     elif args.operation == "inventory":

@@ -54,13 +54,33 @@ class NASPlan(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     m["main"]()
-                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\n" + ("hub=owner/happy\n" if publish else ""))
+                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\nnas=on\n" + ("hub=owner/happy\n" if publish else ""))
 
     def test_approved_tag_and_partial_or_empty_preview(self):
         self.validate("", False)
         self.validate(json.dumps({k:self.config[k] for k in ("version","source","dsmBuild")}), False)
         self.validate(json.dumps(self.config), True)
         self.validate(json.dumps(dict(self.config, dsmReadback="staged-media-v2-read-only")), True)
+
+    def test_only_first_release_has_core_scope(self):
+        self.assertTrue(m["core_release"]("v0.1.0"))
+        self.assertFalse(m["core_release"]("v0.1.1"))
+        self.assertFalse(m["core_release"]("v1.2.3"))
+        with TemporaryDirectory() as temp:
+            out = Path(temp)/"outputs"
+            identity = dict(self.identity, version="v0.1.0")
+            env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(out), DEFAULT_BRANCH="main",
+                       GITHUB_EVENT_NAME="push", EVENT_CREATED="true", EVENT_DELETED="false",
+                       HUB="owner/happy")
+            with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", "v0.1.0"]), \
+                    patch.dict(ops, source=lambda _:identity, remote_guard=Mock(return_value="repo"),
+                               require_source_ci=Mock(), nas_plan=Mock(side_effect=AssertionError("read NAS"))), \
+                    patch("subprocess.run") as ancestry:
+                m["main"]()
+                ops["remote_guard"].assert_called_once_with(identity)
+                ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
+                ancestry.assert_called_once()
+            self.assertEqual(out.read_text(), "version=v0.1.0\nhttps=off\nstcp=off\nnas=off\nhub=owner/happy\n")
 
     def test_require_both_producer_tool_pins(self):
         builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
@@ -440,11 +460,16 @@ class RetryContract(unittest.TestCase):
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+            env = dict(GITHUB_EVENT_NAME="push",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
         self.assertTrue(accepted())
+        self.assertTrue(accepted(NAS_MODE="off", NAS=""))
+        self.assertFalse(accepted(NAS_MODE="off"))
+        self.assertFalse(accepted(NAS_MODE="on", NAS=""))
+        self.assertFalse(accepted(NAS_MODE="other", NAS=""))
+        self.assertFalse(accepted(NAS_MODE="off", NAS="", FEED_ID=""))
         self.assertTrue(accepted(HTTPS_PAIR="on", HTTPS_ID="81"))
         self.assertFalse(accepted(HTTPS_ID="81"))
         for bad in ("", "71", "0", "x"):
@@ -1034,6 +1059,24 @@ class Release(unittest.TestCase):
         (self.out/"Happy_1.2.3_arm_64.qpkg").write_bytes(b"replacement")
         with self.assertRaises(ValueError):
             m["sealed"](self.identity,self.out,seal)
+
+    def test_core_scope_never_seals_nas_or_macos(self):
+        with patch.dict(ops, core_release=lambda tag: tag == self.tag):
+            with self.assertRaisesRegex(ValueError, "Unexpected NAS input"):
+                self.gather()
+            shutil.rmtree(self.nas)
+            seal = self.gather()
+            files = m["sealed"](self.identity, self.out, seal)
+            self.assertIn(f"happy-native-{self.tag}-linux-amd64.tar.gz", files)
+            self.assertIn(f"happy-native-{self.tag}-linux-arm64.tar.gz", files)
+            self.assertTrue(m["router_names"](self.tag, signed=True) <= set(files))
+            self.assertFalse(any("-darwin-" in n or n.endswith((".spk", ".fpk", ".qpkg")) for n in files))
+            self.assertNotIn("darwin", (self.out/"SHA256SUMS").read_text())
+            self.assertNotIn("macOS portable", m["native_downloads"](self.tag, files))
+            self.assertEqual(m["record"](self.out/"release.json")["releaseScope"], "linux-openwrt-docker")
+            (self.out/f"happy-{self.tag}-darwin-amd64.tar.gz").write_bytes(b"unapproved")
+            with self.assertRaises(ValueError):
+                m["sealed"](self.identity, self.out, seal)
 
     def test_dsm_rechecks_after_transport(self):
         # Even a self-consistent outer receipt cannot authorize a different
