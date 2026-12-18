@@ -45,6 +45,8 @@ type baiduOwnedPairProvider struct {
 	loseCreateReply                                                   bool
 	withListedDigest                                                  bool
 	listedDigestOverride                                              string // held under mu
+	outboundNamesake                                                  string // held under mu; after restart only
+	outboundReads                                                     atomic.Int32
 	folder, inboundName, inbound                                      string
 	mu                                                                sync.Mutex
 	precreated, sent, stored                                          bool
@@ -67,6 +69,10 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 	outPath := p.folder + "/" + baiduOwnedPairOutName
 	laterPath := p.folder + "/" + baiduOwnedLaterOutName
 	inPath := p.folder + "/" + p.inboundName
+	outBytes := baiduOwnedPairOut
+	if p.outboundNamesake != "" {
+		outBytes = p.outboundNamesake
+	}
 	// Paired tests write after the wrong-account detour on generation 3.
 	// The standalone restart test writes under the original gen-1 account;
 	// on generation 2 every fixture still has the distinct wrong account.
@@ -158,7 +164,8 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		}
 		id, path, name, body, link := 42, inPath, p.inboundName, p.inbound, "https://d.pcs.baidu.com/file/owned"
 		if q.Get("fsids") == "[75]" && p.stored {
-			id, path, name, body, link = 75, outPath, baiduOwnedPairOutName, baiduOwnedPairOut, "https://d.pcs.baidu.com/file/mounted-out"
+			p.outboundReads.Add(1)
+			id, path, name, body, link = 75, outPath, baiduOwnedPairOutName, outBytes, "https://d.pcs.baidu.com/file/mounted-out"
 		} else if q.Get("fsids") == "[76]" && p.laterStored {
 			id, path, name, body, link = 76, laterPath, baiduOwnedLaterOutName, baiduOwnedLaterOut, "https://d.pcs.baidu.com/file/later-out"
 		} else if q.Get("fsids") != "[42]" {
@@ -206,7 +213,8 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 		if r.Method != "GET" || !p.stored || (!writeGeneration && !(gen == 4 && p.coldComparison)) {
 			return nil, false
 		}
-		response = baiduOwnedPairOut
+		p.outboundReads.Add(1)
+		response = outBytes
 	case "d.pcs.baidu.com/file/later-out":
 		if r.Method != http.MethodGet || !p.laterStored || gen != 3 {
 			return nil, false

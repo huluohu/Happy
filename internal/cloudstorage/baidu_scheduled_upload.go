@@ -119,9 +119,53 @@ func (s *BaiduScheduledSource) uploadMissing(ctx context.Context, files []BaiduC
 			kept[key] = true
 		}
 	}
+	// Names alone cannot retire a timed upload whose original result is
+	// still unknown. When every name is already listed, no transfer is
+	// needed: stop on the exact open original and leave media comparison
+	// to the owner's explicit read-only action.
+	if len(kept) == len(list) && origin != nil {
+		fence, app := c.baiduUpload.fence, c.baiduUpload.app
+		if journal, ok := fence.(baiduTimedHistoryFence); ok {
+			var checkName string
+			for _, f := range list {
+				file := BaiduFileDigest{Name: f.Name, SHA256: f.sum, Size: len(f.Data)}
+				key, _, ok := journal.historySlot(app, s.folder, file)
+				if !ok || len(journal.historyRead(key+".timed-attempt")) == 0 {
+					continue
+				}
+				witness, err := origin(call, s.folder, s.writeAccount, file)
+				if err != nil {
+					return out, ErrScope
+				}
+				matched, open, receiptErr := classifyBaiduTimedAttempt(journal, app, s.folder, file, witness)
+				if !matched || !open && receiptErr == nil {
+					continue
+				}
+				if err := recheck(); err != nil {
+					return out, err
+				}
+				if receiptErr != nil {
+					return out, receiptErr
+				}
+				matched, open, receiptErr = classifyBaiduTimedAttempt(journal, app, s.folder, file, witness)
+				if receiptErr != nil || !matched || !open {
+					// Changed evidence must not become either kept or a
+					// newly eligible comparison on the previous observation.
+					return out, ErrBaiduPairLocalRecordUnverified
+				}
+				if checkName == "" {
+					checkName = f.Name
+				}
+			}
+			if checkName != "" {
+				out.CheckName = checkName
+				return out, ErrBaiduScheduledPrior
+			}
+		}
+	}
 	// Before reserving even the first missing file, reconcile the entire
 	// selected batch. An earlier filename must not jump a lost receipt on
-	// cold restart. An all-kept round has no writes to admit.
+	// cold restart.
 	if len(kept) < len(list) {
 		fence, app := c.baiduUpload.fence, c.baiduUpload.app
 		var prior []exactFile

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -90,6 +91,17 @@ func TestBaiduOwnedColdHTTPTimedUploadOriginalAttempt(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, loseCreateReply: true, standaloneHistory: true})
 }
 
+func TestBaiduOwnedColdHTTPTimedUploadAllKeptOriginal(t *testing.T) {
+	for _, closure := range []string{"open", "malformed", "wrong-btd1", "unreadable", "settled"} {
+		t.Run(closure, func(t *testing.T) {
+			testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{
+				appLocal: true, unsavedPair: true, loseCreateReply: closure != "settled",
+				standaloneHistory: true, timedAllKeptOriginal: closure,
+			})
+		})
+	}
+}
+
 func TestBaiduOwnedTimedUploadHistoryCloseFailureHTTPS(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, standaloneHistory: true, timedCloseFault: true})
 }
@@ -154,19 +166,20 @@ func TestBaiduOwnedReviewedImportListedDigestHTTP(t *testing.T) {
 }
 
 type baiduColdLibrary struct {
-	libraryRoute      string
-	reviewImport      bool
-	listedDigest      bool
-	compareOnly       bool
-	outbound          string
-	createBarrier     *baiduCreateBarrier
-	unsavedPair       bool
-	appLocal          bool
-	mount             string
-	loseCreateReply   bool
-	history           bool
-	standaloneHistory bool
-	timedCloseFault   bool
+	libraryRoute         string
+	reviewImport         bool
+	listedDigest         bool
+	compareOnly          bool
+	outbound             string
+	createBarrier        *baiduCreateBarrier
+	unsavedPair          bool
+	appLocal             bool
+	mount                string
+	loseCreateReply      bool
+	history              bool
+	standaloneHistory    bool
+	timedCloseFault      bool
+	timedAllKeptOriginal string
 }
 
 func TestBaiduOwnedColdHTTPMountedPair(t *testing.T) {
@@ -597,6 +610,15 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 				}
 				break
 			}
+			if library.timedAllKeptOriginal == "settled" && got.Active && (got.State == "waiting" || got.State == "complete") && got.Rounds > 0 {
+				if got.TotalUploaded != 1 || got.CheckUploadName != "" {
+					t.Fatalf("the original settled control did not record a verified upload: %+v", got)
+				}
+				if w := original.call(t, base+"upload-schedule/stop", map[string]string{"job": got.StopJob}); w.status != 200 {
+					t.Fatal("could not stop original settled control", w.status)
+				}
+				break
+			}
 			if !library.timedCloseFault && got.State == "check-remote" && !got.Active && got.CheckUploadName == timedOriginal.Name {
 				break
 			}
@@ -723,6 +745,137 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 			t.Fatal("old grant revived")
 		}
 		check(selection(root, timedOriginal, originalGrant), 412)
+		if closure := library.timedAllKeptOriginal; closure != "" {
+			markers, err := filepath.Glob(filepath.Join(journal, "*.timed-attempt"))
+			if err != nil || len(markers) != 1 {
+				t.Fatal("missing exact original timer's durable attempt", err)
+			}
+			marker := strings.TrimSuffix(markers[0], ".timed-attempt") + ".timed-settled"
+			switch closure {
+			case "settled":
+				if raw, err := os.ReadFile(marker); err != nil || !bytes.HasPrefix(raw, []byte("BTD1 ")) {
+					t.Fatal("normal owned upload did not create a genuine settled receipt", err)
+				}
+			case "malformed", "wrong-btd1", "unreadable":
+				raw := []byte("partial retained journal close")
+				if closure != "malformed" {
+					raw = []byte(fmt.Sprintf("BTD1 %064x\n", 37))
+				}
+				f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+				if err != nil {
+					t.Fatal("could not arrange an owned malformed, changed or unreadable close", err)
+				}
+				_, writeErr := f.Write(raw)
+				if err = f.Close(); writeErr != nil || err != nil {
+					t.Fatal("write owned close fixture", writeErr, err)
+				}
+				if closure == "unreadable" {
+					if err := os.Chmod(marker, 0000); err != nil {
+						t.Fatal("make owned close unreadable", err)
+					}
+				}
+			}
+			// The remote listing still finds every selected name and size,
+			// but the one original attempted item is no longer those bytes.
+			pairProvider.mu.Lock()
+			pairProvider.outboundNamesake = strings.Repeat("!", len(baiduOwnedPairOut))
+			pairProvider.mu.Unlock()
+			start := func(listing fb.FolderListing) {
+				t.Helper()
+				body := map[string]any{"remoteFolder": folder, "localSource": baiduHTTPPairTarget(listing), "confirm": true,
+					"reviewedGrant": baiduHTTPPairReview("happy:baidu:scheduled-upload:v1\x00", fresh)}
+				reviewBaiduOwnedSchedule(t, cold, "upload-schedule", body)
+				if w := cold.call(t, base+"upload-schedule/start", body); w.status != 200 || w.tls == 0 {
+					t.Fatal("fresh original timer could not start", w.status, string(w.body))
+				}
+			}
+			read := func(done func(storageScheduleStatus) bool) storageScheduleStatus {
+				t.Helper()
+				for until := time.Now().Add(4 * time.Second); ; {
+					var got storageScheduleStatus
+					w := cold.call(t, base+"upload-schedule/status", nil)
+					if w.status != 200 || w.tls == 0 || json.Unmarshal(w.body, &got) != nil {
+						t.Fatal("could not read timer", w.status)
+					}
+					if done(got) {
+						return got
+					}
+					if time.Now().After(until) {
+						t.Fatalf("no completed round or terminal state: %+v", got)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			beforeReads, beforeWrites := pairProvider.outboundReads.Load(), pairProvider.writes()
+			start(root)
+			out := read(func(st storageScheduleStatus) bool {
+				if st.State == "check-prior" {
+					return st.CheckUploadName != "" // Published only after the original worker drains.
+				}
+				return !st.Active || st.Rounds > 0 && (st.State == "waiting" || st.State == "complete")
+			})
+			if pairProvider.outboundReads.Load() != beforeReads || pairProvider.writes() != beforeWrites {
+				t.Fatal("timer automatically opened the file or resent the original write")
+			}
+			if closure == "settled" {
+				if !out.Active || (out.State != "waiting" && out.State != "complete") || out.Kept != 1 || out.TotalUploaded != 0 ||
+					out.CheckUploadName != "" || out.CheckUploadReceiptRevision != "" {
+					t.Fatalf("true original BTD1 did not permit an ordinary kept row: %+v", out)
+				}
+				if w := cold.call(t, base+"upload-schedule/stop", map[string]string{"job": out.StopJob}); w.status != 200 {
+					t.Fatal("could not stop settled control", w.status)
+				}
+				return
+			}
+			if closure == "open" {
+				if out.State != "check-prior" || out.Active || out.Kept != 0 || out.TotalUploaded != 0 ||
+					out.CheckUploadName != timedOriginal.Name || len(out.CheckUploadReceiptRevision) == 0 {
+					t.Fatalf("unresolved original counted as kept instead of stopping for read-only check: %+v", out)
+				}
+				if got := check(selection(root, timedOriginal, fresh), 200); got != "conflict" ||
+					pairProvider.outboundReads.Load() <= beforeReads || pairProvider.writes() != beforeWrites {
+					t.Fatal("explicit original readback did not report current different bytes without writing", got)
+				}
+			} else {
+				if out.State != "pair-local-record-unverified" || out.Active || out.Kept != 0 || out.TotalUploaded != 0 ||
+					out.CheckUploadName != "" || out.CheckUploadReceiptRevision != "" {
+					t.Fatalf("untrustworthy original close counted as kept or issued a receipt: %+v", out)
+				}
+				if _, err := os.Lstat(marker); err != nil {
+					t.Fatal("timer removed untrustworthy original evidence", err)
+				}
+				check(selection(root, timedOriginal, fresh), 412)
+				if pairProvider.outboundReads.Load() != beforeReads || pairProvider.writes() != beforeWrites {
+					t.Fatal("bad close allowed an original-file replay or readback")
+				}
+			}
+			// A genuinely different local folder with the very same name and
+			// bytes is an ordinary kept row, not the original attempted item.
+			created := cold.call(t, "/api/files/folders/create", fb.FolderCreateRequest{
+				Parent: "root", Name: "Independent kept source", ParentRevision: root.Current.Revision, Version: root.Version, Generation: root.Generation,
+			})
+			var other fb.FolderRecord
+			if created.status != 201 || json.Unmarshal(created.body, &other) != nil {
+				t.Fatal("create independent local folder", created.status)
+			}
+			clone := seedBaiduLocal(t, cold, list(other.ID))
+			if clone.ID == timedOriginal.ID || clone.Name != timedOriginal.Name || clone.SHA256 != timedOriginal.SHA256 {
+				t.Fatal("different source control did not use genuine same-name/content bytes")
+			}
+			beforeReads = pairProvider.outboundReads.Load()
+			start(list(other.ID))
+			out = read(func(st storageScheduleStatus) bool {
+				return !st.Active || st.Rounds > 0 && (st.State == "waiting" || st.State == "complete")
+			})
+			if !out.Active || (out.State != "waiting" && out.State != "complete") || out.Kept != 1 || out.TotalUploaded != 0 ||
+				out.CheckUploadName != "" || pairProvider.outboundReads.Load() != beforeReads || pairProvider.writes() != beforeWrites {
+				t.Fatalf("independent ordinary kept file was tied to another source's retry receipt: %+v", out)
+			}
+			if w := cold.call(t, base+"upload-schedule/stop", map[string]string{"job": out.StopJob}); w.status != 200 {
+				t.Fatal("could not stop owned control round", w.status)
+			}
+			return
+		}
 		if got := check(selection(root, timedOriginal, fresh), 200); got != "equal" {
 			t.Fatal("original local attempt did not match present remote bytes", got)
 		}

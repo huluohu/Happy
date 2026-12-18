@@ -53,6 +53,43 @@ func baiduTimedAttemptOpen(j baiduTimedHistoryFence, app, folder string, file Ba
 		j.timedClosureState(key+".timed-settled") == baiduTimedClosureAbsent
 }
 
+// classifyBaiduTimedAttempt distinguishes this source's still-open attempt
+// from a valid closure and a closure we cannot trust. Distinguish the
+// original BT1 first: another exact-name/byte file may use the same slot
+// without being the owner, account, enrollment and file it was issued for.
+func classifyBaiduTimedAttempt(j baiduTimedHistoryFence, app, folder string, file BaiduFileDigest, origin [32]byte) (matched, open bool, err error) {
+	key, slot, ok := j.historySlot(app, folder, file)
+	if !ok || origin == ([32]byte{}) {
+		return false, false, nil
+	}
+	attempt := baiduTimedAttemptRecord(slot, origin)
+	sameAttempt := func() bool {
+		return subtle.ConstantTimeCompare(j.historyRead(key+".timed-attempt"), attempt) == 1
+	}
+	if !sameAttempt() {
+		return false, false, nil
+	}
+
+	closeName := key + ".timed-settled"
+	switch j.timedClosureState(closeName) {
+	case baiduTimedClosureAbsent:
+		if sameAttempt() && j.timedClosureState(closeName) == baiduTimedClosureAbsent {
+			return true, true, nil
+		}
+	case baiduTimedClosurePresent:
+		expected := baiduTimedSettledRecord(attempt)
+		verified := func() bool {
+			return subtle.ConstantTimeCompare(j.historyRead(closeName), expected) == 1
+		}
+		if verified() && sameAttempt() && verified() && j.timedClosureState(closeName) == baiduTimedClosurePresent {
+			return true, false, nil
+		}
+	}
+	// Failed reads, noncanonical contents and racing changes are neither
+	// proof of a closure nor permission to check otherwise unknown bytes.
+	return true, false, ErrBaiduPairLocalRecordUnverified
+}
+
 // VerifyBaiduTimedAttempt asks about currently visible bytes, never which
 // operation created them. No original record means no remote file read.
 func (c *BrowserConnection) VerifyBaiduTimedAttempt(ctx context.Context, owner, grant string, file BaiduFileDigest, origin BaiduPairOrigin, live func() bool) (string, error) {

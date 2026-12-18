@@ -1211,7 +1211,8 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			set("pair-account-changed", false, nil, &result)
 			return
 		}
-		if j.provider == baiduPairSchedule && errors.Is(e, cloudstorage.ErrBaiduPairLocalRecordUnverified) {
+		if (j.provider == baiduPairSchedule || j.provider == baiduUploadSchedule) &&
+			errors.Is(e, cloudstorage.ErrBaiduPairLocalRecordUnverified) {
 			result.CheckUploadName = ""
 			result.baiduPairProof = cloudstorage.BaiduFileDigest{}
 			set("pair-local-record-unverified", false, nil, &result)

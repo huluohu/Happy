@@ -1120,7 +1120,8 @@
               !statusReply.redirected&&validWindow(result.windowEnds);
             if(baiduOutbound||inboundBaidu){
               const finished=result.active===false&&["stopped","complete","incomplete"].includes(result.state);
-              const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed","upload-record-unverified"].includes(result.state)?
+              const issue=finished||["check-local","check-remote","check-prior","auth-failed","pair-media-unavailable","upload-account-changed","upload-record-unverified"].includes(result.state)||
+                baiduOutbound&&result.state==="pair-local-record-unverified"?
                 JSON.stringify([result.state,result.windowEnds,result.source,result.destination,result.rounds,result.copied,result.kept,
                   result.checkUploadName,result.checkUploadReceiptRevision]):null;
               if((result.active===true&&!scheduleActive)||(issue!==null&&issue!==lastUploadIssue)){
