@@ -258,9 +258,10 @@ def private_file(path, limit):
 
 
 def install(reference, arch, project, media, version, private, apply, execute=storage["run"], *,
-            check_owner_status=False, check_library=False, resume_first_start=False, prepare_first_start_resume=False):
+            check_owner_status=False, check_library=False, resume_first_start=False, prepare_first_start_resume=False,
+            check_first_start_record=False):
     need(not check_library or check_owner_status, "library_check_requires_status")
-    active = sum((apply, check_owner_status, resume_first_start))
+    active = sum((apply, check_owner_status, resume_first_start, check_first_start_record))
     need(active <= 1 and (private is not None or not active)
          and (not prepare_first_start_resume or apply), "invalid_install_action")
     compose, settings = selection(reference, arch, project, media)
@@ -376,7 +377,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
         need(0 < len(payload) <= 1 << 20, "prestart_compose_model_too_large")
         return payload
 
-    if resume_first_start:
+    if resume_first_start or check_first_start_record:
         receipt = receipt_path()
         prestart = private / (".happy-hub-prestart-" + project + ".json")
         starting = private / (".happy-hub-starting-" + project + ".json")
@@ -404,10 +405,11 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 same_private()
                 return value
 
-            if record(starting) is not None:
-                raise ResumePriorOperation("first_start_may_already_have_dispatched")
-            if record(creating) is not None or record(created) is not None:
-                raise ResumePriorOperation("first_create_may_already_have_dispatched")
+            if not check_first_start_record:
+                if record(starting) is not None:
+                    raise ResumePriorOperation("first_start_may_already_have_dispatched")
+                if record(creating) is not None or record(created) is not None:
+                    raise ResumePriorOperation("first_create_may_already_have_dispatched")
             stage = record(prestart)
             initial = record(receipt)
             if stage is None or initial is None:
@@ -503,42 +505,16 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                      and info["CreatedAt"] == proof.split()[3], "prestart_volume_path_changed")
                 return path
 
-            checkpoint(None)
-            roundtrip = frozen_compose("config", "--format", "json")
-            render(roundtrip, project, media, reference, arch)
-            need(storage["PAIR"].read_json(roundtrip) == expected, "prestart_compose_stdin_differs")
-            original_mountpoint = volume_path()
-            script = EMPTY + 'test "$(stat -c %d:%i /var/lib/happy)" = "$1"\nshift\n(\n' + checker + "\n) || exit 1\n" + PRESTART_OBSERVE
-            def observe():
-                need(volume_path() == original_mountpoint, "prestart_volume_path_changed")
-                raw = call("run", "--rm", "--pull", "never", "--network", "none", "--read-only",
-                           "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--no-healthcheck",
-                           "--user", "10001:10001", "--platform", "linux/" + arch,
-                           "--mount", "type=bind,src=" + original_mountpoint + ",dst=/var/lib/happy,readonly",
-                           "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
-                           "--entrypoint", "/bin/sh", reference, "-c", script, "--",
-                           media_id, app, "verify-next", tls, authority, stamp, media_id)
-                need(prestart_evidence(raw.decode("ascii"), selected["policySHA256"])
-                     == (selected["sourceCommit"], selected["stateSHA256"])
-                     and volume_path() == original_mountpoint, "enrolled_prestart_state_changed")
+            def projection():
+                roundtrip = frozen_compose("config", "--format", "json")
+                render(roundtrip, project, media, reference, arch)
+                need(storage["PAIR"].read_json(roundtrip) == expected, "prestart_compose_stdin_differs")
 
-            observe()
-            checkpoint(None)
-            try:
-                check_management_port()
-            except ManagementPortUnavailable:
-                raise EnrolledManagementPortUnavailable("management port still unavailable") from None
-            expected_hash = frozen_compose("config", "--hash", "happy").decode("ascii").split()
-            need(len(expected_hash) == 2 and expected_hash[0] == "happy"
-                 and storage["PAIR"].IDS.fullmatch(expected_hash[1]), "compose_service_hash_unconfirmed")
-            # A create that may have reached Docker but did not return
-            # success cannot authorize an identified CID later.
-            create_intent = save_prestart(creating, receipt, initial, {
-                "version": 1, "phase": "first_create_may_have_dispatched",
-                "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
-            })
-            checkpoint(create_intent=create_intent)
-            frozen_compose("create", "--no-build", "--pull", "never", "--no-recreate", "happy", timeout=180)
+            def service_hash():
+                result = frozen_compose("config", "--hash", "happy").decode("ascii").split()
+                need(len(result) == 2 and result[0] == "happy"
+                     and storage["PAIR"].IDS.fullmatch(result[1]), "compose_service_hash_unconfirmed")
+                return result
 
             def selected_project():
                 service_ids = frozen_compose("ps", "--all", "--no-trunc", "--quiet", "happy").decode("ascii").splitlines()
@@ -548,7 +524,6 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                      and storage["PAIR"].IDS.fullmatch(service_ids[0]), "first_created_project_not_unique")
                 return service_ids[0]
 
-            cid = selected_project()
             def inspect_created_or_running(status):
                 need(selected_project() == cid, "first_created_container_changed")
                 obj = storage["singular"](call("container", "inspect", cid))
@@ -580,6 +555,95 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                     need(storage["recovery_pristine"](obj), "first_created_target_already_started")
                 return obj
 
+            if check_first_start_record:
+                # Metadata only. No access to mounted contents or start authority.
+                began, held, started = record(creating), record(created), record(starting)
+                need(began is not None and held is not None, "first_creation_not_recorded")
+                stage_hash = hashlib.sha256(stage[1]).hexdigest()
+                creation = storage["PAIR"].read_json(held[1])
+                cid = creation["container"]
+                need(storage["PAIR"].IDS.fullmatch(cid), "first_record_container_invalid")
+                created_at = storage["engine_timestamp"](creation["createdAt"])
+                need(began[1] == storage["record_bytes"]({
+                    "version": 1, "phase": "first_create_may_have_dispatched", "prestartSHA256": stage_hash,
+                }), "first_create_intent_changed")
+                projection()
+                expected_hash = service_hash()
+                need(held[1] == storage["record_bytes"]({
+                    "version": 1, "phase": "exact_container_created_not_started", "container": cid,
+                    "createdAt": creation["createdAt"], "image": image, "networkId": selected["networkId"],
+                    "composeServiceHash": expected_hash[1], "createIntentSHA256": hashlib.sha256(began[1]).hexdigest(),
+                    "initialSHA256": selected["initialSHA256"], "appIdentity": app, "storageIdentity": media_id,
+                }), "first_created_record_changed")
+                if started is not None:
+                    need(started[1] == storage["record_bytes"]({
+                        "version": 1, "phase": "first_start_may_have_dispatched", "container": cid,
+                        "prestartSHA256": stage_hash, "createdSHA256": hashlib.sha256(held[1]).hexdigest(),
+                    }), "first_start_intent_changed")
+                original_mountpoint = volume_path()
+
+                def check_record():
+                    verify_service(expected, "next", proof, image)
+                    row = call("image", "inspect", "--format", FIELDS, reference)
+                    need(loaded(row, reference, arch, version) == image
+                         and storage["PAIR"].read_json(row)[-1] == selected["sourceCommit"]
+                         and network_for(expected) == selected["networkId"], "first_record_runtime_changed")
+                    need(record(prestart) == stage and record(receipt) == initial and record(creating) == began
+                         and record(created) == held and record(starting) == started
+                         and ca["inputs"](receipt, False, directory=directory) == private_inputs,
+                         "first_record_changed")
+                    same_private()
+
+                check_record()
+                # Read one full-ID observation. Confirm it again around the
+                # receipt and Engine checks, including selected project inventory.
+                need(selected_project() == cid, "first_record_project_changed")
+                initial_obj = storage["singular"](call("container", "inspect", cid))
+                status = initial_obj["State"]["Status"]
+                need(status == "created" or (status == "exited" and started is not None),
+                     "first_record_not_confirmed_stopped")
+                observed = inspect_created_or_running(status)
+                need(observed == initial_obj and storage["engine_timestamp"](observed["Created"]) == created_at
+                     and observed["Created"] == creation["createdAt"], "first_record_container_changed")
+                check_record()
+                need(inspect_created_or_running(status) == observed, "first_record_container_changed")
+                check_record()
+                return "journal_container_not_running"
+
+            checkpoint(None)
+            projection()
+            original_mountpoint = volume_path()
+            script = EMPTY + 'test "$(stat -c %d:%i /var/lib/happy)" = "$1"\nshift\n(\n' + checker + "\n) || exit 1\n" + PRESTART_OBSERVE
+            def observe():
+                need(volume_path() == original_mountpoint, "prestart_volume_path_changed")
+                raw = call("run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+                           "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--no-healthcheck",
+                           "--user", "10001:10001", "--platform", "linux/" + arch,
+                           "--mount", "type=bind,src=" + original_mountpoint + ",dst=/var/lib/happy,readonly",
+                           "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
+                           "--entrypoint", "/bin/sh", reference, "-c", script, "--",
+                           media_id, app, "verify-next", tls, authority, stamp, media_id)
+                need(prestart_evidence(raw.decode("ascii"), selected["policySHA256"])
+                     == (selected["sourceCommit"], selected["stateSHA256"])
+                     and volume_path() == original_mountpoint, "enrolled_prestart_state_changed")
+
+            observe()
+            checkpoint(None)
+            try:
+                check_management_port()
+            except ManagementPortUnavailable:
+                raise EnrolledManagementPortUnavailable("management port still unavailable") from None
+            expected_hash = service_hash()
+            # A create that may have reached Docker but did not return
+            # success cannot authorize an identified CID later.
+            create_intent = save_prestart(creating, receipt, initial, {
+                "version": 1, "phase": "first_create_may_have_dispatched",
+                "prestartSHA256": hashlib.sha256(stage[1]).hexdigest(),
+            })
+            checkpoint(create_intent=create_intent)
+            frozen_compose("create", "--no-build", "--pull", "never", "--no-recreate", "happy", timeout=180)
+
+            cid = selected_project()
             checkpoint(create_intent=create_intent, selected_id=cid)
             first = inspect_created_or_running("created")
             observe()
@@ -797,6 +861,8 @@ def main():
                         help="with --apply, require evidence for a later start without repeating enrollment")
     actions.add_argument("--check-owner-status", action="store_true",
                          help="only recheck the original running installation and private receipt; never retry setup")
+    actions.add_argument("--check-first-start-record", action="store_true",
+                         help="inspect only the saved container and Docker metadata, never start or confirm owner")
     parser.add_argument("--check-library-registration", action="store_true",
                         help="With --check-owner-status, report the split file library registration digest; no file access")
     args = parser.parse_args()
@@ -804,13 +870,19 @@ def main():
         parser.error("--prepare-first-start-resume requires --apply")
     if args.check_library_registration and not args.check_owner_status:
         parser.error("--check-library-registration requires --check-owner-status")
-    if (args.apply or args.check_owner_status or args.resume_first_start) and args.private_dir is None:
+    if (args.apply or args.check_owner_status or args.resume_first_start or args.check_first_start_record) and args.private_dir is None:
         parser.error("apply or status requires --private-dir")
     try:
-        install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
+        result = install(args.image, args.arch, args.project, args.storage_dir, args.version, args.private_dir, args.apply,
                 check_owner_status=args.check_owner_status, check_library=args.check_library_registration,
                 resume_first_start=args.resume_first_start,
-                prepare_first_start_resume=args.prepare_first_start_resume)
+                prepare_first_start_resume=args.prepare_first_start_resume,
+                check_first_start_record=args.check_first_start_record)
+        if args.check_first_start_record:
+            need(result == "journal_container_not_running", "first_record_unknown")
+            sys.exit("The previously recorded container was observed not running. "
+                     "Mount contents, TLS and owner access were not reverified. "
+                     "This does not show whether a start was attempted. Do not replay resume or apply.")
     except EnrolledManagementPortUnavailable:
         sys.exit("Initial enrollment completed, but the management port became unavailable. "
                  "The service start was not attempted. Retain the application volume, file directory and receipts. "
@@ -821,6 +893,9 @@ def main():
                  "Keep both storage roots and all receipts. Use --check-owner-status only to check "
                  "whether the original installation is now healthy.")
     except ResumeEnrollmentEvidence:
+        if args.check_first_start_record:
+            sys.exit("First-start record status is unknown. Keep both storage roots and receipts. "
+                     "Do not replay resume or apply.")
         sys.exit("Enrollment receipts are missing or do not match. Verify the original installation arguments and receipts. "
                  "Do not rerun apply, recreate receipts or remove either storage root.")
     except ResumeForeignMount:
@@ -832,7 +907,15 @@ def main():
     except ManagementPortUnavailable:
         sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
                  "a fresh installation. Keep any existing volumes and original receipt.")
+    except RecursionError:
+        if not args.check_first_start_record:
+            raise
+        sys.exit("First-start record status is unknown. Keep both storage roots and receipts. "
+                 "Do not replay resume or apply.")
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
+        if args.check_first_start_record:
+            sys.exit("First-start record status is unknown. Keep both storage roots and receipts. "
+                     "Do not replay resume or apply.")
         if args.resume_first_start:
             sys.exit("First-start resume could not be confirmed. Verify the original installation arguments "
                      "and receipts. Do not replay resume or apply while the prior outcome is unknown. "

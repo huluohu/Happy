@@ -420,6 +420,8 @@ class Hub(unittest.TestCase):
                  resume=None, deferred_fault=None, after_create=None):
         image_id = IDS[arch]
         checking = False
+        record_only = False
+        record_inspects = 0
         events = []
         run_flags = set()
         stock_hash = None
@@ -437,6 +439,7 @@ class Hub(unittest.TestCase):
                                 policy + "  password-policy.json", json.dumps(report))) + "\n").encode()
 
         def running(op):
+            nonlocal record_inspects
             def wire(item):
                 return json.dumps(item).encode()
             project = "wrong" if fault == "wrong-owner-project" else PROJECT
@@ -459,6 +462,10 @@ class Hub(unittest.TestCase):
                                Destination="/var/lib/happy", RW=True),
                           dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
                 restarted = fault == "restart" and "status" in events
+                if record_only:
+                    record_inspects += 1
+                    if fault == "readback-running" or (fault == "readback-changing" and record_inspects > 1):
+                        pristine = False
                 if fault == "resume-created-wrong-mount":
                     mounts[1]["Source"] = "/fixture/incorrect-root"
                 state = dict(Status="created" if pristine else "running", Running=not pristine, Restarting=False,
@@ -467,7 +474,10 @@ class Hub(unittest.TestCase):
                              FinishedAt="0001-01-01T00:00:00Z", Pid=0 if pristine else 12, ExitCode=0,
                              Health={"Status":"unhealthy" if fault == "resume-unhealthy" else "healthy"},
                              Error="", OOMKilled=False, Paused=False, Dead=False)
-                obj = dict(Id=CID, Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
+                if record_only and fault == "readback-exited":
+                    state.update(Status="exited", Running=False, Pid=0, FinishedAt="2026-01-02T01:00:00Z")
+                obj = dict(Id="7"*64 if fault == "readback-replacement" else CID,
+                    Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
                     State=state, Created="2026-01-01T12:00:00.012345678Z",
                     HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports,
                         NetworkMode=project+"_happy_storage_management", CapDrop=["ALL"],
@@ -512,6 +522,10 @@ class Hub(unittest.TestCase):
                 return json.dumps(LOCAL).encode()
             self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
             op = argv[3:]
+            if record_only:
+                self.assertIn(tuple(op[:2]), (("container", "inspect"), ("image", "inspect"),
+                    ("volume", "inspect"), ("info", "--format"), ("network", "inspect"),
+                    ("network", "ls"), ("ps", "--all"), ("compose", "-p")))
             if checking:
                 self.assertIn(tuple(op[:2]), (
                     ("container", "inspect"), ("container", "exec"), ("container", "ls"),
@@ -648,6 +662,9 @@ class Hub(unittest.TestCase):
                 payload = kwargs["input"]
                 self.assertTrue(kwargs["check"])
                 op = argv[10:]
+                if record_only:
+                    self.assertIn(op, (["config", "--format", "json"], ["config", "--hash", "happy"],
+                                       ["ps", "--all", "--no-trunc", "--quiet", "happy"]))
                 if op == ["config", "--format", "json"]:
                     actual = real_run([compose_parser, *argv[4:]], input=payload,
                                       env=kwargs["env"], cwd=ROOT, timeout=10,
@@ -661,7 +678,7 @@ class Hub(unittest.TestCase):
                     stock_hash = actual.decode().split()[1]
                     return subprocess.CompletedProcess(argv, 0, actual)
                 if op == ["ps", "--all", "--no-trunc", "--quiet", "happy"]:
-                    ids = {"resume-created-multiple": CID+"\n"+"7"*64,
+                    ids = {"readback-replacement": "7"*64, "resume-created-multiple": CID+"\n"+"7"*64,
                            "resume-created-missing": ""}.get(fault, CID)
                     return subprocess.CompletedProcess(argv, 0, ids.encode() if "resume-create" in events else b"")
                 self.assertEqual(op, ["create", "--no-build", "--pull", "never", "--no-recreate", "happy"])
@@ -847,6 +864,23 @@ class Hub(unittest.TestCase):
                         self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
                                                  for f in private.iterdir()})
                         self.assertEqual(events.count("owner"), 1)
+                        command[-1] = "--check-first-start-record"
+                        record_only = True
+                        if fault == "resume-port-after-create":
+                            outcome("previously recorded container was observed not running")
+                            for fault in ("resume-created-missing", "readback-replacement", "readback-running",
+                                          "readback-changing", "resume-created-oneoff", "resume-network-changed"):
+                                record_inspects = 0
+                                outcome("First-start record status is unknown")
+                        else:
+                            outcome("First-start record status is unknown")
+                            if fault == "resume-start-reply-lost":
+                                fault = "readback-exited"
+                                outcome("previously recorded container was observed not running")
+                        self.assertEqual(events.count("resume-create"), 1)
+                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
+                        self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
+                                                 for f in private.iterdir()})
                         return
                     fault = "resume-foreign-stateless"
                     out = io.StringIO()
