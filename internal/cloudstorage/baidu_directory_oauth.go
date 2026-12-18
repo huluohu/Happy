@@ -98,18 +98,39 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 		consent.cancel()
 		return nil, ErrProvider
 	}
+	s := newBaiduDirectoryState(parent, c, state, consent, tr)
+	s.server = &http.Server{Handler: s.callbackHandler(owner, callback,
+		func(r *http.Request) bool { return c.relayDir != "" || baiduCallbackLoopback(r.RemoteAddr) },
+		func() { _ = listener.Close() }, c.relayDir != ""), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
+	s.server.SetKeepAlivesEnabled(false)
+	go func() {
+		if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) && !(errors.Is(e, net.ErrClosed) && s.sealed.Load()) {
+			s.cancel()
+		}
+	}()
+	context.AfterFunc(s.ctx, func() { s.consent.cancel(); _ = s.server.Close() })
+	return s, nil
+}
+
+// The original constructor still exclusively validates the fixed loopback
+// callback and host/relay transport before constructing directory state.
+func newBaiduDirectoryState(parent context.Context, c baiduDirectoryConfig, state string, consent *regionalConsent, tr http.RoundTripper) *baiduDirectorySession {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	q := url.Values{"authorization_type": {"directory"}, "response_type": {"code"}, "scope": {"basic,netdisk"}, "client_id": {c.clientID}, "redirect_uri": {c.callback}, "state": {state}}
 	// A noncredential identifier for the exact local review. Never return
 	// the consumed OAuth state or a code as a management action binding.
 	digest := sha256.Sum256([]byte("happy/baidu-directory-review/v1:" + state))
-	s := &baiduDirectorySession{cfg: c, authorizeURL: baiduDirectoryAuthorize + "?" + q.Encode(), state: state,
+	return &baiduDirectorySession{cfg: c, authorizeURL: baiduDirectoryAuthorize + "?" + q.Encode(), state: state,
 		reviewID: base64.RawURLEncoding.EncodeToString(digest[:]), ctx: ctx, cancel: cancel, consent: consent, codes: make(chan string, 1), http: providerHTTP(tr)}
-	s.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+}
+
+func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL, transportAllowed func(*http.Request) bool, retireCallback func(), deniedForbidden bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		if (c.relayDir == "" && !baiduCallbackLoopback(r.RemoteAddr)) || !baiduCallbackRequest(r, callback) || s.ctx.Err() != nil {
+		if !transportAllowed(r) || !baiduCallbackRequest(r, callback) || s.ctx.Err() != nil {
 			http.Error(w, "Invalid callback", 400)
 			return
 		}
@@ -143,9 +164,9 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 		// completes the exchange. Stop accepting connections immediately
 		// without closing this response or canceling the separate exchange.
 		s.sealed.Store(true)
-		_ = listener.Close()
+		retireCallback()
 		if denied {
-			if c.relayDir != "" {
+			if deniedForbidden {
 				w.WriteHeader(http.StatusForbidden)
 			}
 			_, _ = w.Write([]byte("Authorization was not granted. Return to Happy."))
@@ -160,15 +181,8 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 			f.Flush()
 		}
 		s.codes <- code
-	}), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
-	s.server.SetKeepAlivesEnabled(false)
-	go func() {
-		if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) && !(errors.Is(e, net.ErrClosed) && s.sealed.Load()) {
-			s.cancel()
-		}
-	}()
-	context.AfterFunc(ctx, func() { s.consent.cancel(); _ = s.server.Close() })
-	return s, nil
+
+	})
 }
 
 func (s *baiduDirectorySession) String() string   { return "[Baidu directory consent redacted]" }
