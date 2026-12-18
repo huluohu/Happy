@@ -140,6 +140,7 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 	}
 	const retained = "independent original Happy file contents"
 	var originalReadReview string
+	var coldReviewedChecked bool
 	run := func(path string, prep, previous, seed bool) {
 		t.Helper()
 		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
@@ -250,6 +251,36 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			t.Fatal("retained file bytes changed")
 		}
 		base := "/api/cloud-storage/baidu/"
+		reviewedInput, err := json.Marshal(map[string]string{
+			"appId": "ownedFixtureBaidu", "folder": "/approved", "callback": callback,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readPendingReview := func() cloudstorage.BrowserStatus {
+			t.Helper()
+			var pending cloudstorage.BrowserStatus
+			if err := json.Unmarshal([]byte(call("GET", base+"status", "", 200)), &pending); err != nil ||
+				!pending.Awaiting || len(pending.BaiduReviewID) != 43 {
+				t.Fatal("native selected profile did not expose the owner's pending directory review")
+			}
+			return pending
+		}
+		beginReviewed := func() (cloudstorage.BrowserStart, string) {
+			t.Helper()
+			var start cloudstorage.BrowserStart
+			if err := json.Unmarshal([]byte(call("POST", base+"directory/begin-reviewed", string(reviewedInput), 200)), &start); err != nil ||
+				start.Folder != "/approved" || start.URL == "" {
+				t.Fatal("native selected profile did not return the requested consent link")
+			}
+			// The product deliberately excludes the review ID from BrowserStart's
+			// JSON. Read it through the original authenticated status endpoint.
+			pending := readPendingReview()
+			if pending.Ready || pending.BaiduPendingURL != start.URL {
+				t.Fatal("the selected directory review is not the consent just prepared")
+			}
+			return start, pending.BaiduReviewID
+		}
 		setup := func(mode, custody, consent string, directory bool) {
 			t.Helper()
 			// The explicitly selected previous binary predates this endpoint.
@@ -272,6 +303,7 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				call("POST", base+"setup/status", `{"clientSecret":"owned-fixture-refused-bootstrap"}`, 405)
 				setup("not-configured", "not-applicable", "not-applicable", false)
 				call("POST", base+"begin", "{}", 404)
+				call("POST", base+"directory/begin-reviewed", string(reviewedInput), 404)
 			}
 			if strings.Contains(status, `"available":true`) {
 				t.Fatal("Baidu profile not disabled")
@@ -315,9 +347,14 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 		}
 		call("POST", base+"schedule/start", `{"confirm":true,"sourceFolder":"/approved","destination":{"parent":"root","parentRevision":1,"version":1,"generation":1}}`, 409)
 		if prep {
-			var start struct{ URL string }
-			if json.Unmarshal([]byte(call("POST", base+"begin", "{}", 200)), &start) != nil {
-				t.Fatal("no consent intent")
+			var start cloudstorage.BrowserStart
+			var reviewBeforeCallback string
+			if writer {
+				if json.Unmarshal([]byte(call("POST", base+"begin", "{}", 200)), &start) != nil {
+					t.Fatal("no consent intent")
+				}
+			} else {
+				start, reviewBeforeCallback = beginReviewed()
 			}
 			u, e := url.Parse(start.URL)
 			if e != nil || u.Host != "pan.baidu.com" || u.Path != "/union/oauth/authorize" || u.Query().Get("redirect_uri") != callback ||
@@ -381,6 +418,9 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				}
 				setup(mode, custody, "review-required", true)
 				if !writer {
+					if pending.BaiduReviewID != reviewBeforeCallback {
+						t.Fatal("native callback did not retain the original review")
+					}
 					originalReadReview = pending.BaiduReviewID
 					for _, route := range []string{"upload-schedule/status", "pair-schedule/status"} {
 						call("GET", base+route, "", 404)
@@ -397,6 +437,31 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			}
 		} else {
 			call("POST", base+"directory/finish", "{}", 409)
+			if !writer && originalReadReview != "" && !coldReviewedChecked {
+				_, newReview := beginReviewed()
+				if newReview == originalReadReview {
+					t.Fatal("new native process reused the old review")
+				}
+				setup(mode, custody, "pending", true)
+				cancelReview := func(review string, want int) {
+					t.Helper()
+					in, err := json.Marshal(map[string]string{"review": review})
+					if err != nil {
+						t.Fatal(err)
+					}
+					call("POST", base+"directory/cancel", string(in), want)
+				}
+				// Cancellation is local-only even if a regression retained the
+				// historical code, so this test cannot exchange it.
+				cancelReview(originalReadReview, 409)
+				setup(mode, custody, "pending", true)
+				if readPendingReview().BaiduReviewID != newReview {
+					t.Fatal("discarding the historical review changed the new owner review")
+				}
+				cancelReview(newReview, 200)
+				setup(mode, custody, "required", true)
+				coldReviewedChecked = true
+			}
 		}
 	}
 	run("", false, true, true)
@@ -406,6 +471,9 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 	t.Log("native writer profile survived restart on the original private directories; no pending consent or scheduled upload recovered")
 	run("", false, true, false)
 	run(profile, false, false, false)
+	if !coldReviewedChecked {
+		t.Fatal("cold native reviewed entry was not exercised")
+	}
 
 	// The source instance is now stopped. Restore only its ordinary data to
 	// a new destination, never the private profile or write-fence directory.
