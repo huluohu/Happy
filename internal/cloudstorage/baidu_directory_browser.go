@@ -58,6 +58,13 @@ func (c *BrowserConnection) MatchesBaiduDirectorySetup(folder, callback string) 
 		folder == c.folder && callback == c.baiduDirectoryCallback
 }
 
+// MatchesBaiduDirectoryApp checks the immutable App ID without returning it,
+// opening a callback, or contacting the provider. Scope checks are separate.
+func (c *BrowserConnection) MatchesBaiduDirectoryApp(id string) bool {
+	return c.provider == "baidu" && c.openDirectory != nil && providerID.MatchString(id) &&
+		subtle.ConstantTimeCompare([]byte(c.baiduDirectoryApp), []byte(id)) == 1
+}
+
 // CancelDirectoryReview discards only the named pending owner review.
 // A connected drive or an exchange already explicitly started is unaffected.
 func (c *BrowserConnection) CancelDirectoryReview(owner, review string) error {

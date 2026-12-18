@@ -1668,6 +1668,20 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			}
 			proof = func(expectExchanges int32) {
 				t.Helper()
+				if os.Getenv("HAPPY_TEST_BAIDU_SETUP_UI") == "1" && retiredReview == "" {
+					setApp := func(value string) bool {
+						return js(`(()=>{const i=document.querySelector("#provider-baidu [data-baidu-directory-app-review]");if(!i||i.disabled)return false;i.value=`+strconv.Quote(value)+`;return true})()`) == true
+					}
+					wait("optional Baidu App ID is editable", func() bool { return setApp("fixture-wrong-app") })
+					before := calls.Load()
+					click("准备目录授权")
+					wait("exact App ID mismatch leaves original owner unconnected", func() bool {
+						return js(`(()=>{const x=document.querySelector("#provider-baidu"),i=x?.querySelector("[data-baidu-directory-app-review]");return !!i&&!i.disabled&&i.value===""&&!x.querySelector("a[target=_blank]")&&document.body.innerText.includes("与当前部署不符。未开始授权。")})()`) == true
+					})
+					if calls.Load() != before || statusReview() != "" || !setApp("ownedBaidu") {
+						t.Fatal("mismatched app started consent, called provider or could not be corrected")
+					}
+				}
 				click("准备目录授权")
 				var auth *url.URL
 				wait("native directory authorization tab link", func() bool {

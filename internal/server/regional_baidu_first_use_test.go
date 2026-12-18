@@ -68,18 +68,32 @@ func TestBaiduFirstUseRequiresExactReviewedProfileHTTPS(t *testing.T) {
 			t.Fatalf("changed profile: %d %s", r.status, r.body)
 		}
 	}
-	r = owner.call(t, prefix+"status", nil)
-	if json.Unmarshal(r.body, &view) != nil || view.Awaiting {
-		t.Fatal("wrong review opened callback")
+	for _, trial := range []struct {
+		app  any
+		want int
+	}{{"wrong-owned-app", 412}, {"", 412}, {nil, 400}, {7, 400}} {
+		r = owner.call(t, route, map[string]any{"folder": folder, "callback": callback, "appId": trial.app})
+		if r.status != trial.want || strings.Contains(string(r.body), "wrong-owned-app") {
+			t.Fatalf("mismatched or malformed App ID returned %d, want %d", r.status, trial.want)
+		}
 	}
-	r = owner.call(t, route, req)
+	r = owner.call(t, prefix+"status", nil)
+	if json.Unmarshal(r.body, &view) != nil || view.Awaiting || outbound.Load() != 0 {
+		t.Fatal("wrong review opened callback or called provider")
+	}
+	if conn, err := net.DialTimeout("tcp4", addr, time.Second); err == nil {
+		conn.Close()
+		t.Fatal("App ID mismatch opened the callback listener")
+	}
+	r = owner.call(t, route, map[string]string{"folder": folder, "callback": callback, "appId": "owned-app"})
 	var start cloudstorage.BrowserStart
 	if r.status != 200 || json.Unmarshal(r.body, &start) != nil {
 		t.Fatalf("reviewed begin: %d %s", r.status, r.body)
 	}
 	u, e := url.Parse(start.URL)
 	if e != nil || u.Host != "pan.baidu.com" || u.Query().Get("redirect_uri") != callback ||
-		u.Query().Get("authorization_type") != "directory" || start.Folder != folder || outbound.Load() != 0 {
+		u.Query().Get("authorization_type") != "directory" || u.Query().Get("client_id") != "owned-app" ||
+		start.Folder != folder || outbound.Load() != 0 {
 		t.Fatal("review entry changed the registered callback or caused provider traffic")
 	}
 	if r := owner.call(t, route, req); r.status == 200 {

@@ -66,6 +66,13 @@
           failure.read115Refused=detail?.code==="cloud_storage_operation_refused"&&Object.keys(detail).length===1;
         } catch { /* Neither a generic conflict nor a transport error establishes expiry. */ }
       }
+      if(provider==="baidu"&&action==="directory/begin-reviewed"&&r.status===412&&r.redirected===false&&
+          r.url===window.location.origin+"/api/cloud-storage/baidu/directory/begin-reviewed"){
+        try{
+          const detail=await r.json();
+          failure.changedBaiduSetup=detail?.code==="baidu_setup_profile_changed"&&Object.keys(detail).length===1;
+        }catch{ /* An unknown reply does not prove a mismatch. */ }
+      }
       if(provider==="baidu"&&["import-reviewed","batch/preview","batch/commit"].includes(action)&&r.status===412&&r.redirected===false&&
           r.url===window.location.origin+"/api/cloud-storage/baidu/"+action){
         try {
@@ -3187,6 +3194,10 @@
             }
             if(typeof s.baiduDirectoryCallback!=="string" || !s.baiduDirectoryCallback || typeof s.folder!=="string" || !s.folder)throw Error();
             add(actions,"p",t("baiduDirectoryCallback")+" "+s.baiduDirectoryCallback);
+            const appLabel=add(actions,"label",t("baiduDirectoryAppReview")+" ");
+            const appInput=add(appLabel,"input");
+            appInput.type="text";appInput.maxLength=192;appInput.autocomplete="off";appInput.spellcheck=false;
+            appInput.dataset.baiduDirectoryAppReview="";
             let preparing=false;
             const begin=button(actions,t("baiduDirectoryBegin"),async()=>{
               if(!begin.isConnected||preparing)return;
@@ -3195,12 +3206,21 @@
               const old=displayedColdPair;
               displayedColdPair=null;
               reloadBaiduActions?.remove();
-              try{await req(provider,"directory/begin-reviewed",{folder:s.folder,callback:s.baiduDirectoryCallback});}
+              const input={folder:s.folder,callback:s.baiduDirectoryCallback};
+              if(appInput.value!=="")input.appId=appInput.value;
+              appInput.value="";
+              appInput.disabled=true;
+              try{await req(provider,"directory/begin-reviewed",input);}
               catch(error){
-                // A lost response might still have opened the callback. Read
-                // owner status rather than dispatching Begin a second time.
                 if(!begin.isConnected)return;
                 if(old)displayedColdPair={...old};
+                if(error.changedBaiduSetup===true){
+                  report(t("baiduDirectoryAppMismatch"));
+                  preparing=false;begin.disabled=false;appInput.disabled=false;
+                  return;
+                }
+                // A lost response might still have opened the callback. Read
+                // owner status rather than dispatching Begin a second time.
                 report(t("baiduSetupUnavailable"));
               }
               if(!begin.isConnected)return;

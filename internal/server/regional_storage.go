@@ -516,13 +516,15 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		var in struct {
-			Folder   string `json:"folder"`
-			Callback string `json:"callback"`
+			Folder   string  `json:"folder"`
+			Callback string  `json:"callback"`
+			AppID    *string `json:"appId"`
 		}
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
-		if r.Context().Err() != nil || !profile.MatchesBaiduDirectorySetup(in.Folder, in.Callback) {
+		appMatches := in.AppID == nil || profile.MatchesBaiduDirectoryApp(*in.AppID)
+		if r.Context().Err() != nil || !appMatches || !profile.MatchesBaiduDirectorySetup(in.Folder, in.Callback) {
 			problem(w, http.StatusPreconditionFailed, "baidu_setup_profile_changed")
 			return
 		}
