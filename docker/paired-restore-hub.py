@@ -39,7 +39,7 @@ EXPECTED = {STATE, MARKER, REGISTRATION, TLS, CA, POLICY}
 LIMITS = {STATE: 8 << 20, MARKER: 128, REGISTRATION: 4096, TLS: 98304, CA: 1 << 20, POLICY: 4 << 20}
 
 
-def mount_source(path):
+def mount_source(path, *, durable_media=False):
     """Authenticate the observed physical subtree in this Linux mount view."""
     need(os.path.isabs(path) and os.path.realpath(path) == path, "unverified_restore_mount_path")
     def unmangle(value):
@@ -72,13 +72,14 @@ def mount_source(path):
         info = os.stat(path, follow_symlinks=False)
         need(os.path.samestat(first, info) and Path("/proc/self/mountinfo").read_text().splitlines() == text,
              "restore_mount_view_changed")
+        need(not durable_media or filesystem in {"ext4", "xfs"}, "restore_media_requires_durable_filesystem")
         return device, coordinates
     finally:
         os.close(fd)
 
 
-def require_disjoint_mounts(target, originals):
-    dev, root = mount_source(target)
+def require_disjoint_mounts(target, originals, *, durable_media=False):
+    dev, root = mount_source(target, durable_media=True) if durable_media else mount_source(target)
     for source in originals:
         other, location = mount_source(source)
         need(other != dev or not ST["overlap"](root, location), "restore_overlaps_original_root")
@@ -114,7 +115,7 @@ def selected_pair(location, expected_sha, *, project, media, reference, arch):
     for path in old_roots:
         need(path == os.path.normpath(path) and os.path.isabs(path)
              and not ST["overlap"](media, path), "restore_overlaps_original_root")
-    require_disjoint_mounts(media, old_roots)
+    require_disjoint_mounts(media, old_roots, durable_media=True)
     host = ST["host_identity"](media)
     for key in ("applicationIdentity", "storageIdentity"):
         wanted = plan[key]
@@ -411,7 +412,8 @@ class RestoreTarget:
              "unverified_restore_network")
         require_disjoint_mounts(str(path), [self.media, self.before["app"]["Source"],
                                            self.before["media"]["Source"]])
-        require_disjoint_mounts(self.media, [self.before["app"]["Source"], self.before["media"]["Source"]])
+        require_disjoint_mounts(self.media, [self.before["app"]["Source"], self.before["media"]["Source"]],
+                                durable_media=True)
         identities = ST["host_identity"](str(path)), ST["host_identity"](self.media)
         need(identities[0] != identities[1]
              and all(list(value) not in (self.before["applicationIdentity"], self.before["storageIdentity"])
@@ -662,7 +664,8 @@ def check_new_restore(args):
          and all(PAIR.small_file(private / name, LIMITS[name]) == raw for name, raw in fresh.items())
          and not any(os.path.lexists(private / name) for name in names.values()),
          "restore_preflight_evidence_changed")
-    require_disjoint_mounts(args.storage_dir, [before["app"]["Source"], before["media"]["Source"]])
+    require_disjoint_mounts(args.storage_dir, [before["app"]["Source"], before["media"]["Source"]],
+                            durable_media=True)
     target.verify_target_base()
     target.no_target_project()
     check_restore_peers(target.candidate_peers(), before)
@@ -681,6 +684,8 @@ def apply_restore(args, username, password):
              and PAIR.small_file(intent, ST["RECEIPT_LIMIT"]) == source
              and all(PAIR.small_file(private / name, LIMITS[name]) == payload
                      for name, payload in fresh.items()), "restore_custody_changed")
+        require_disjoint_mounts(args.storage_dir, [before["app"]["Source"], before["media"]["Source"]],
+                                durable_media=True)
         target.verify_target_base()
 
     def save(phase, data, *, before_write=None):

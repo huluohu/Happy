@@ -437,6 +437,65 @@ class HubPairedRestore(unittest.TestCase):
             for location in ("/new-sibling", "/new-device"):
                 self.assertEqual(RESTORE["require_disjoint_mounts"](location, ["/original"]), roots[location])
 
+    def test_selected_file_root_needs_durable_filesystem_before_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            media, old_app, old_media = (root / role for role in ("new-files", "old-app", "old-files"))
+            for directory in (media, old_app, old_media):
+                directory.mkdir(mode=0o700)
+            fd = os.open(media, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                mnt_id, = [line.split()[1] for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+                           if line.startswith("mnt_id:")]
+            finally:
+                os.close(fd)
+
+            mountinfo = Path("/proc/self/mountinfo")
+            read_text = Path.read_text
+            actual = mountinfo.read_text().splitlines()
+            self.assertEqual(sum(line.split()[0] == mnt_id for line in actual), 1)
+
+            def filesystem(backing):
+                rows = []
+                for line in actual:
+                    row = line.split()
+                    if row[0] == mnt_id:
+                        row[row.index("-") + 1] = backing
+                    rows.append(" ".join(row))
+                text = "\n".join(rows) + "\n"
+                return lambda path, *a, **kw: text if path == mountinfo else read_text(path, *a, **kw)
+
+            approved = {"project": "happy-original", "hub": {"target": SOURCE, "targetDescriptor": None},
+                        "app": {"Source": str(old_app)}, "media": {"Source": str(old_media)},
+                        "applicationIdentity": [1, 1], "storageIdentity": [1, 2]}
+            intent = root / "intent.json"
+            scope = RESTORE["selected_pair"].__globals__
+            options = SimpleNamespace(private_dir=root / "private", image=SOURCE, arch="amd64", project=NEW_PROJECT,
+                                      storage_dir=str(media), version="v1.2.3", commit="4"*40, file_sha256="5"*64,
+                                      file_id="f-"+"6"*32, upgrade_receipt=root, intent_sha256="7"*64)
+
+            def forbidden(*a, **kw):
+                self.fail("tmpfs preflight reached the Engine or wrote a restore record")
+
+            with patch.dict(scope, reviewed_pair=lambda *_: (intent, b"original", approved, root / "pair"),
+                            RestoreTarget=forbidden), patch.dict(RESTORE["ST"], host_identity=lambda _: (2, 4),
+                                                                 save_record=forbidden), \
+                    patch.object(PAIR, "private_parent", side_effect=Path):
+                with patch.object(Path, "read_text", filesystem("tmpfs")):
+                    self.assertEqual(RESTORE["mount_source"](str(media)),
+                                     RESTORE["require_disjoint_mounts"](str(media), [str(old_app), str(old_media)]))
+                    for action in (lambda: RESTORE["check_new_restore"](options),
+                                   lambda: RESTORE["apply_restore"](options, "owner", "fixture-only")):
+                        with self.assertRaisesRegex(ValueError, "restore_media_requires_durable_filesystem"):
+                            action()
+                for kind in ("ext4", "xfs"):
+                    with self.subTest(filesystem=kind), patch.object(Path, "read_text", filesystem(kind)):
+                        result = RESTORE["selected_pair"](root, options.intent_sha256, project=NEW_PROJECT,
+                                                          media=str(media), reference=SOURCE, arch="amd64")
+                        self.assertEqual(result, (intent, b"original", approved, root / "pair", (2, 4)))
+            self.assertEqual(set(root.iterdir()), {media, old_app, old_media})
+            self.assertEqual(list(media.iterdir()), [])
+
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "stock Compose renderer not selected")
     def test_target_uses_only_canonical_standard_compose(self):
         class StockRender(RESTORE["RestoreTarget"]):
