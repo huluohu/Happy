@@ -298,7 +298,8 @@ test("formal secret bridge cannot be repurposed to a dry run, another job or ano
 });
 
 function assertTrialArtifact(source: string) {
-  const preview = source.slice(source.indexOf("  docker-preview:"));
+  const preview = jobs(source)["docker-preview"];
+  assert.ok(preview);
   assert.match(preview, /needs: checks/);
   assert.match(
     preview,
@@ -411,6 +412,8 @@ test("short-lived trial image artifact follows successful Docker gates with exac
 
 test("Docker trial workflow contract detects lost Compose checks or an expanded artifact", () => {
   const source = workflow("ci.yml");
+  const trial = jobs(source)["docker-preview"];
+  assert.ok(trial);
   for (const [before, after] of [
     ["-f docker/compose/source.yml config -q", "config -q"],
     ["export HAPPY_COMPOSE_PARSER=", "# export HAPPY_COMPOSE_PARSER="],
@@ -424,11 +427,54 @@ test("Docker trial workflow contract detects lost Compose checks or an expanded 
     ],
     ["happy-docker-trial/LOAD.md", "happy-docker-trial/**"],
   ]) {
-    const changed = source.replace(before, after);
+    const changedTrial = trial.replace(before, after);
+    assert.notEqual(changedTrial, trial, before);
+    const changed = source.replace(trial, () => changedTrial);
     assert.notEqual(changed, source);
     assert.throws(() => assertTrialArtifact(changed), {
       code: "ERR_ASSERTION",
     });
+  }
+});
+
+function assertPairedRestoreQuality(source: string) {
+  const { quality } = jobs(source);
+  assert.ok(quality);
+  const step = quality
+    .split(/^ {6}- /m)
+    .find((candidate) =>
+      candidate.startsWith(
+        "name: Isolated Docker pair recovery (render and owned fixtures only)\n",
+      ),
+    );
+  assert.ok(step);
+  assert.doesNotMatch(step, /^\s*(?:if|continue-on-error):/m);
+  for (const command of [
+    'export HAPPY_COMPOSE_PARSER="$fixture/compose-render"',
+    'export HAPPY_PAIR_NATIVE_FIXTURE="$fixture/native-fixture"',
+    'cc -Wall -Wextra -Werror -o "$HAPPY_PAIR_NATIVE_FIXTURE" scripts/fixtures/paired-restore-native.c',
+    '[ "$7" = config ] || exit 64',
+    "--format:json|--hash:happy) ;;",
+    '--host "unix://$fixture/no-daemon.sock" compose "$@"',
+    "python3 -IBS scripts/test-paired-restore-hub.py -v",
+  ])
+    assert.ok(step.includes(command), command);
+  return step;
+}
+
+test("ordinary CI quality requires the isolated, render-only paired restore fixture", () => {
+  const source = workflow("ci.yml");
+  const fixture = assertPairedRestoreQuality(source);
+  for (const command of [
+    '[ "$7" = config ] || exit 64',
+    "python3 -IBS scripts/test-paired-restore-hub.py -v",
+  ]) {
+    const damaged = source.replace(fixture, () => fixture.replace(command, ""));
+    assert.notEqual(damaged, source, command);
+    assert.throws(() => assertPairedRestoreQuality(damaged), {
+      code: "ERR_ASSERTION",
+    });
+    assertTrialArtifact(damaged);
   }
 });
 
