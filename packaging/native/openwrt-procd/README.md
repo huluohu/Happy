@@ -10,18 +10,19 @@ Set the example variables to your own reviewed inputs or output locations before
 
 由仓库主发布流程调用 `openwrt.yml`。手动预演只按 `vX.Y.Z` 构建未签名的两份 APK 和两份 IPK，
 `openwrt.json` 的 `signed` 为 `false`；不接触私钥，不更新源，也不能用预演产物安装。
-正式流程只接受受保护、不可移动的稳定版标签推送，包版本为 `X.Y.Z-r0`。
+正式发布使用指向已通过 CI 的默认分支提交的稳定版标签。通常推送发版提交即可触发，不用手动运行工作流。
+包版本为 `X.Y.Z-r0`；不要移动已公开的标签。
 无签名权限的任务先从标签提交独立编译 Linux amd64 和 arm64，摘要列在任务摘要中。
 签名任务从同一运行的工件 ID 获取原始程序和记录，核对两份程序、两份记录及其来源、
 前端和架构；主流程还要将四包与同一提交的 Linux 发布物逐项比对，才能调用 `openwrt-feed.yml`。
 
-发布前，限制受保护的标签创建者，禁止标签更新和删除。设置以下 GitHub Environments：
+工作流使用以下 GitHub Environments。GitHub 标签保护不是启动发布的条件：
 
 - `openwrt-preview`：不设置密钥。
-- `openwrt-signing`：仅允许受保护的版本标签，设置审核人。审核时以独立可信的源码和编译结果
+- `openwrt-signing`：仅正式发布使用。若已启用环境审核，以独立可信的源码和编译结果
   核对本次提交及程序摘要，并核实本目录打包器中 OpenWrt 25.12.6 和 24.10.8 四份
   ImageBuilder 的固定摘要与已验签的官方清单一致。工作流按 HTTPS 下载并检查固定摘要，不代替清单验签。
-- `openwrt-feed`：同样限制标签，不配置签名密钥。仅这个发布任务需要 `contents: write`。
+- `openwrt-feed`：仅正式发布更新，不配置签名密钥。仅这个发布任务需要 `contents: write`。
   仓库须公开，允许 Actions 创建及快进更新专用的 `openwrt-feed` 分支；禁止强推、删除和人工混入文件。
   不使用 GitHub Pages。
 
