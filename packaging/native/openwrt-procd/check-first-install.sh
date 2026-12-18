@@ -301,7 +301,39 @@ ipk_check() (
 	sh -c "$code" ipk "$ipk" "$ver" "$elf" "$init" "$reader" "$manifest" "$@" >/dev/null
 )
 
-elf= pin= ipk= port= approved_restore=no
+approved_cohort_member() (
+	# Only the three fixed members below use this content-reading path.
+	file=$1 limit=$2 expected=$3
+	shape='%F:%u:%g:%a:%h:%d:%i:%y:%z:%s'
+	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
+	before=$(stat -c "$shape" "$file") || exit 1
+	case "$before" in "regular file:$uid:$gid:600:1:"*) ;; *) exit 1 ;; esac
+	bytes=${before##*:}
+	case "$bytes" in ''|*[!0-9]*) exit 1 ;; esac
+	[ "$bytes" -gt 0 ] && [ "$bytes" -le "$limit" ] || exit 1
+	exec 3<"$file" || exit 1
+	same_file "$file" || exit 1
+	# Read at most the observed length plus one growth byte. The separate
+	# success line rejects a reader error even if its partial bytes hash.
+	sum=$(
+		{
+			{ timeout -k 1 8 head -c "$((bytes+1))" /proc/self/fd/3 &&
+				printf 'complete\n' >&4; } | sha256sum
+		} 4>&1
+	) || exit 1
+	[ "$sum" = "complete
+$expected  -" ] && same_file "$file" || exit 1
+	printf '%s\n' "$before"
+)
+
+cohort_members() {
+	# Match runtime bounds for state, enrollment registration and catalog.
+	approved_cohort_member "$state/state.json" 8388608 "$state_pin" &&
+	approved_cohort_member "$state/file-folders-enrolled-v1.json" 4096 "$registration_pin" &&
+	approved_cohort_member "$files/private-files-v1/index.json" 2097152 "$index_pin"
+}
+
+elf= pin= ipk= port= state_pin= approved_restore=no
 if [ "${1:-}" = --verify-split-recovery ]; then
 	check_mode=split-recovery
 	shift
@@ -319,8 +351,17 @@ elif [ "${1:-}" = --first-ipk ] || [ "${1:-}" = --verify-disabled-restore-ipk ];
 		*) refuse 'invalid IPK target' ;;
 	esac
 	set -- "$8" "$9" "$4"
-elif [ "${1:-}" = --verify-disabled-restore ]; then
-	[ "$#" = 6 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256'
+elif [ "${1:-}" = --verify-disabled-restore ] || [ "${1:-}" = --verify-disabled-restore-cohort ]; then
+	if [ "$1" = --verify-disabled-restore-cohort ]; then
+		[ "$#" = 9 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256 and three cold-backup digests'
+		state_pin=$7 registration_pin=$8 index_pin=$9
+		for digest in "$state_pin" "$registration_pin" "$index_pin"; do
+			case "$digest" in *[!0-9a-f]*) refuse 'invalid cold-backup digest';; esac
+			[ "${#digest}" = 64 ] || refuse 'invalid cold-backup digest'
+		done
+	else
+		[ "$#" = 6 ] || refuse 'expected APP_UUID FILES_UUID PORT UCI_SHA256 ELF_SHA256'
+	fi
 	approved_restore=yes check_mode=split-recovery port=$4 pin=$5 elf=$6
 	set -- "$2" "$3" "$elf"
 fi
@@ -397,6 +438,10 @@ if [ "$check_mode" = split-recovery ]; then
 		refuse 'unsafe or unfinished restored enrollment'
 	saved="$(restored_files "$state" "$files" "$uid" "$gid")" ||
 		refuse 'restored file library is missing or unsafe'
+	if [ -n "$state_pin" ]; then
+		check_first_apk_idle || exit 1
+		cohort_before=$(cohort_members) || refuse 'original cold-backup content does not match'
+	fi
 	roots
 else
 	fresh_ids=$(root_ids) || refuse 'cannot identify roots'
@@ -432,6 +477,23 @@ if [ "$check_mode" = split-recovery ]; then
 		refuse 'restored file library, roots or identity changed during inspection'
 	roots
 	mounts_ok
+	if [ -n "$state_pin" ]; then
+		[ "$(cohort_members)" = "$cohort_before" ] || refuse 'original cold-backup content changed during inspection'
+		check_first_apk_idle || exit 1
+		recheck "$@"
+		blocks_ok "$@"
+		mounts_ok
+		roots
+		[ "$(restored_files "$state" "$files" "$uid" "$gid")" = "$saved" ] ||
+			refuse 'restored file library, roots or identity changed during inspection'
+		# Opaque custody observation for the signed installed-package caller;
+		# neither actor credentials, private bytes nor mount details are printed.
+		observation=$(printf '%s\n' "$ar" "$ur" "$app_block" "$files_block" "$elf_before" "$uci_id" \
+			"$saved" "$cohort_before" "$state_pin" "$registration_pin" "$index_pin" | sha256sum) ||
+			refuse 'cannot bind the observed recovery cohort'
+		printf '%s\n' "${observation%% *}"
+		exit 0
+	fi
 	if [ -n "$pin" ]; then
 		[ -n "$ipk" ] || check_restore_apk_merges || exit 1
 		printf 'Approved disabled HTTPS settings and ELF match.\n'

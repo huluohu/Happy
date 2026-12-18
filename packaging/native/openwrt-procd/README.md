@@ -578,6 +578,27 @@ sh "$TRUSTED_SPACE_CHECK" --verify-applied-bound "$APPROVED_NEW_LOCAL_Q1" \
 不证明这一次操作何时发生、其他包文件未修改、两块盘已挂载或服务已正常。核对失败就保留现场，勿重放；成功后还须按维护流程核对
 原双盘、启动、用原账号登录并读取既有文件，不重新初始化。
 
+**已登记双盘的升级回执不确定**：若原来使用标准双盘 HTTPS，且维护前已独立保存
+同一对冷备份中 `state.json`、`file-folders-enrolled-v1.json` 和
+`private-files-v1/index.json` 的原始 SHA-256，可在独占维护窗口用以下命令
+把三项内容和上面的已安装签名 APK 合在同一次核对。另需保留原两盘 UUID、
+端口，以及原始、已停用的 UCI 副本摘要。不能从待核设备反填这些值。
+从同一可信源码目录运行，两个校验脚本必须是同一版本。
+
+```sh
+cd "$TRUSTED_OPENWRT_CHECK_DIRECTORY" &&
+  sh ./check-upgrade-space.sh --verify-applied-split-bound "$APPROVED_NEW_LOCAL_Q1" \
+    "$APPROVED_PRESERVED_UCI_SHA256" "$APPROVED_APP_UUID" "$APPROVED_FILES_UUID" "$PORT" \
+    "$APPROVED_STATE_SHA256" "$APPROVED_REGISTRATION_SHA256" "$APPROVED_FILE_INDEX_SHA256" \
+    "$APPROVED_APK_PATH" "$APPROVED_APK_SHA256"
+```
+
+仅用 25.12.6 的本地签名 APK 路径。已装包版本、原停用配置、原两块盘、登记和
+三项冷备份内容须都一致，并连续观察到相同结果。不会遍历用户库或逐个核对文件；
+不能凭此证明原升级事务成功、原进程已退出或可以启动。回执不确定或核对失败时
+保留现场，不重放安装、不重置账号。另行确认维护条件后才决定是否启动，并用原账号
+读取一份事先已知校验值的文件。
+
 ### 离线制作未签名 APK 供内部核对
 
 若只需查看拟打包的文件，使用独立的 `stage-unsigned-apks.py`，不要向正式命令传空密钥。

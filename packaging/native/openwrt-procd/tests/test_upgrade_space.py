@@ -308,6 +308,32 @@ esac
                 "reader": ("runtime_reader", "/usr/libexec/happy/openwrt-split-uci.uc"),
             }[role]
             source = source.replace(f"{variable}={canonical}", f"{variable}='{path}'")
+        split = env.pop("split_readback", None)
+        if split is not None:
+            source = source.replace("./check-first-install.sh", str(self.root/"check-first-install.sh"))
+            helper = SCRIPT.with_name("check-first-install.sh").read_bytes()
+            (self.root/"check-first-install.sh").write_bytes(helper + (b"# altered\n" if split == "checker" else b""))
+            # Pin actual source first, then simulate only the OS-bound sibling
+            # invocation (the sibling's content checks have their own fixture).
+            source = source.replace("resolve_offline=0", r'''timeout() {
+                if [ "$1 $2 $3 $4 $5" = "-k 1 75 /bin/sh -c" ]; then
+                    [ "$7 $8" = "cohort --verify-disabled-restore-cohort" ] || return 1
+                    [ "$(printf %s "$6" | /usr/bin/sha256sum | cut -d ' ' -f 1)" = "__CODE_SHA__" ] || return 1
+                    [ "${10}" = 31cc1034-7667-4a23-81e6-cd8fbbd36510 ] || return 1
+                    [ "${13}" = "$QA_SIGNED_BINARY_PIN" ] || return 1
+                    if [ -f "$QA_COHORT_CALLS" ]; then
+                        [ "$QA_COHORT_MODE" != changed ] || { printf '%064d\n' 2; return; }
+                        [ "$QA_COHORT_MODE" != lost ] || return 1
+                    fi
+                    printf x >>"$QA_COHORT_CALLS"
+                    printf '%064d\n' 1
+                    return
+                fi
+                command timeout "$@"
+            }
+            resolve_offline=0'''.replace("__CODE_SHA__", hashlib.sha256(helper).hexdigest()))
+            env.update(QA_COHORT_CALLS=str(self.root/"cohort-calls"), QA_COHORT_MODE=split,
+                       QA_SIGNED_BINARY_PIN=hashlib.sha256(self.boot_files["binary"].read_bytes()).hexdigest())
         script.write_text(source)
         flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
         prior = env.pop("prior_checksum", None)
@@ -316,6 +342,10 @@ esac
         applied = env.pop("applied_checksum", None)
         if applied is not None:
             flags = ["--verify-applied-bound", applied, env.pop("config_digest", hashlib.sha256(self.config.read_bytes()).hexdigest())]
+            if split is not None:
+                flags[0] = "--verify-applied-split-bound"
+                flags.extend(["80dc07a4-b8e9-4d0c-91ef-1cb709a8d956", "31cc1034-7667-4a23-81e6-cd8fbbd36510",
+                              "17007", "1"*64, "2"*64, "3"*64])
             rows = {f"{d}/{n}": self.boot_files[k].read_bytes()
                     for d, n, k in (("etc/init.d", "happy", "init"), ("usr/sbin", "happy", "binary"),
                                     ("usr/libexec/happy", "openwrt-split-uci.uc", "reader"))}
@@ -324,6 +354,26 @@ esac
         return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
 
+
+    def test_readback_binds_current_signed_package_and_original_cold_cohort(self):
+        local = "Q1" + base64.b64encode(bytes.fromhex("a"*40)).decode()
+        self.world.write_text("busybox\nhappy><"+local+"\n")
+        self.installed_db.write_text("C:"+local+"\nP:happy\nV:1.0.1-r0\nA:x86_64\n\n")
+        row = self.env["QA_INSTALLED_ROW"].replace("1.0.0-r0", "1.0.1-r0")
+        attempts = self.root/"cohort-calls"
+        for mode in ("exact", "changed", "lost", "checker"):
+            with self.subTest(mode=mode):
+                attempts.unlink(missing_ok=True)
+                result = self.invoke(applied_checksum=local, split_readback=mode, QA_INSTALLED_ROW=row)
+                if mode == "exact":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(attempts.read_bytes(), b"xx")
+                    self.assertIn("1.0.1-r0", result.stdout)
+                    self.assertIn("three approved cold-backup members", result.stdout)
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("cohort", result.stderr)
+                self.assertNotIn(" add ", self.log.read_text())
 
     def test_readback_requires_exact_installed_package_and_preserved_configuration(self):
         import base64

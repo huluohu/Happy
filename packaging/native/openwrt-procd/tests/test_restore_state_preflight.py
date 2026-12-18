@@ -13,7 +13,7 @@ MAIN = 'if [ "${1:-}" = --verify-split-recovery ]; then'
 
 class RestoreStatePreflightTests(unittest.TestCase):
     def invoke(self, fault=None, recover=True, remount=None, late_block=None, elf=None, arch="aarch64", strict=False,
-               registration_bytes=None, index_bytes=None, ipk=False):
+               registration_bytes=None, index_bytes=None, ipk=False, cohort=False, content_fault=None):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             state = root / "mnt/happy-data/state"
@@ -84,6 +84,14 @@ class RestoreStatePreflightTests(unittest.TestCase):
                         stream.truncate(index_bytes)
                 registration.chmod(0o600)
                 index.chmod(0o600)
+            pinned = {
+                "state": ((state/"state.json"), b"synthetic not read"),
+                "registration": (registration, registration_body),
+                "index": (index, b"opaque fixture index"),
+            }
+            if content_fault in pinned:
+                path, actual = pinned[content_fault]
+                path.write_bytes(b"x"*len(actual))
             if fault == "old-registration":
                 registration.touch()
             if fault == "old-local-library":
@@ -250,6 +258,11 @@ timeout() {
         "-k 1 1 /bin/sh -c :") shift 3; "$@" ;;
         '-k 1 3 ubus call service list {"name":"happy"}')
             [ "$QA_ACTIVATION" != registered ] && printf '%s\n' '{}' ;;
+        "-k 1 8 head -c "*"/proc/self/fd/3")
+            [ "$6" -eq "$(($(command stat -Lc %s /proc/self/fd/3)+1))" ] || return 1
+            shift 3
+            "$@" || return 1
+            [ "$QA_ACTIVATION" != cohort-read-error ] ;;
         "-k 1 8 sha256sum /proc/self/fd/3")
             if [ -f "$QA_MOUNT_CALLS" ]; then
                 : > "$QA_MOUNT_CALLS.hash"
@@ -286,8 +299,8 @@ stat() {
  fmt=$2; f=$3
  case "$fmt" in
  '%t:%T:%d:%i') printf '9:%s:8:%s\n' "$minor" "$stamp" ;;
- '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s')
-   shape=$(command stat "$1" '%F:%a:%h:%d:%i:%Y:%Z:%s' "$f") || return 1
+ '%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'|'%F:%u:%g:%a:%h:%d:%i:%y:%z:%s')
+   shape=$(command stat "$1" "%F:${fmt#%F:%u:%g:}" "$f") || return 1
    if [ "$(readlink -f "$f")" = "$QA_UCI" ]; then
        printf '%s:0:0:%s\n' "${shape%%:*}" "${shape#*:}"
        return
@@ -318,6 +331,12 @@ stat() {
                         hashlib.sha256(prepared.stdout).hexdigest()]
             if elf is not None:
                 args.append(hashlib.sha256(elf_payload).hexdigest() if elf == "exact" else elf)
+            if cohort:
+                self.assertTrue(strict and elf == "exact" and not ipk)
+                args[0] = "--verify-disabled-restore-cohort"
+                args.extend(hashlib.sha256(body).hexdigest() for _, body in pinned.values())
+                if content_fault == "missing-pin":
+                    args.pop()
             if ipk:
                 target, board, abi = (("linux-amd64", "x86/64", "x86_64") if arch == "x86_64"
                                        else ("linux-arm64", "armsr/armv8", "aarch64_generic"))
@@ -449,8 +468,9 @@ sh() {
                 expected = b"opaque fixture index"
                 if index_bytes is not None:
                     expected = expected[:index_bytes].ljust(index_bytes, b"\0")
-                self.assertEqual(index.read_bytes(), expected)
-                self.assertEqual(registration.read_bytes(), registration_body)
+                self.assertEqual(index.read_bytes(), b"x"*len(expected) if content_fault == "index" else expected)
+                self.assertEqual(registration.read_bytes(), b"x"*len(registration_body)
+                                 if content_fault == "registration" else registration_body)
                 self.assertEqual(config.read_bytes(), prepared.stdout + (b"\n" if fault == "other-copy" else b""))
             if fault in ("folders-stage", "folders-stage-late"):
                 self.assertEqual(staged_registration.read_bytes(), b"unfinished registration")
@@ -506,7 +526,7 @@ sh() {
                             self.assertIn("block-device identity changed", result.stderr)
 
     def test_final_elf_read_cannot_mask_a_changed_or_read_only_mount(self):
-        self.assertLessEqual(SCRIPT.stat().st_size, 18432)
+        self.assertLessEqual(SCRIPT.stat().st_size, 22 * 1024)
         for arch in ("x86_64", "aarch64"):
             for restore in (False, True):
                 for fault in (None, "app-ro-on-hash", "files-ro-on-hash", "files-remount-on-hash"):
@@ -554,6 +574,25 @@ sh() {
         first_apk = self.invoke("apk-merge-init", recover=False, elf="exact")
         self.assertEqual((first_apk.returncode, first_apk.stdout), (1, ""))
         self.assertIn("unresolved Happy APK merge", first_apk.stderr)
+
+    def test_content_cohort_refuses_replacement_even_when_prior_shape_still_matches(self):
+        for arch in ("x86_64", "aarch64"):
+            flags = dict(recover=True, strict=True, elf="exact", arch=arch)
+            matched = self.invoke(cohort=True, **flags)
+            self.assertEqual(matched.returncode, 0, matched.stderr)
+            self.assertRegex(matched.stdout, r"^[0-9a-f]{64}\n$")
+            for content in ("state", "registration", "index"):
+                with self.subTest(arch=arch, content=content):
+                    legacy = self.invoke(content_fault=content, **flags)
+                    self.assertEqual(legacy.returncode, 0, legacy.stderr)
+                    result = self.invoke(content_fault=content, cohort=True, **flags)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                    self.assertIn("original cold-backup content", result.stderr)
+            missing = self.invoke(cohort=True, content_fault="missing-pin", **flags)
+            self.assertEqual((missing.returncode, missing.stdout), (1, ""), missing.stderr)
+            for fault in ("registered", "cohort-read-error"):
+                refused = self.invoke(fault=fault, cohort=True, **flags)
+                self.assertEqual((refused.returncode, refused.stdout), (1, ""), refused.stderr)
 
     def test_disabled_restore_rechecks_after_last_elf_hash(self):
         for arch in ("x86_64", "aarch64"):

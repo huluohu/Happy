@@ -26,7 +26,7 @@ MAX_ARCHIVE = MAX_BINARY + 256 * 1024
 # Keep the exact reviewed launcher bound in sync with installed-IPK and APK space readers.
 MAX_INIT = 22 * 1024
 # Source-only pin check below; the checker is not an installed APK/IPK payload.
-MAX_FIRST_INSTALL = 18 * 1024
+MAX_FIRST_INSTALL = 22 * 1024
 MAX_UCI_HELPER = 8192
 UCI_HELPER = "usr/libexec/happy/openwrt-split-uci.uc"
 UCI_HELPER_SOURCE = ROOT / "files" / "openwrt-split-uci.uc"

@@ -31,17 +31,17 @@ class Artifacts(unittest.TestCase):
                       (stage.ROOT / "check-installed-ipk.sh").read_text())
         self.assertIn('limit["etc/init.d/happy"] = %d' % stage.MAX_INIT,
                       (stage.ROOT / "check-upgrade-space.sh").read_text())
-        self.assertEqual(stage.MAX_FIRST_INSTALL, 18432)
+        self.assertEqual(stage.MAX_FIRST_INSTALL, 22528)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "files").mkdir()
             init = (stage.ROOT / "files/happy.init").read_bytes()
             first = (stage.ROOT / "check-first-install.sh").read_bytes()
-            for n, m in ((22528, 18432), (22529, 18432), (22528, 18433)):
+            for n, m in ((22528, 22528), (22529, 22528), (22528, 22529)):
                 (root / "files/happy.init").write_bytes(init.ljust(n))
                 (root / "check-first-install.sh").write_bytes(first.ljust(m))
                 with mock.patch.object(stage, "ROOT", root):
-                    if n == 22528 and m == 18432:
+                    if n == 22528 and m == 22528:
                         self.assertTrue(stage.split_reader())
                     else:
                         with self.assertRaisesRegex(ValueError, "bounded"):

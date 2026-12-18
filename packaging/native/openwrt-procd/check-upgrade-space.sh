@@ -62,6 +62,7 @@ resolve_offline=0
 prior_checksum=
 applied_checksum=
 config_approved=
+verify_split_cohort=0
 valid_q1() {
 	# apk-tools 3.0.5 stores Q1 followed by canonical base64 of 20 bytes.
 	printf '%s\n' "$1" | awk '
@@ -75,14 +76,20 @@ if [ "${1:-}" = '--resolve-offline-bound' ]; then
 	valid_q1 "$prior_checksum" || refuse 'invalid independently approved prior APK checksum'
 	resolve_offline=1
 	shift 2
-elif [ "${1:-}" = '--verify-applied-bound' ]; then
-	[ "$#" -eq 5 ] || refuse 'applied check requires approved local Q1, UCI SHA-256, APK path and APK SHA-256'
+elif [ "${1:-}" = '--verify-applied-bound' ] || [ "${1:-}" = '--verify-applied-split-bound' ]; then
+	if [ "$1" = '--verify-applied-split-bound' ]; then
+		[ "$#" -eq 11 ] || refuse 'split readback requires local Q1, original UCI, two UUIDs, port, three cold-backup digests and approved APK'
+		verify_split_cohort=1
+		app_uuid=$4 files_uuid=$5 approved_port=$6 state_pin=$7 registration_pin=$8 index_pin=$9
+	else
+		[ "$#" -eq 5 ] || refuse 'applied check requires approved local Q1, UCI SHA-256, APK path and APK SHA-256'
+	fi
 	applied_checksum=$2
 	config_approved=$3
 	valid_q1 "$applied_checksum" || refuse 'invalid independently approved local APK checksum'
 	case "$config_approved" in *[!0-9a-f]*) refuse 'invalid approved UCI SHA-256' ;; esac
 	[ "${#config_approved}" -eq 64 ] || refuse 'invalid approved UCI SHA-256'
-	shift 3
+	if [ "$verify_split_cohort" -eq 1 ]; then shift 9; else shift 3; fi
 elif [ "${1:-}" = '--resolve-offline' ]; then
 	resolve_offline=1
 	shift
@@ -325,6 +332,23 @@ installed_runtime_member() (
 		[ "$(readlink -f "$file")" = "$file" ] &&
 		[ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
 	printf '%s\n' "$before"
+)
+
+observed_split_cohort() (
+	# Reuse the checked source's root-only, fixed-path dual-volume verifier.
+	# Run only the exact bounded sibling bytes, never a device/package callback.
+	script=./check-first-install.sh
+	[ -f "$script" ] && [ ! -L "$script" ] || exit 1
+	code=$(dd if="$script" bs=22529 count=1 2>/dev/null && printf .) || exit 1
+	code=${code%.}
+	digest=$(printf '%s' "$code" | sha256sum) || exit 1
+	[ "${digest%% *}" = be89d616646a7d0d5e2e08ff46a3671f077da51f778185a28021b5e8bd6d7470 ] || exit 1
+	result=$(timeout -k 1 75 /bin/sh -c "$code" cohort --verify-disabled-restore-cohort \
+		"$app_uuid" "$files_uuid" "$approved_port" "$config_approved" "$binary_pin" \
+		"$state_pin" "$registration_pin" "$index_pin") || exit 1
+	case "$result" in *[!0-9a-f]*) exit 1;; esac
+	[ "${#result}" -eq 64 ] || exit 1
+	printf '%s\n' "$result"
 )
 
 snapshot_installed_runtime() {
@@ -622,6 +646,9 @@ if [ "$resolve_offline" -eq 1 ] || [ -n "$applied_checksum" ]; then
 		check_package_destinations
 		runtime_snapshot="$(snapshot_installed_runtime 2>/dev/null)" ||
 			refuse 'installed Happy runtime files differ from approved APK; keep Happy stopped'
+		if [ "$verify_split_cohort" -eq 1 ]; then
+			old_cohort=$(observed_split_cohort) || refuse 'cannot verify original split recovery cohort; preserve both volumes'
+		fi
 		check_installed_dependencies && [ "$(read_installed_version)" = "$candidate_version" ] ||
 			refuse 'installed Happy or its dependencies changed during readback'
 		recheck_candidate || refuse 'approved APK pathname or bytes changed during readback'
@@ -631,9 +658,21 @@ if [ "$resolve_offline" -eq 1 ] || [ -n "$applied_checksum" ]; then
 		recheck_stock_release
 		check_package_destinations
 		recheck_installed_config
+		if [ "$verify_split_cohort" -eq 1 ]; then
+			[ "$(observed_split_cohort)" = "$old_cohort" ] ||
+				refuse 'original split recovery cohort changed or is unconfirmed; preserve both volumes'
+			[ "$(snapshot_installed_runtime 2>/dev/null)" = "$runtime_snapshot" ] ||
+				refuse 'installed Happy runtime files changed during split readback'
+			recheck_candidate || refuse 'approved APK changed during split readback'
+			recheck_installed_config
+		fi
 		[ "$(snapshot_package_state)" = "$before" ] ||
 			refuse 'installed package state changed during readback'
-		printf 'Happy APK readback matched %s, signed runtime files and the approved UCI; no package operation applied\n' "$candidate_version"
+		if [ "$verify_split_cohort" -eq 1 ]; then
+			printf 'Happy APK readback matched %s, signed runtime files, approved UCI and three approved cold-backup members on the original split volumes; no package or service operation applied\n' "$candidate_version"
+		else
+			printf 'Happy APK readback matched %s, signed runtime files and the approved UCI; no package operation applied\n' "$candidate_version"
+		fi
 		exit 0
 	fi
 	recheck_candidate || refuse 'approved APK pathname or bytes changed before offline resolution'
