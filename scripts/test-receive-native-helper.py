@@ -254,6 +254,64 @@ class Receive(unittest.TestCase):
                 target.unlink()
                 self.path.unlink()
 
+    def test_formal_release_receipt_readback_binds_original_attempt_inode(self):
+        import stat
+
+        attempt = "1"*64
+        args = self.release_assets() + ["--attempt-id", attempt]
+        verify = ["check-staged-release", *args[1:]]
+        target = self.dest / "happy-native"
+        before_sync = os.fsync
+
+        def lost_receipt(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("fixture: directory sync response unavailable")
+            before_sync(fd)
+
+        with patch.object(os, "setxattr", side_effect=OSError("no trusted attempt xattr")):
+            self.run_cli(args, 1)
+        self.assertFalse(target.exists())
+        with patch.object(os, "fsync", side_effect=lost_receipt):
+            self.run_cli(args, 1)
+        self.assertEqual(target.read_bytes(), self.helper)
+        original = target.stat()
+
+        readback = self.release_command(verify)
+        self.assertEqual(readback.returncode, 0, readback.stderr)
+        receipt = json.loads(readback.stdout)
+        self.assertEqual(receipt, dict(architecture="amd64", bundleSHA256=sha(self.path.read_bytes()),
+                                       helperSHA256=sha(self.helper), status="staged_helper_verified_not_executed"))
+        self.assertTrue(os.path.samestat(original, target.stat()))
+        second = self.release_command(args)
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertTrue(os.path.samestat(original, target.stat()))
+        self.run_cli(verify[:-1] + ["2"*64], 1)
+        arm64 = self.release_assets("arm64") + ["--attempt-id", attempt]
+        self.run_cli(["check-staged-release", *arm64[1:]], 1)
+        self.assertEqual(self.release_assets() + ["--attempt-id", attempt], args)
+        prior = self.root/"previous-helper"
+        target.rename(prior)
+        target.write_bytes(self.helper)
+        # Even copying the existing marker onto byte-identical old content
+        # cannot identify another inode as the original staged object.
+        xattr = receive["RELEASE_ATTEMPT_XATTR"]
+        os.setxattr(target, xattr, os.getxattr(prior, xattr))
+        target.chmod(0o500)
+        with patch.object(hashlib, "file_digest", side_effect=AssertionError("must not read stale helper")):
+            self.run_cli(verify, 1)
+        target.unlink()
+        prior.rename(target)
+        self.assertTrue(os.path.samestat(original, target.stat()))
+        self.run_cli(verify, 0)
+        unrelated = self.dest/"unrelated"
+        unrelated.write_bytes(b"other document")
+        self.run_cli(verify, 1)
+        unrelated.unlink()
+        self.path.write_bytes(self.path.read_bytes()+b"changed")
+        self.run_cli(verify, 1)
+        self.assertEqual(target.read_bytes(), self.helper)
+        self.assertTrue(os.path.samestat(original, target.stat()))
+
     def test_formal_release_cli_refuses_unapproved_or_changed_inputs(self):
         for fault in ("approval", "unapproved", "preview", "version", "architecture", "source", "product",
                       "checksum", "manifest", "archive", "duplicate", "helper", "alias"):

@@ -65,6 +65,21 @@ Continue only with exit 0 and `status: helper_staged_not_executed`. Set
 path of the selected archive in `RELEASE_DIRECTORY`. This receipt does not
 authorize installation or establish support for upgrading from an older build.
 
+If you need read-only confirmation after a lost staging receipt, retain a
+fresh random 32-byte (64 lowercase hex digits) `ATTEMPT_ID` privately before
+your original invocation, and append `--attempt-id "$ATTEMPT_ID"` to it. This
+optional mode requires Linux user extended attributes on the destination
+filesystem. It binds the original staged inode to that exact Release,
+architecture, destination and independently approved pins. Do not reuse IDs.
+
+If that invocation reports an unconfirmed result, run the same command with
+`check-staged-release` in place of `from-release` and the same attempt ID.
+Only `status: staged_helper_verified_not_executed` confirms the exact
+original staged helper is present now. The check never links, writes, starts,
+or installs anything. It cannot identify an unmarked or older copy, even
+if the bytes match, and does not certify filesystem persistence after a crash.
+Do not retry the staging write implicitly.
+
 For a private handoff with separately approved archive and helper digests,
 the direct command remains available:
 

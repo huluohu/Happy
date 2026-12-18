@@ -17,6 +17,7 @@ check = runpy.run_path(str(Path(__file__).with_name("verify-platform-cohort.py")
 need = check["need"]
 NAME = "happy-native"
 CHECKER = "scripts/check-native-storage-layout.py"
+RELEASE_ATTEMPT_XATTR = "user.happy.native-release-attempt-v1"
 
 
 def mount_id(fd):
@@ -237,7 +238,7 @@ def review_install(args):
 
 
 
-def receive_release(args):
+def receive_release(args, *, existing=False):
     """Check one downloaded Release; neither its metadata nor this action approves installation."""
     need(sys.platform == "linux" and re.fullmatch(
         r"v(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", args.version)
@@ -245,6 +246,10 @@ def receive_release(args):
     pin = check["H"]
     need(all(pin.fullmatch(p) and p != "0"*64 for p in
              (args.release_checksums_sha256, args.helper_sha256)), "separate trusted pins required")
+    attempt_id = getattr(args, "attempt_id", None)
+    need((attempt_id is None and not existing) or
+         (isinstance(attempt_id, str) and pin.fullmatch(attempt_id) and attempt_id != "0"*64),
+         "the original random attempt ID is required for readback")
     root = args.release_directory
     name = f"happy-native-{args.version}-linux-{args.arch}.tar.gz"
 
@@ -307,11 +312,27 @@ def receive_release(args):
         approved = SimpleNamespace(arch=args.arch, bundle=root/name, directory=args.directory,
                                   bundle_sha256=entries[name], helper_sha256=args.helper_sha256,
                                    source=source, product_pin=products[args.arch])
-        return receive(approved, review_guard=unchanged)
+        attempt = None if attempt_id is None else (
+            attempt_id, args.version, args.arch, args.release_checksums_sha256,
+            entries[name], args.helper_sha256, *source)
+        return receive(approved, review_guard=unchanged, attempt=attempt, existing=existing)
 
 
-def receive(args, *, review_guard=None):
-    need(sys.platform == "linux" and hasattr(os, "O_TMPFILE"), "unsupported host")
+def attempt_marker(attempt, directory, helper):
+    # The caller retains a high-entropy ID before the original handoff. Bind
+    # it to this exact Release and original inode, not just identical bytes.
+    # This is evidence on a trusted local filesystem, not a signature.
+    def inode(fd):
+        info = os.fstat(fd)
+        return info.st_dev, info.st_ino, mount_id(fd).decode("ascii")
+
+    return json.dumps((attempt, inode(directory), inode(helper)), separators=(",", ":")).encode("ascii")
+
+
+def receive(args, *, review_guard=None, attempt=None, existing=False):
+    need(sys.platform == "linux" and (existing or hasattr(os, "O_TMPFILE")), "unsupported host")
+    need(not existing or (attempt is not None and review_guard is not None
+                          and not hasattr(args, "helper_directory")), "exact Release attempt required")
     with ExitStack() as stack:
         if hasattr(args, "helper_directory"):
             args, source, dest, unchanged = hold_pair(stack, args)
@@ -320,7 +341,18 @@ def receive(args, *, review_guard=None):
             dest = held(stack, args.directory, True)
             unchanged = None
         before, target = identity(source), identity(dest)
-        need(not os.listdir(dest), "destination occupied")
+        expected = [NAME] if existing else []
+        need(os.listdir(dest) == expected, "unexpected helper directory")
+        if existing:
+            path = args.directory/NAME
+            staged = held(stack, path, False)
+            stamp = identity(staged)
+            info = os.fstat(staged)
+            mark = attempt_marker(attempt, dest, staged)
+            need(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o500
+                 and info.st_size <= 64 << 20 and stamp[-1] == target[-1]
+                 and os.path.samestat(info, os.stat(NAME, dir_fd=dest, follow_symlinks=False))
+                 and os.getxattr(staged, RELEASE_ATTEMPT_XATTR) == mark, "not the original staged helper")
         with os.fdopen(os.dup(source), "rb") as stream:
             extra = {k: getattr(args, k) for k in ("source", "product_pin") if hasattr(args, k)}
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256, **extra)
@@ -333,36 +365,60 @@ def receive(args, *, review_guard=None):
             with ExitStack() as again:
                 need(identity(source) == before == identity(held(again, args.bundle, False))
                      and identity(dest) == target == identity(held(again, args.directory, True))
-                     and not os.listdir(dest), "input or output changed")
+                     and os.listdir(dest) == expected, "input or output changed")
 
         recheck()
-        # No staging name and no extraction of other files. Linking the
-        # reviewed inode cannot replace an intervening file or symlink.
-        tmp = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dest)
-        with os.fdopen(tmp, "w+b") as f:
-            need(f.write(raw) == len(raw), "short write")
-            f.flush()
-            f.seek(0)
-            need(hashlib.file_digest(f, "sha256").hexdigest() == args.helper_sha256, "readback differs")
-            os.fchmod(tmp, 0o500)
-            os.fsync(tmp)
+        if existing:
+            with os.fdopen(os.dup(staged), "rb") as f:
+                need(info.st_size == len(raw) and hashlib.file_digest(f, "sha256").hexdigest() == args.helper_sha256,
+                     "staged helper differs")
             recheck()
-            os.link(f"/proc/self/fd/{tmp}", NAME, dst_dir_fd=dest, follow_symlinks=True)
-            os.fsync(dest)
             with ExitStack() as again:
-                current = held(again, args.directory, True)
-                final = os.fstat(tmp)
-                need(os.path.samestat(os.fstat(current), os.fstat(dest)) and mount_id(current) == target[-1]
-                     and os.listdir(current) == [NAME] and final.st_nlink == 1
-                     and stat.S_IMODE(final.st_mode) == 0o500
-                     and os.path.samestat(final, os.stat(NAME, dir_fd=current, follow_symlinks=False)),
-                     "publication uncertain")
-            if unchanged is not None:
-                unchanged()
-            if review_guard is not None:
-                review_guard()
+                live = held(again, path, False)
+                need(identity(staged) == stamp == identity(live)
+                     and os.getxattr(staged, RELEASE_ATTEMPT_XATTR) == mark,
+                     "staged helper changed")
+        else:
+            publish_helper(args, dest, target, raw, before_link=recheck,
+                           after_link=unchanged, review_guard=review_guard, attempt=attempt)
     return dict(architecture=args.arch, helperSHA256=args.helper_sha256, bundleSHA256=args.bundle_sha256,
-                status="helper_staged_not_executed")
+                status="staged_helper_verified_not_executed" if existing else "helper_staged_not_executed")
+
+
+def publish_helper(args, dest, target, raw, *, before_link, after_link, review_guard, attempt):
+    # No staging name and no extraction of other files. Linking the
+    # reviewed inode cannot replace an intervening file or symlink.
+    tmp = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dest)
+    with os.fdopen(tmp, "w+b") as f:
+        need(f.write(raw) == len(raw), "short write")
+        f.flush()
+        f.seek(0)
+        need(hashlib.file_digest(f, "sha256").hexdigest() == args.helper_sha256, "readback differs")
+        if attempt is not None:
+            os.setxattr(tmp, RELEASE_ATTEMPT_XATTR, attempt_marker(attempt, dest, tmp), flags=os.XATTR_CREATE)
+        os.fchmod(tmp, 0o500)
+        os.fsync(tmp)
+        before_link()
+        if attempt is not None:
+            need(os.getxattr(tmp, RELEASE_ATTEMPT_XATTR) == attempt_marker(attempt, dest, tmp),
+                 "attempt changed before publication")
+        os.link(f"/proc/self/fd/{tmp}", NAME, dst_dir_fd=dest, follow_symlinks=True)
+        os.fsync(dest)
+        with ExitStack() as again:
+            current = held(again, args.directory, True)
+            final = os.fstat(tmp)
+            need(os.path.samestat(os.fstat(current), os.fstat(dest)) and mount_id(current) == target[-1]
+                 and os.listdir(current) == [NAME] and final.st_nlink == 1
+                 and stat.S_IMODE(final.st_mode) == 0o500
+                 and os.path.samestat(final, os.stat(NAME, dir_fd=current, follow_symlinks=False)),
+                 "publication uncertain")
+        if attempt is not None:
+            need(os.getxattr(tmp, RELEASE_ATTEMPT_XATTR) == attempt_marker(attempt, dest, tmp),
+                 "attempt publication uncertain")
+        if after_link is not None:
+            after_link()
+        if review_guard is not None:
+            review_guard()
 
 
 class Once(argparse.Action):
@@ -373,9 +429,11 @@ class Once(argparse.Action):
 
 
 def parse(argv):
-    if argv and argv[0] == "from-release":
-        parser = argparse.ArgumentParser(prog="receive-native-helper.py from-release", allow_abbrev=False,
-            description="Stage one ABI1 helper from independently approved local GitHub Release downloads.",
+    if argv and argv[0] in ("from-release", "check-staged-release"):
+        existing = argv[0] == "check-staged-release"
+        parser = argparse.ArgumentParser(prog="receive-native-helper.py "+argv[0], allow_abbrev=False,
+            description=("Read back only the original staged ABI1 helper from a known independent Release attempt."
+                         if existing else "Stage one ABI1 helper from independently approved local GitHub Release downloads."),
             epilog="No network, signature, service, installation or upgrade authority. No downloaded code runs.")
         parser.add_argument("--version", required=True, action=Once, help="exact formal Release tag")
         parser.add_argument("--arch", required=True, choices=("amd64", "arm64"), action=Once)
@@ -386,7 +444,10 @@ def parse(argv):
         parser.add_argument("--helper-sha256", required=True, action=Once,
                             help="helper SHA-256 independently approved for this Release and architecture")
         parser.add_argument("--directory", required=True, type=Path, action=Once,
-                            help="absolute existing empty owned 0700 destination")
+                            help=("absolute owned 0700 directory containing just the original 0500 helper"
+                                  if existing else "absolute existing empty owned 0700 destination"))
+        parser.add_argument("--attempt-id", required=existing, action=Once,
+                            help="fresh random 64 lowercase hex ID retained privately before staging")
         return parser.parse_args(argv[1:])
     if argv and argv[0] in ("from-pair", "review-install"):
         review = argv[0] == "review-install"
@@ -433,12 +494,13 @@ def parse(argv):
 def main(argv=None):
     options = sys.argv[1:] if argv is None else argv
     review = bool(options) and options[0] == "review-install"
+    readback = bool(options) and options[0] == "check-staged-release"
     try:
         args = parse(options)
         if review:
             result = review_install(args)
-        elif options and options[0] == "from-release":
-            result = receive_release(args)
+        elif options and options[0] in ("from-release", "check-staged-release"):
+            result = receive_release(args, existing=options[0] == "check-staged-release")
         else:
             result = receive(args)
         print(json.dumps(result, sort_keys=True))
@@ -447,6 +509,8 @@ def main(argv=None):
             OverflowError, tarfile.TarError, EOFError, zlib.error):
         if review:
             print("Read-only fresh installation review refused.", file=sys.stderr)
+        elif readback:
+            print("Read-only Release helper attempt could not be confirmed.", file=sys.stderr)
         else:
             print("Helper handoff refused or unconfirmed; inspect the destination before retrying.", file=sys.stderr)
         return 1
