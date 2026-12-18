@@ -9,6 +9,35 @@ import (
 	"testing"
 )
 
+func TestReconcileRestoreRequiresCurrentStoppedObservation(t *testing.T) {
+	ctx := context.Background()
+	h, old := transitionFixture(t)
+	if _, err := Start(ctx, h, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Manager(ctx, ManagerStop); err != nil {
+		t.Fatal(err)
+	}
+	up, err := Upgrade(ctx, h, nextBundle(t, old.Manifest))
+	if err != nil || up.Status != "boot_restore_pending" {
+		t.Fatal(up, err)
+	}
+	req := SettleRequest{TransactionID: up.TransactionID, Action: RestoreOldSelection}
+	check := func(want bool) {
+		t.Helper()
+		h.actions, h.events, h.fs.events = nil, nil, nil
+		rec, err := Reconcile(ctx, h, req.TransactionID)
+		if err != nil || rec.ManagementReady || rec.BootEnabled || len(h.actions) != 0 ||
+			slices.Contains(rec.AllowedActions, RestoreOldSelection) != want {
+			t.Fatalf("reconcile offered rollback without the matching live stop evidence: %+v %v", rec, err)
+		}
+	}
+	h.snap.Unit.Job = "42"
+	check(false)
+	h.snap.Unit.Job = ""
+	check(true)
+}
+
 // A manual re-selection can publish the old unit before its reload result
 // arrives. The installation receipt still describes the new selection.
 func TestReconcileRestoreWithInterruptedReceipt(t *testing.T) {

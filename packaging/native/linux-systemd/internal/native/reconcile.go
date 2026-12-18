@@ -275,7 +275,7 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 			} else if ob.snapshot.Unit.Job == "" {
 				out.AllowedActions = []SettlementAction{StopSelected}
 			}
-			if !ob.tx.CandidateMayHaveRun && ob.tx.Operation == "upgrade" && ob.tx.StoppedInventorySHA256 != "" {
+			if stopped && !ob.tx.CandidateMayHaveRun && ob.tx.Operation == "upgrade" && ob.tx.StoppedInventorySHA256 != "" {
 				out.AllowedActions = append(out.AllowedActions, RestoreOldSelection)
 			}
 			if ob.tx.CandidateMayHaveRun || ob.tx.SelectedRelease == ob.tx.OldRelease {
