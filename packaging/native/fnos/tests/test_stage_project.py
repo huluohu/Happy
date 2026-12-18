@@ -1753,6 +1753,158 @@ class Project(unittest.TestCase):
                 self.assertEqual((data/name).read_bytes(), raw)
                 self.assertEqual((source/name).read_bytes(), raw)
 
+    def test_import_after_original_revocation_keeps_both_records_and_never_launches(self):
+        import contextlib
+        import sys
+        parent = os.environ.get("HAPPY_FNOS_TEST_FILES_PARENT")
+        if not parent:
+            self.skipTest("set HAPPY_FNOS_TEST_FILES_PARENT to a second owned test mount")
+        media = tempfile.TemporaryDirectory(dir=parent)
+        self.addCleanup(media.cleanup)
+        files = Path(media.name)
+        self.stage(*self.args)
+        target, lock = self.out/"Happy/app", self.out/"Happy.lock.json"
+        app, cfg, source = (self.root/name for name in ("app", "cfg", "reviewed-private-tls"))
+        for directory in (app, cfg, source):
+            directory.mkdir(mode=0o700)
+        data, private = app/"state", cfg/"happy"
+        env = {"TRIM_APPNAME":"Happy", "TRIM_PKGVAR":str(app), "TRIM_PKGETC":str(cfg),
+               "TRIM_APPDEST":str(target), "TRIM_DATA_ACCESSIBLE_PATHS":str(files)}
+        for prefix in ("TRIM_", "TRIM_RUN_"):
+            env.update({prefix+"UID":str(os.getuid()), prefix+"GID":str(os.getgid()),
+                        prefix+"USERNAME":"happy_fnos", prefix+"GROUPNAME":"happy_fnos"})
+        lib = target/"libexec"
+        loader = runpy.run_path
+        lifecycle = loader(str(lib/"happy-fnos-lifecycle.py"))["main"]
+        entry = loader(str(lib/"installer-input-preflight.py"))["main"]
+        module = loader(str(lib/"configure-launch.py"))
+        ns = module["setup"].__globals__
+        args = ["--files", str(files), "--lock", str(lock), "--lock-sha256", sha(lock.read_bytes())]
+        ca, tls = "management-ca.pem", "management-tls.json"
+        pair = {ca:b"fixture approved CA", tls:b"private-fixture TLS"}
+        startup, replaced, replacement = [], False, None
+        row = {"schema":36, "format":"enrolled", "services":0, "enabledServices":0, "unresolvedJobs":0}
+        report = {"mode":"read-only", "source":row, "candidate":row, "enrolledFence":True,
+                  "pendingJournal":False, "disposition":"enrolled_backup_untrusted",
+                  "blockers":["independent_authorization_required","qualified_apply_unavailable",
+                              "candidate_identity_not_authority"], "grantIssued":False, "applyAvailable":False}
+
+        def write(path, raw):
+            path.write_bytes(raw)
+            path.chmod(0o600)
+
+        for name, raw in pair.items():
+            write(source/name, raw)
+        flags = ["--tls-directory",str(source),"--ca-sha256",sha(pair[ca]),"--tls-sha256",sha(pair[tls])]
+
+        def read_package(path, *args, **kwargs):
+            return module if path == str(lib/"configure-launch.py") else loader(path, *args, **kwargs)
+
+        def invoke(action, extra=(), *, success=True):
+            argv = ["setup", "setup", action, *args, *extra]
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", side_effect=read_package), \
+                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                if not success:
+                    with self.assertRaises(SystemExit) as refused:
+                        entry()
+                    self.assertEqual((refused.exception.code, out.getvalue()), (1,""), err.getvalue())
+                    self.assertNotIn("private-fixture", err.getvalue())
+                    return
+                entry()
+                return json.loads(out.getvalue())
+
+        def probe(argv, **options):
+            nonlocal replaced
+            startup.append(argv[1])
+            self.assertTrue((target/"bin/happy").samefile(options["executable"]))
+            if argv[1] == "management-tls-check":
+                location = Path(argv[2].removeprefix("--data="))
+                self.assertIn(location, (source,data))
+                if replacement is not None and location == source and not replaced:
+                    leaf = archived/replacement
+                    old = self.root/"original archive member"
+                    leaf.rename(old)
+                    write(leaf, old.read_bytes())
+                    replaced = True
+                return subprocess.CompletedProcess(argv, 0)
+            if argv[1] == "password-policy-check":
+                return subprocess.CompletedProcess(argv, 0)
+            self.assertEqual(argv[1:], ["--data="+str(data), "--recovery-inspect="+str(data/"state.json"),
+                                         "--listen=deliberately-not-a-listener"])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode())
+
+        with patch.dict(os.environ, env, clear=True), patch("pwd.getpwuid") as user, \
+             patch("grp.getgrgid") as group, patch("subprocess.run", side_effect=probe), \
+             patch("os.fork", side_effect=AssertionError("TLS recovery must not dispatch a worker")), \
+             patch.dict(ns, confirm=lambda _: True):
+            user.return_value.pw_name = group.return_value.gr_name = "happy_fnos"
+            user.return_value.pw_gid = os.getgid()
+            self.assertEqual(lifecycle("install_callback"), 0)
+            data.mkdir(mode=0o700)
+            private.mkdir(mode=0o700)
+            write(data/"state.json", b"private-fixture original owner")
+            write(data/"state.json.identity-required", b"fixture enrollment marker")
+            write(data/"state.json.lock", b"")
+            write(private/"password-policy.json", b"private-fixture policy")
+            # Reproduce the shipped old approval behavior, then invoke the
+            # real package verifier and formal revoke to obtain its archive.
+            with patch.dict(ns, owner_before_approval=lambda *_: None):
+                approval = invoke("approve")
+            self.assertEqual(lifecycle("start"), 1)
+            self.assertEqual(invoke("verify"), approval)
+            revoked = invoke("revoke")["archive"]
+            archived = cfg/revoked
+            original = {name:((archived/name).stat().st_ino, (archived/name).read_bytes())
+                        for name in ("launch-review.json","launch-approval.json")}
+            pins = ["--archive",revoked,"--prior-review-sha256",approval["reviewSHA256"],
+                    "--prior-approval-sha256",approval["approvalSHA256"]]
+            no_tls = {"state.json","state.json.identity-required","state.json.lock"}
+            invoke("install-management-tls", flags, success=False)
+            invoke("install-management-tls", flags + pins[:-2], success=False)
+            invoke("install-management-tls", flags + pins[:-1]+["0"*64], success=False)
+            unknown = cfg/"launch-review.json"
+            write(unknown, b"ambiguous launch review")
+            invoke("install-management-tls", flags + pins, success=False)
+            self.assertEqual(unknown.read_bytes(), b"ambiguous launch review")
+            unknown.unlink()
+            extra = cfg/("revoked-" + "0"*32)
+            extra.mkdir(mode=0o700)
+            invoke("install-management-tls", flags + pins, success=False)
+            self.assertTrue(extra.is_dir())
+            extra.rmdir()
+            self.assertEqual({path.name for path in data.iterdir()}, no_tls)
+            # The native TLS read boundary replaces an approved record with
+            # identical bytes on a new inode; this must not authorize a write.
+            replacement = "launch-approval.json"
+            invoke("install-management-tls", flags + pins, success=False)
+            self.assertTrue(replaced)
+            self.assertEqual({path.name for path in data.iterdir()}, no_tls)
+            # Restore the original archive member only in this fixture;
+            # a refusal itself has no authority to adopt or repair records.
+            (archived/replacement).unlink()
+            (self.root/"original archive member").rename(archived/replacement)
+            replacement = None
+            final = invoke("install-management-tls", flags + pins)
+            self.assertIs(final["stopped"], True)
+            self.assertIs(final["enabled"], False)
+            self.assertEqual(set(cfg.iterdir()), {private, archived})
+            self.assertEqual({name:((archived/name).stat().st_ino, (archived/name).read_bytes())
+                              for name in original}, original)
+            unchanged = {name:((data/name).stat().st_ino, (data/name).read_bytes()) for name in pair}
+            invoke("install-management-tls", flags + pins, success=False)
+            self.assertIs(invoke("resync-management-tls", flags + pins)["enabled"], False)
+            self.assertEqual({name:((data/name).stat().st_ino, (data/name).read_bytes()) for name in pair},
+                             unchanged)
+            self.assertEqual({name:raw for name, (_, raw) in unchanged.items()}, pair)
+            self.assertEqual((data/"state.json").read_bytes(), b"private-fixture original owner")
+            self.assertEqual(lifecycle("status"), 3)
+            self.assertEqual(lifecycle("start"), 1)
+            with patch.dict(ns, confirm=lambda _: False):
+                invoke("approve", success=False)
+            self.assertFalse((cfg/"launch-approval.json").exists())
+            self.assertEqual(list(files.iterdir()), [])
+            self.assertIn("management-tls-check", startup)
+
     def test_stopped_enrollment_via_installed_setup_entry(self):
         import contextlib
         import sys

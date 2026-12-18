@@ -641,6 +641,34 @@ If the history is unclear or the result is still unconfirmed, leave stopped
 for independent reconciliation. Do not use these first-install commands to
 rotate keys or repair an existing deployment.
 
+#### Continue first TLS setup after a premature launch approval
+
+An older release could approve an enrolled owner before the first TLS pair
+was installed. If that happened, keep Happy stopped. Before using
+`setup_happy revoke`, independently retain the verified original
+`approvalSHA256` from `setup_happy verify` and the original
+`reviewSHA256`. Keep the exact `archive` name from the revocation receipt.
+Do not recreate missing pins from the files you are trying to verify.
+
+With the corrected installed release and its reviewed lock, use the
+`install-management-tls` command above with the same independently
+approved TLS inputs and append:
+
+```sh
+--archive "$ORIGINAL_REVOKED_DIRECTORY" \
+--prior-review-sha256 "$ORIGINAL_REVIEW_SHA256" \
+--prior-approval-sha256 "$ORIGINAL_APPROVAL_SHA256"
+```
+
+This only accepts the one complete original revocation, the same enrolled
+installation, its original independent writable storage, and no current or
+uncertain grant. It is not a certificate rotation or library migration.
+For an interrupted recovery, use the same archive and pins with the
+appropriate `complete-management-tls` or `resync-management-tls` check
+above. It preserves the archived records and any already verified TLS
+file. Success leaves Happy stopped and unapproved; any later approval
+and start are separate actions.
+
 For a **new** [separate library](../../../docs/files/owned-folders.md)
 use a separate private input file and an independently authorized, mounted
 file store on a different filesystem from app state. With Happy stopped,

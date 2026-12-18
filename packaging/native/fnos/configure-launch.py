@@ -337,8 +337,8 @@ def retained_storage(stack, edges, review, archive, prior_pin, uid, gid, registr
     p.need(previous.get("mediaRegistrationSHA256") == registration, "retained folder registration changed")
     raw = p.read_review(path + "/" + REVIEW, prior_pin, uid, gid, stack, edges)
     if archive_inputs is not None:
-        # An interrupted upgrade can only be withdrawn with these three
-        # objects still on the configuration mount. Hold their exact names.
+        # An archived handoff can only use these three objects on the
+        # original configuration mount. Hold their exact names.
         cfg, checks = archive_inputs
         for parent, name, child in ((cfg, archive, folder), (folder, APPROVAL, held),
                                     (folder, REVIEW, edges[-1][2])):
@@ -971,7 +971,8 @@ def install_policy(stack, edges, state, cfg, draft, source, digest, binary, inpu
     return dict(action=action, stopped=True, enabled=False, policySHA256=digest)
 
 
-def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin, action):
+def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, directory, ca_pin, tls_pin, action,
+                           *, revoked=None):
     """First import only, after enrollment and before granting launch or enrolling files."""
     uid, gid = p.actor()
     roots = draft["review"]["roots"]
@@ -1014,6 +1015,19 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
         lifecycle["private_mount"](p, edges[-1], mounts)
         return fd
 
+    archive = None
+    original_mounts = None
+    cfg_names = {"happy"}
+    if revoked is not None:
+        archive, prior_pin, approval_pin = revoked
+        cfg_names.add(archive)
+        # The only exception to the original fresh, closed config layout
+        # is this independently pinned complete revocation. Keep both
+        # archive records and the private config mount under observation.
+        p.need(set(os.listdir(cfg)) == cfg_names, message)
+        original_mounts = retained_storage(stack, edges, draft["review"], archive, prior_pin, uid, gid,
+                                            None, approval_pin, archive_inputs=(cfg, mounts))
+
     config = hold(cfg, "happy", folder=True)
     hold(config, "password-policy.json")
     data = hold(app, "state", folder=True)
@@ -1027,7 +1041,7 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def unchanged(temp=None):
-        p.need(stopped_in_app(edges, state) and os.listdir(cfg) == ["happy"]
+        p.need(stopped_in_app(edges, state) and set(os.listdir(cfg)) == cfg_names
                and os.listdir(config) == ["password-policy.json"]
                and set(os.listdir(app)) == {"happy-lifecycle", "state"}
                and set(os.listdir(data)) == (expected if temp is None else expected | {temp}), message)
@@ -1037,6 +1051,9 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
             seen = []
             current = [(path, p.held_path(now, path, uid, seen)) for path, _ in roles]
             p.need(p.held_backing(current) == backing, message)
+            if original_mounts is not None:
+                p.need(retained_mounts(now, seen, roots, uid) == original_mounts,
+                       "original revoked storage mounts changed")
             p.unchanged(seen)
         p.need(proposal(*inputs, preparing=True, new_approval=True, require_exec=True) == draft, message)
         p.unchanged(edges)
@@ -1077,9 +1094,11 @@ def install_management_tls(stack, edges, state, cfg, draft, binary, inputs, dire
         edges.append(initial)  # No directory changes permitted, including across fsync.
     unchanged()
     with ExitStack() as enrollment:
-        check_enrollment(enrollment, edges.copy(), state, cfg, draft, binary, inputs)
-    p.need(confirm(dict(draft, action=action, source=directory, destination=destination,
-                        caSHA256=ca_pin, tlsSHA256=tls_pin)), "TLS installation cancelled")
+        check_enrollment(enrollment, edges.copy(), state, cfg, draft, binary, inputs, revoked_archive=archive)
+    request = dict(draft, action=action, source=directory, destination=destination, caSHA256=ca_pin, tlsSHA256=tls_pin)
+    if revoked is not None:
+        request.update(archive=archive, priorReviewSHA256=prior_pin, priorApprovalSHA256=approval_pin)
+    p.need(confirm(request), "TLS installation cancelled")
     unchanged()
     pair = [(name, pin, read(source, name, pin)) for name, pin in ((ca, ca_pin), (tls, tls_pin))]
     check(directory)
@@ -1219,7 +1238,7 @@ def enroll_owner(stack, edges, state, cfg, draft, binary, inputs, digest, offer_
             raise ValueError(uncertain) from None
 
 
-def check_enrollment(stack, edges, state, cfg, draft, binary, inputs, *, approving=False):
+def check_enrollment(stack, edges, state, cfg, draft, binary, inputs, *, approving=False, revoked_archive=None):
     """Observe an enrolled state before launch approval, never authorize it."""
     roots = draft["review"]["roots"]
     uid, gid = p.actor()
@@ -1250,7 +1269,8 @@ def check_enrollment(stack, edges, state, cfg, draft, binary, inputs, *, approvi
         config_names = set(os.listdir(cfg))
         # During approval the original lock can contain a matching review or a
         # private staged grant. Neither supplies authority to initialize an owner.
-        untouched = APPROVAL not in config_names if approving else config_names == {"happy"}
+        expected_config = {"happy"} if revoked_archive is None else {"happy", revoked_archive}
+        untouched = APPROVAL not in config_names if approving else config_names == expected_config
         p.need(stopped_in_app(edges, state) and untouched
                and not {"access-token", "state.json.identity-pending"}.intersection(os.listdir(data)), message)
         for path, original in ((app_path, app), (roots["etc"]["path"], cfg),
@@ -1423,7 +1443,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                "original --new-review-sha256 from check-upgrade required")
     else:
         p.need(new_review is None, "--new-review-sha256 is only for withdraw-upgrade-review")
-    if recorded or withdrawing_upgrade or action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
+    revoked_tls = action in TLS_SETUP and any(value is not None for value in (archive, prior_pin, approval_pin))
+    if recorded or withdrawing_upgrade or revoked_tls or action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
@@ -1437,12 +1458,12 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     if action in ("withdraw-review", "complete-directories"):
         p.need(archive is None and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "supply --prior-review-sha256 from the original preview without --archive")
-    elif recorded or withdrawing_upgrade or action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
+    elif recorded or withdrawing_upgrade or revoked_tls or action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the independent review")
     else:
-        p.need(archive is None and prior_pin is None, "archive options require check-upgrade, approve-upgrade, withdraw-upgrade-review or finish-revoke")
+        p.need(archive is None and prior_pin is None, "archive options require explicit TLS recovery, upgrade review or finish-revoke")
     with ExitStack() as stack:
         edges = []
         launch = {}
@@ -1488,8 +1509,9 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
             p.need(stopped_in_app(edges, state), "a confirmed stopped package is required")
             p.unchanged(edges)
             if action in TLS_SETUP:
+                revoked = (archive, prior_pin, approval_pin) if revoked_tls else None
                 return install_management_tls(stack, edges, state, fd, draft, launch["binary"], (files, lock, pin),
-                                              tls_directory, ca_pin, tls_pin, action)
+                                              tls_directory, ca_pin, tls_pin, action, revoked=revoked)
             if action == "check-first-library":
                 return check_first_library(stack, edges, state, fd, draft, (files, lock, pin), uid, gid)
             if action == "enroll-owner":
@@ -1783,7 +1805,7 @@ def cli(argv):
     parser.add_argument("--prior-review-sha256", action=p.StoreOnce,
                         help="independently retained reviewSHA256 from the original preview or revocation")
     parser.add_argument("--prior-approval-sha256", action=p.StoreOnce,
-                        help="independently retained approval SHA-256 for finish-revoke, approve-upgrade, withdraw-upgrade-review or registered media check-upgrade")
+                        help="independently retained approval SHA-256 for explicit TLS recovery, finish-revoke or upgrade review")
     parser.add_argument("--new-review-sha256", dest="new_review", action=p.StoreOnce,
                         help="withdraw-upgrade-review only: retained check-upgrade reviewSHA256")
     parser.add_argument("--retained-pair", action="append", default=[],
