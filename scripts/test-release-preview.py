@@ -226,9 +226,8 @@ class ReleasePreview(unittest.TestCase):
             self.assertIn("needs.plan.result == 'success' && needs.native.result == 'success'", caller)
             self.assertNotIn("environment:", caller)
         self.assertNotRegex(preview, r"secrets[:.]")
-        guard = ("github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && "
-                 "github.repository == 'huluohu/Happy' && github.ref == "
-                 "format('refs/tags/{0}', needs.plan.outputs.version)")
+        marker = "(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))"
+        guard = marker + " && github.ref == format('refs/tags/{0}', needs.plan.outputs.version)"
         expected = {name: "${{ " + guard + " && secrets." + name + " || '' }}" for name in keys}
         records = dict(re.findall(r"^      (OPENWRT_[A-Z0-9_]+): >-\n((?:        .+\n)+)", formal, re.M))
         self.assertEqual({key: " ".join(lines.split()) for key, lines in records.items()}, expected)
@@ -240,8 +239,8 @@ class ReleasePreview(unittest.TestCase):
         _, packages = callee.split("\n  packages:\n", 1)
         self.assertIn("environment: ${{ inputs.publish && 'openwrt-signing' || 'openwrt-preview' }}", packages)
         sign = packages.split("\n        id: sign\n", 1)[1].split("\n      - id: feed", 1)[0]
-        self.assertIn("if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced && "
-                      "github.ref == format('refs/tags/{0}', inputs.version)", sign)
+        self.assertIn("if: inputs.publish && " + marker +
+                      " && github.ref == format('refs/tags/{0}', inputs.version)", sign)
         for key in keys:
             expr = "${{ secrets." + key + " }}"
             self.assertIn(expr, sign)

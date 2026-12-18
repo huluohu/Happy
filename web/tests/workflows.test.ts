@@ -9,6 +9,8 @@ const openwrtSecrets = [
   "OPENWRT_IPK_PRIVATE_B64",
 ];
 const httpsReviewSecret = "HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE";
+const automatedTag =
+  "(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))";
 const policy = {
   "ci.yml": [[], []],
   "core-race.yml": [[], []],
@@ -17,6 +19,7 @@ const policy = {
   "openwrt-feed.yml": [["workflow"], []],
   "openwrt.yml": [[], openwrtSecrets],
   "release-candidate.yml": [[], []],
+  "release-from-commit.yml": [["request"], []],
   "release-preview.yml": [[], []],
   "release.yml": [
     ["draft", "feed", "publish"],
@@ -86,18 +89,20 @@ function assertNamedBridge(
 
 function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
   const tagGuard =
-    "github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && " +
-    "github.repository == 'huluohu/Happy' && github.ref == " +
+    automatedTag +
+    " && github.ref == " +
     "format('refs/tags/{0}', needs.plan.outputs.version) && ";
   assertNamedBridge(release.openwrt, "openwrt", openwrtSecrets, tagGuard);
-  assert.match(
-    release.openwrt,
-    /^ {6}publish: \$\{\{ github\.event_name == 'push' \}\}$/m,
+  assert.ok(
+    release.openwrt.includes("      publish: ${{ " + automatedTag + " }}"),
   );
   assertNamedBridge(release["docker-publish"], "docker-hub", hubSecrets);
-  assert.match(
-    release["docker-publish"],
-    /^ {4}if: >-\n {6}!cancelled\(\) && github\.event_name == 'push' && needs\.plan\.result == 'success' && needs\.draft\.result == 'success' && needs\.docker-build\.result == 'success'$/m,
+  assert.ok(
+    release["docker-publish"].includes(
+      "!cancelled() && " +
+        automatedTag +
+        " && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'",
+    ),
   );
   assert.match(release["docker-publish"], /^ {6}publish: true$/m);
   for (const [name, body] of Object.entries(release)) {
@@ -160,10 +165,14 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     const sections = jobs(source);
     assert.doesNotMatch(
       source,
-      /pull_request_target|workflow_run|id-token:\s*write|secrets:\s*inherit|\bsecrets\s*\[/i,
+      /pull_request_target|id-token:\s*write|secrets:\s*inherit|\bsecrets\s*\[/i,
     );
     for (const permission of source.matchAll(/^\s+([a-z-]+):[ \t]*write\s*$/gm))
-      assert.equal(permission[1], "contents", file);
+      assert.ok(
+        permission[1] === "contents" ||
+          (permission[1] === "actions" && file === "release-from-commit.yml"),
+        file,
+      );
     assert.deepEqual(
       Object.entries(sections)
         .filter(([, body]) => /contents:\s*write/.test(body))
@@ -183,8 +192,14 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     );
     assert.match(
       sections.workflow,
-      file === "openwrt-feed.yml" ? /contents: write/ : /contents: read/,
+      file === "release-from-commit.yml"
+        ? /permissions: \{\}/
+        : file === "openwrt-feed.yml"
+          ? /contents: write/
+          : /contents: read/,
     );
+    if (file !== "release-from-commit.yml")
+      assert.doesNotMatch(source, /workflow_run/);
     if (file !== "ci.yml")
       assert.doesNotMatch(sections.workflow, /^ {2}pull_request:/m);
     for (const match of source.matchAll(/uses:\s*(\S+)/g)) {
@@ -220,6 +235,19 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
       file,
     );
   }
+  const dispatch = jobs(workflow("release-from-commit.yml"));
+  assert.match(dispatch.workflow, /workflows: \[CI\]/);
+  assert.match(dispatch.request, /github.event.workflow_run.event == 'push'/);
+  assert.match(
+    dispatch.request,
+    /github.event.workflow_run.head_repository.id == github.event.repository.id/,
+  );
+  assert.match(
+    dispatch.request,
+    /github.event.workflow_run.head_branch == 'main'/,
+  );
+  assert.match(dispatch.request, /actions: write/);
+  assert.match(dispatch.request, /ref: \$\{\{ github.sha \}\}/);
   const previewSource = workflow("release-preview.yml");
   assertPreviewPlanContracts(previewSource);
   const preview = jobs(previewSource);
@@ -247,7 +275,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     "feed",
     "https-review",
   ]) {
-    assert.match(release[name], /github.event_name == 'push'/);
+    assert.ok(release[name].includes(automatedTag));
     if (name === "draft" || name === "publish")
       assert.match(release[name], /environment: happy-release/);
     else if (name === "https-review")
@@ -262,10 +290,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   }
   const hub = jobs(workflow("docker-hub.yml"));
   assert.doesNotMatch(hub.build, /secrets\./);
-  assert.match(
-    hub.publish,
-    /if: inputs\.publish && github\.event_name == 'push' && github\.ref_type == 'tag' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.repository == 'huluohu\/Happy'/,
-  );
+  assert.ok(hub.publish.includes("if: inputs.publish && " + automatedTag));
   assert.match(hub.publish, /environment: happy-release/);
   const signing = jobs(workflow("openwrt.yml")).packages;
   assert.doesNotMatch(jobs(workflow("openwrt.yml")).native, /secrets\./);
@@ -276,14 +301,20 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   assert.match(sign, /secrets\.OPENWRT_APK_PRIVATE_B64/);
   assert.doesNotMatch(afterSign, /secrets\./);
 
-  assert.match(
-    signing,
-    /id: sign\n {8}if: inputs\.publish && github\.event_name == 'push' && github\.ref_type == 'tag' && github\.repository == 'huluohu\/Happy' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
+  assert.ok(
+    signing.includes(
+      "if: inputs.publish && " +
+        automatedTag +
+        " && github.ref == format('refs/tags/{0}', inputs.version)",
+    ),
   );
   const feed = jobs(workflow("openwrt-feed.yml")).publish;
-  assert.match(
-    feed,
-    /if: github\.event_name == 'push' && github\.ref_type == 'tag' && github\.repository == 'huluohu\/Happy' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
+  assert.ok(
+    feed.includes(
+      "if: " +
+        automatedTag +
+        " && github.ref == format('refs/tags/{0}', inputs.version)",
+    ),
   );
   assert.match(feed, /environment: openwrt-feed/);
   assert.match(feed, /persist-credentials: true/);
@@ -297,9 +328,10 @@ test("formal secret bridge cannot be repurposed to a dry run, another job or ano
       "github.event.created",
       "!github.event.deleted",
       "!github.event.forced",
+      "github.actor == 'github-actions[bot]'",
+      "github.event.inputs.automated == 'true'",
     ].map(
-      (guard) =>
-        ["openwrt", release.openwrt.replace(guard + " &&", "true &&")] as const,
+      (guard) => ["openwrt", release.openwrt.replace(guard, "true")] as const,
     ),
     [
       "openwrt",
@@ -451,6 +483,19 @@ test("short-lived trial image artifact follows successful Docker gates with exac
 });
 
 test("Docker trial workflow contract detects lost Compose checks or an expanded artifact", () => {
+  const dispatch = jobs(workflow("release-from-commit.yml"));
+  assert.match(dispatch.workflow, /workflows: \[CI\]/);
+  assert.match(dispatch.request, /github.event.workflow_run.event == 'push'/);
+  assert.match(
+    dispatch.request,
+    /github.event.workflow_run.head_repository.id == github.event.repository.id/,
+  );
+  assert.match(
+    dispatch.request,
+    /github.event.workflow_run.head_branch == 'main'/,
+  );
+  assert.match(dispatch.request, /actions: write/);
+  assert.match(dispatch.request, /ref: \$\{\{ github.sha \}\}/);
   const previewSource = workflow("release-preview.yml");
   const testStep =
     "      - run: node --experimental-strip-types --test tests/workflows.test.ts";

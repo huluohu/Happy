@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced && github.ref == format('refs/tags/{0}', inputs.version)
+    if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: openwrt-feed
@@ -68,5 +68,5 @@ jobs:
           PLANNED_FEED_PARENT: ${{ inputs.feed_parent }}
           PLANNED_FEED_COMMIT: ${{ inputs.feed_commit }}
           PUBLISH: 'true'
-          NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
+          NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
         run: python3 -IB packaging/native/openwrt-procd/release-feed.py publish

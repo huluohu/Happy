@@ -289,7 +289,7 @@ class RetryContract(unittest.TestCase):
         nas = self.workflow.split("\n  nas:\n", 1)[1].split("\n  https-review:\n", 1)[0]
         gate = nas.split("Recheck the live new version tag before formal NAS packaging\n", 1)[1]
         gate, vendor = gate.split("      - name: Prepare native NAS packages or offline review material\n", 1)
-        self.assertIn("if: github.event_name == 'push'\n", gate)
+        self.assertIn("github.actor == 'github-actions[bot]'", gate)
         self.assertIn("GH_TOKEN: ${{ github.token }}", gate)
         self.assertIn('scripts/release-downloads.py verify-formal-nas-source "$VERSION"', gate)
         self.assertNotIn("continue-on-error", nas)
@@ -313,7 +313,7 @@ class RetryContract(unittest.TestCase):
     def test_protected_releases_hold_one_queue_across_planning_draft_and_publish(self):
         queue = self.workflow.split("\nconcurrency:\n",1)[1].split("\n\n",1)[0]
         self.assertEqual(queue.splitlines(), [
-            "  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}",
+            "  group: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}",
             "  queue: max",
             "  cancel-in-progress: false",
         ])
@@ -460,7 +460,7 @@ class RetryContract(unittest.TestCase):
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+            env = dict(GITHUB_EVENT_NAME="push",NEW_RELEASE_TAG="true",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
@@ -474,7 +474,7 @@ class RetryContract(unittest.TestCase):
         self.assertFalse(accepted(HTTPS_ID="81"))
         for bad in ("", "71", "0", "x"):
             self.assertFalse(accepted(HTTPS_PAIR="on", HTTPS_ID=bad))
-        self.assertTrue(accepted(GITHUB_EVENT_NAME="workflow_dispatch",FEED_ID="",FEED=""))
+        self.assertTrue(accepted(GITHUB_EVENT_NAME="workflow_dispatch",NEW_RELEASE_TAG="false",FEED_ID="",FEED=""))
         self.assertFalse(accepted(FEED=""))
         pins = ":".join(c*64 for c in "abcd")
         self.assertTrue(accepted(STCP="on",STCP_ID="76",STCP_PINS=pins))
@@ -1330,6 +1330,11 @@ class Release(unittest.TestCase):
                 replies["git/tags/"+"e"*40]["object"]["sha"] = commit
                 replies["branches/main"]["protected"] = False
                 self.assertEqual(m["remote_guard"](self.identity),"repos/huluohu/Happy")
+                with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="github-actions[bot]"):
+                    self.assertEqual(m["remote_guard"](self.identity),"repos/huluohu/Happy")
+                with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="maintainer"):
+                    with self.assertRaises(ValueError):
+                        m["remote_guard"](self.identity)
 
     def test_draft_then_publish_retry_and_conflict(self):
         self.check_retry(False)

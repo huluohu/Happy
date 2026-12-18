@@ -730,6 +730,8 @@ class ReleaseFeed(unittest.TestCase):
         with patch.object(feed, "git", return_value="1"*40), patch.dict(
                 os.environ, NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/v1.2.3", GITHUB_EVENT_NAME="push"):
             feed.checked_event(self.v, "1"*40, True)
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="github-actions[bot]"):
+                feed.checked_event(self.v, "1"*40, True)
             for env in (dict(NEW_RELEASE_TAG="false"), dict(GITHUB_EVENT_NAME="workflow_dispatch"),
                         dict(GITHUB_REF="refs/tags/v1.2.2")):
                 with patch.dict(os.environ, env), self.assertRaises(ValueError):

@@ -8,18 +8,23 @@ on:
         description: 'Dry run only, e.g. v1.2.3 (default branch)'
         type: string
         required: true
+      automated:
+        description: 'Used by release-from-commit; manual runs remain preview-only'
+        type: string
+        required: false
+        default: 'false'
 
 permissions:
   contents: read
 
 # Hold the shared feed branch from planning through final publication.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}
+  group: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && 'happy-release-tag-pushes' || format('happy-release-{0}', github.ref) }}
   queue: max
   cancel-in-progress: false
 
 env:
-  NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
+  NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
 jobs:
@@ -56,11 +61,11 @@ jobs:
           NAS: ${{ vars.HAPPY_NAS_APPROVALS }}
         run: |
           python3 -IBS scripts/release-downloads.py validate "$VERSION"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$NEW_RELEASE_TAG" == true ]]; then
             : "${HUB:?Set DOCKERHUB_REPOSITORY}"
           fi
       - name: Check whether this commit can skip the tag workflow
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
         run: |
           message=$(git show --no-notes --no-show-signature -s --format=%B "$GITHUB_SHA")
           skips=false
@@ -79,7 +84,7 @@ jobs:
         run: /usr/bin/python3 -IBS scripts/test-release-linux-https.py
       - name: Pin independent HTTPS reviewer and reject signature fallback
         id: authority
-        if: github.event_name == 'push' && steps.plan.outputs.https == 'on'
+        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && steps.plan.outputs.https == 'on'
         env:
           VERSION: ${{ steps.plan.outputs.version }}
           FALLBACK: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != '' }}
@@ -94,7 +99,7 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       stcp: ${{ needs.plan.outputs.stcp == 'on' }}
       https_pair: ${{ needs.plan.outputs.https == 'on' }}
-      publish: ${{ github.event_name == 'push' }}
+      publish: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
 
   openwrt:
     needs: [plan, native]
@@ -105,24 +110,21 @@ jobs:
     uses: ./.github/workflows/openwrt.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-      publish: ${{ github.event_name == 'push' }}
+      publish: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
       native_artifact_id: ${{ needs.native.outputs.openwrt_input_id }}
       native_pins: ${{ needs.native.outputs.openwrt_input_pins }}
     # Resolve the signing environment's named secrets only for a new version tag push.
     secrets:
       OPENWRT_APK_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
-        github.repository == 'huluohu/Happy' &&
+        ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_APK_PRIVATE_B64 || '' }}
       OPENWRT_INDEX_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
-        github.repository == 'huluohu/Happy' &&
+        ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_INDEX_PRIVATE_B64 || '' }}
       OPENWRT_IPK_PRIVATE_B64: >-
-        ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced &&
-        github.repository == 'huluohu/Happy' &&
+        ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) &&
         github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
         secrets.OPENWRT_IPK_PRIVATE_B64 || '' }}
 
@@ -194,7 +196,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
       - name: Recheck the live new version tag before formal NAS packaging
-        if: github.event_name == 'push'
+        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_CREATED: ${{ github.event.created }}
@@ -203,7 +205,7 @@ jobs:
       - name: Prepare native NAS packages or offline review material
         env:
           HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
-          PUBLISH: ${{ github.event_name == 'push' }}
+          PUBLISH: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
         run: |
           flags=()
           if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
@@ -214,11 +216,11 @@ jobs:
           name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyNAS/
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
+          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
 
   https-review:
     needs: [plan, native]
-    if: github.event_name == 'push' && needs.plan.outputs.https == 'on'
+    if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.outputs.https == 'on'
     environment: linux-https-review
     permissions:
       actions: read
@@ -272,8 +274,8 @@ jobs:
       needs.openwrt.result == 'success' && needs.docker-build.result == 'success' &&
       ((needs.plan.outputs.nas == 'on' && needs.nas.result == 'success') ||
        (needs.plan.outputs.nas == 'off' && needs.nas.result == 'skipped')) &&
-      ((github.event_name == 'push' && needs.plan.outputs.https == 'on' && needs.https-review.result == 'success') ||
-       ((github.event_name == 'workflow_dispatch' || needs.plan.outputs.https == 'off') && needs.https-review.result == 'skipped'))
+      (((github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.outputs.https == 'on' && needs.https-review.result == 'success') ||
+       ((!(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) || needs.plan.outputs.https == 'off') && needs.https-review.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -287,7 +289,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Refuse fallback on a later rerun of the reviewed HTTPS path
-        if: github.event_name == 'push' && needs.plan.outputs.https == 'on'
+        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.outputs.https == 'on'
         env:
           FALLBACK: ${{ secrets.HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE != '' }}
         run: '[[ "$FALLBACK" == false ]]'
@@ -325,7 +327,7 @@ jobs:
             [[ "$STCP" == off && -z "$STCP_ID" && -z "$STCP_PINS" ]]
           fi
           [[ "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$NEW_RELEASE_TAG" == true ]]; then
             [[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ ]]
             [[ "$FEED" =~ ^[a-f0-9]{64}$ ]]
           fi
@@ -385,7 +387,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -IBS scripts/release-downloads.py collect "$VERSION"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        if: github.event_name == 'push'
+        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -394,7 +396,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/openwrt-feed
       - name: Plan immutable OpenWrt links before creating a private draft
-        if: github.event_name == 'push'
+        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
         id: feed_plan
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -408,13 +410,13 @@ jobs:
           name: happy-downloads-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/downloads/
           if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
+          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
           compression-level: 0
 
   draft:
     needs: [plan, collect, docker-build, openwrt]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.docker-build.result == 'success' && needs.openwrt.result == 'success'
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.docker-build.result == 'success' && needs.openwrt.result == 'success'
     environment: happy-release
     permissions:
       contents: write
@@ -459,7 +461,7 @@ jobs:
   publish:
     needs: [plan, collect, draft, docker-build, openwrt, docker-publish, feed]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' &&
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' &&
       needs.docker-build.result == 'success' && needs.openwrt.result == 'success' && needs.docker-publish.result == 'success' && needs.feed.result == 'success'
     environment: happy-release
     permissions:
@@ -513,7 +515,7 @@ jobs:
       contents: read
     needs: [plan, draft, docker-build]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'
     uses: ./.github/workflows/docker-hub.yml
     # Forward only these names; the called happy-release job owns the environment.
     secrets:
@@ -530,7 +532,7 @@ jobs:
   feed:
     needs: [plan, collect, draft, openwrt]
     if: >-
-      !cancelled() && github.event_name == 'push' && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' && needs.openwrt.result == 'success'
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' && needs.openwrt.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -556,7 +558,7 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           jobs = json.loads(os.environ["JOBS"])
-          print("### Happy release" if os.environ["GITHUB_EVENT_NAME"] == "push" else "### Dry run (no publication)")
+          print("### Happy release" if os.environ.get("NEW_RELEASE_TAG") == "true" else "### Dry run (no publication)")
           for job, data in sorted(jobs.items()):
               print("-", job, data["result"])
           for job, key in (("docker-build","digest"),("openwrt","feed_sha256"),("collect","seal"),("draft","release_id")):

@@ -68,7 +68,7 @@ permissions:
 env:
   VERSION: ${{ inputs.version }}
   INDEX_DIGEST: ${{ inputs.digest }}
-  NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
+  NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
 
 jobs:
   build:
@@ -94,7 +94,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -IB scripts/docker-hub.py check
           skopeo --version
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then [[ "$USE_NATIVE" == true ]]; fi
+          if [[ "$GITHUB_EVENT_NAME" == push || "$NEW_RELEASE_TAG" == true ]]; then [[ "$USE_NATIVE" == true ]]; fi
       - name: Build Linux amd64 and arm64 without registry writes
         if: ${{ !inputs.use_native }}
         run: |
@@ -160,10 +160,10 @@ jobs:
           path: ${{ runner.temp }}/happy.oci.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
+          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
 
   publish:
-    if: inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy'
+    if: inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
     environment: happy-release
     permissions:
       contents: read

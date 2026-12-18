@@ -64,7 +64,7 @@ def main():
     if args.stage == "propose":
         pair["propose"](source, directory/"HappyHTTPS")
         return
-    require(e["GITHUB_EVENT_NAME"] == "push" and e.get("NEW_RELEASE_TAG") == "true"
+    require((e["GITHUB_EVENT_NAME"] == "push" or (e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_ACTOR") == "github-actions[bot]")) and e.get("NEW_RELEASE_TAG") == "true"
             and e["GITHUB_REF"] == "refs/tags/" + version, "New version tag push required")
     if args.stage == "authority":
         key, pin = authority(e)

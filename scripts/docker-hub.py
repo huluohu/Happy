@@ -47,7 +47,7 @@ def validate(env):
         need(not env.get("INDEX_DIGEST") and not env.get("OCI_ARTIFACT_ID"), "unexpected prepared input")
         return ""
     need(env["PUBLISH"] == "true" and env["GITHUB_REPOSITORY"] == "huluohu/Happy"
-         and env["GITHUB_EVENT_NAME"] == "push" and env.get("NEW_RELEASE_TAG") == "true"
+         and (env["GITHUB_EVENT_NAME"] == "push" or (env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env.get("GITHUB_ACTOR") == "github-actions[bot]")) and env.get("NEW_RELEASE_TAG") == "true"
          and env["GITHUB_REF"] == "refs/tags/" + version, "new version tag push required")
     need(env.get("HAPPY_RELEASE_ENABLED") == "true", "enable the happy-release environment")
     # download-artifact parses IDs as JavaScript numbers and accepts comma-separated lists.

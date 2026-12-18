@@ -606,7 +606,7 @@ def remote_guard(identity, *, timeout=None, require_current_default=False):
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) and value != "0"*40
 
     require(object_id(source_commit), "Invalid release source commit")
-    require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and e["GITHUB_EVENT_NAME"] == "push"
+    require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and (e["GITHUB_EVENT_NAME"] == "push" or (e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_ACTOR") == "github-actions[bot]"))
             and e.get("NEW_RELEASE_TAG") == "true"
             and e["GITHUB_REF"] == "refs/tags/"+tag, "New version tag push required")
     repo = "repos/"+e["GITHUB_REPOSITORY"]
@@ -965,9 +965,11 @@ def main():
     args = parser.parse_args()
     identity = source(args.tag)
     e = os.environ
+    automated = e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_ACTOR") == "github-actions[bot]" and e.get("NEW_RELEASE_TAG") == "true"
+    publishing = automated or e["GITHUB_EVENT_NAME"] == "push"
     if args.operation == "verify-formal-nas-source":
-        require(e.get("GITHUB_REF_TYPE") == "tag" and e.get("EVENT_CREATED") == "true"
-                and e.get("EVENT_DELETED") == "false", "Only a newly created version tag can prepare formal NAS packages")
+        require(e.get("GITHUB_REF_TYPE") == "tag" and (automated or (e.get("EVENT_CREATED") == "true"
+                and e.get("EVENT_DELETED") == "false")), "Only a newly created version tag can prepare formal NAS packages")
         # Formal packaging may start or resume long after the plan passed.
         # This read-only guard does not read vendor inputs or replace the CI gate.
         remote_guard(identity, timeout=45, require_current_default=True)
@@ -980,8 +982,8 @@ def main():
         require(e.get("HTTPS_PAIR") in ("off", "on"), "Missing Linux HTTPS plan")
         https = e["HTTPS_PAIR"] == "on"
     if args.operation == "validate":
-        if e["GITHUB_EVENT_NAME"] == "push":
-            require(e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false",
+        if publishing:
+            require(automated or (e.get("EVENT_CREATED") == "true" and e.get("EVENT_DELETED") == "false"),
                     "Only a newly created version tag can publish")
             if not core_release(args.tag):
                 nas_plan(identity, e.get("NAS", ""))
@@ -995,7 +997,7 @@ def main():
             result = "version="+args.tag+"\nhttps=off\nstcp=off\nnas=off"
         else:
             result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))+"\nnas=on"
-        if e["GITHUB_EVENT_NAME"] == "push":
+        if publishing:
             result += "\nhub="+hub_repository()
     elif args.operation == "inventory":
         return inventory(identity, Path("bin/packages"))
@@ -1005,12 +1007,12 @@ def main():
         approved = e.get("HTTPS_APPROVED", "")
         require(bool(ids[1]) == https and (https or not approved), "Inconsistent HTTPS selection")
         context = https_collect(identity, directory/"desktop", directory/"https", ids, approved,
-                                e["GITHUB_EVENT_NAME"] == "push") if https else None
+                                publishing) if https else None
         raw_handoff = e.get("LINUX_HANDOFF", "")
         require(0 < len(raw_handoff) <= 4096, "Missing same-run Linux helper review")
         helpers = json.loads(raw_handoff, object_pairs_hook=unique)
         result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
-                                output, e["GITHUB_EVENT_NAME"] == "push", linux_handoff=helpers,
+                                output, publishing, linux_handoff=helpers,
                                 stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None, https=context)
         if context:
             result += "\nhttps_context="+context

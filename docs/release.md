@@ -20,7 +20,9 @@ v0.1.0 不包含群晖、威联通、飞牛或 macOS。Docker 镜像不会作为
 4. 参照 [OpenWrt 软件源](../packaging/native/openwrt-procd/README.md#github-actions)，为 OpenWrt 设置独立的 APK、索引、IPK 软件源密钥。仅在 `openwrt-signing` 环境中为每个角色设置 `OPENWRT_{APK,INDEX,IPK}_PRIVATE_B64` 机密和对应的 `_PUBLIC_B64`、`_PUBLIC_SHA256` 变量。允许 `openwrt-feed` 作业更新同名软件源分支。公开密钥应通过独立可信渠道交给安装者。正式发布后 x86_64 入口：[25.12 APK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb)、[24.10 IPK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/Packages.gz)。ARM64 路径中将 `x86_64` 换成 `aarch64_generic`。
 5. v0.1.0 跳过此项。包含 NAS 的版本按 [NAS 发布要求](nas-release.md) 准备 `HAPPY_NAS_APPROVALS` 仓库变量。DSM 构建序号必须递增。QNAP 必须提供已独立审核的厂商服务；不能把手动前台目录重命名为 QPKG。NAS 产物不带厂商签名，不代表已通过应用商店或设备验收。
 
-## 正常推送触发检查，推标签正式发布
+## 触发正式发布
+
+把明确要发布的提交标题写为 `Release v1.2.3` 并正常推送到 `main`，CI 成功后 GitHub Actions 会自动创建该版本标签并启动正式发布。普通提交不会发版；已经存在的标签不会移动或覆盖。也可以先确认 CI 成功，再自己推送版本标签。无需新增 GitHub Token 或修改仓库设置。
 
 先确定准备发布的提交。不要给提交消息带 `[skip ci]`、`[skip actions]` 或 `skip-checks: true` 等[跳过指令](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)的提交打发布标签；它们可能抑制标签的 `push` 工作流。手动预演仍可运行并给出警告。应先选择不带指令的、已经审核的默认分支提交，再对该提交预演、审批，最后由获准发布者向同一提交推送一个未使用的版本标签。不要移动或重建已有标签，也不要用另一项 GitHub Actions 作业的默认 `GITHUB_TOKEN` 推送该标签：这类推送[不会启动新的工作流](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)。
 

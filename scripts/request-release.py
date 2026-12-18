@@ -1,0 +1,86 @@
+"""Schedule the repository's standard tag-based release after a green push."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+REPO = "repos/huluohu/Happy"
+ID = 1443073202
+VERSION = re.compile(r"v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})")
+SHA = re.compile(r"[a-f0-9]{40}")
+
+
+def matches_commit(ref, sha):
+    obj = ref.get("object") or {}
+    return obj.get("type") == "commit" and obj.get("sha") == sha
+
+
+def eligible_run(run, source):
+    repository = run.get("head_repository") or {}
+    return (
+        run.get("event"), run.get("status"), run.get("conclusion"), run.get("head_branch"),
+        run.get("head_sha"), repository.get("id"), run.get("path"),
+    ) == ("push", "completed", "success", "main", source, ID, ".github/workflows/ci.yml")
+
+
+def request(run, request_sha, version, api):
+    if not isinstance(version, str) or len(version) > 11 or version == "v0.0.0" or not VERSION.fullmatch(version):
+        raise ValueError("Invalid release version")
+    if not isinstance(request_sha, str) or not SHA.fullmatch(request_sha) or request_sha == "0"*40:
+        raise ValueError("Invalid requested release commit")
+    if not eligible_run(run, request_sha):
+        return "not-eligible"
+    head = api("GET", REPO+"/git/ref/heads/main")
+    if not matches_commit(head, request_sha):
+        return "not-eligible"
+    ref = "refs/tags/"+version
+    lookup = REPO+"/git/matching-refs/tags/"+version
+    tags = [x for x in api("GET", lookup) if x.get("ref") == ref]
+    if tags:
+        if len(tags) == 1 and matches_commit(tags[0], request_sha):
+            return "already-tagged"
+        raise ValueError("Version already points to a different Git object")
+    api("POST", REPO+"/git/refs", {"ref":ref, "sha":request_sha})
+    created = [x for x in api("GET", lookup) if x.get("ref") == ref]
+    if len(created) != 1 or not matches_commit(created[0], request_sha):
+        raise ValueError("Tag read-back does not match the requested commit")
+    api("POST", REPO+"/actions/workflows/release.yml/dispatches", {
+        "ref":version, "inputs":{"version":version,"automated":"true"},
+    })
+    return "dispatched"
+
+def gh(method, endpoint, body=None):
+    command = ["gh", "api", endpoint]
+    data = None
+    if method == "POST":
+        command = ["gh", "api", "--method", "POST", endpoint, "--input", "-"]
+        data = json.dumps(body).encode()
+    result = subprocess.run(command, input=data, stdout=subprocess.PIPE, check=True, timeout=30)
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def main():
+    if os.environ.get("GITHUB_REPOSITORY") != "huluohu/Happy" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
+        return
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    run = event.get("workflow_run") or {}
+    sha = run.get("head_sha")
+    if event.get("repository", {}).get("id") != ID or not isinstance(sha, str) or not SHA.fullmatch(sha):
+        return
+    if not eligible_run(run, sha):
+        return
+    commit = gh("GET", REPO+"/git/commits/"+sha)
+    if commit.get("sha") != sha or not isinstance(commit.get("message"), str):
+        raise ValueError("Unexpected release request commit")
+    subject = commit["message"].partition("\n")[0]
+    if not subject.startswith("Release "):
+        return
+    version = subject.removeprefix("Release ")
+    if not VERSION.fullmatch(version):
+        return
+    print("Release", version, request(run, sha, version, gh))
+
+
+if __name__ == "__main__":
+    main()

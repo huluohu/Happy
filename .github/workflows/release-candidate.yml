@@ -166,13 +166,12 @@ jobs:
       - name: Observe the OpenWrt first-policy test actor
         env: &openwrt_first_policy_actor
           HAPPY_TEST_OPENWRT_HOSTED_ACTOR: >-
-            ${{ runner.environment == 'github-hosted' && github.event_name == 'push' &&
+            ${{ runner.environment == 'github-hosted' &&
             github.repository == 'huluohu/Happy' &&
-            ((inputs.main_preview && github.ref == 'refs/heads/main' &&
+            ((github.event_name == 'push' && inputs.main_preview && github.ref == 'refs/heads/main' &&
               github.event.repository.default_branch == 'main' && !github.event.created &&
               !github.event.deleted && !github.event.forced && github.event.after == github.sha) ||
-             (!inputs.main_preview && startsWith(github.ref, 'refs/tags/v') &&
-              github.event.created && !github.event.deleted && !github.event.forced)) && '1' || '0' }}
+             (!inputs.main_preview && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && startsWith(github.ref, 'refs/tags/v'))) && '1' || '0' }}
         run: |
           if [ "$HAPPY_TEST_OPENWRT_HOSTED_ACTOR" = 1 ]; then
             /usr/bin/id
@@ -229,7 +228,7 @@ jobs:
             bin/packages/SHA256SUMS
             bin/packages/desktop.json
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
+          retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
       - name: Upload unapproved Linux installer helper review
         if: inputs.main_preview && !inputs.publish
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -269,13 +268,13 @@ jobs:
           name: happy-docker-native-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyDockerNative/
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
+          retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Transfer the same verified native programs to OpenWrt
         id: openwrt_original
         if: inputs.version != ''
         env:
           VERSION: ${{ inputs.version }}
-          NEW_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && github.event.created && !github.event.deleted && !github.event.forced }}
+          NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
           PUBLISH: ${{ inputs.publish }}
         run: python3 -IBS packaging/native/openwrt-procd/release-feed.py export-original
       - id: openwrt_transfer
@@ -285,7 +284,7 @@ jobs:
           name: openwrt-original-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openwrt-native/
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
+          retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Pair unsigned STCP helpers with the original desktop packages
         id: stcp_build
         if: inputs.stcp && inputs.version != ''
@@ -299,7 +298,7 @@ jobs:
           name: happy-stcp-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappySTCP/
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
+          retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
       - name: Rebuild and stage unsigned HTTPS proposals after all default uploads
         if: inputs.https_pair && inputs.version != ''
         env:
@@ -314,7 +313,7 @@ jobs:
           name: happy-https-proposal-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/HappyHTTPS/
           if-no-files-found: error
-          retention-days: ${{ inputs.publish && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && github.repository == 'huluohu/Happy' && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
+          retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 7 }}
           compression-level: 0
       - name: Show immutable IDs for independent offline review
         if: inputs.https_pair && inputs.version != ''
