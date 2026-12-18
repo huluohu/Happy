@@ -22,6 +22,7 @@ INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 TAR = "application/vnd.oci.image.layer.v1.tar"
 MAX_EXPANDED = 2 << 30  # Both Linux images, including repeated/shared layers.
+BASELINE_VARIANTS = {"amd64": ("", "v1"), "arm64": ("", "v8", "v8.0")}
 
 
 def need(ok, message):
@@ -161,6 +162,17 @@ def verify_runtime(archive, layers, arch, runtime):
     return seen["usr/local/bin/happy"][:-1].decode("ascii")
 
 
+def baseline_oci_selectors(platform, arch):
+    # Scope is the stock generic Linux images (GOAMD64=v1, GOARM64=v8.0).
+    # OCI variant is optional; containerd normalizes the spelling v8.0 to
+    # baseline v8. A higher variant can hide even byte-identical ELF payloads
+    # from the intended host. Neither stock architecture carries OS gates.
+    return (platform.get("variant", "") in BASELINE_VARIANTS[arch]
+            and platform.get("os.version", "") == ""
+            and platform.get("os.features", []) == []
+            and platform.get("features", []) == [])
+
+
 def verify(path, env, run=skopeo, *, expected_products=None):
     # An explicit pair is independent native build evidence, not OCI labels.
     # Omitting it retains the standalone digest/runtime-only check.
@@ -204,11 +216,14 @@ def verify(path, env, run=skopeo, *, expected_products=None):
         need(index["mediaType"] == INDEX and index["schemaVersion"] == 2 and len(index["manifests"]) == 2,
              "expected one two-platform OCI index")
         for row in index["manifests"]:
-            arch = row["platform"]["architecture"]
-            need(row["mediaType"] == MANIFEST and row["platform"]["os"] == "linux"
+            platform = row["platform"]
+            arch = platform["architecture"]
+            need(row["mediaType"] == MANIFEST and platform["os"] == "linux"
                  and arch in ("amd64", "arm64") and arch not in platforms, "invalid platform pair")
+            need(baseline_oci_selectors(platform, arch), "index is not a baseline OCI platform: " + arch)
             manifest = read(row)
             config = read(manifest["config"])
+            need(baseline_oci_selectors(config, arch), "configuration is not a baseline OCI platform: " + arch)
             labels = config["config"]["Labels"]
             need(manifest["layers"] and config["architecture"] == arch and config["os"] == "linux"
                  and config["config"]["Entrypoint"] == ["/usr/local/bin/happy"]

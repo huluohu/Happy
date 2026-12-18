@@ -29,7 +29,8 @@ class Release(unittest.TestCase):
         self.calls, self.tags, self.bad = [], [], ""
         self.fixture()
 
-    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip", broken=""):
+    def fixture(self, arches=("amd64", "arm64"), revision="a"*40, count=1, delta=0, layer_case="gzip", broken="",
+                *, selectors=None, configurations=None):
         self.blobs = {}
         self.products = {}
         def blob(obj):
@@ -123,10 +124,12 @@ class Release(unittest.TestCase):
                 if fault == "parent":
                     product.append(("usr/local/libexec", b"oops", 0o644))
                 add_layer(product)
-            cfg = blob(dict(**platform, config=runtime, rootfs=root))
+            selected_platform = platform | (selectors or {}).get(arch, {})
+            configured_platform = platform | (configurations or {}).get(arch, {})
+            cfg = blob(dict(**configured_platform, config=runtime, rootfs=root))
             cfg["mediaType"] = "application/vnd.oci.image.config.v1+json"
             item = blob(dict(schemaVersion=2, mediaType=hub["MANIFEST"], config=cfg, layers=layers))
-            entries.append(dict(**item, platform=platform, mediaType=hub["MANIFEST"]))
+            entries.append(dict(**item, platform=selected_platform, mediaType=hub["MANIFEST"]))
         self.raw = json.dumps(dict(mediaType=hub["INDEX"], schemaVersion=2, manifests=entries)).encode()
         self.env["INDEX_DIGEST"] = sha(self.raw)
         self.blobs[sha(self.raw)] = self.raw
@@ -403,6 +406,38 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
             self.publish()
         self.assertEqual(self.calls, [])
+
+    def test_exact_native_bytes_do_not_override_baseline_oci_platform_selectors(self):
+        cases = (
+            ({}, {}),
+            ({"amd64":{"variant":"v1"}, "arm64":{"variant":"v8"}},
+             {"arm64":{"variant":"v8.0"}}),
+            ({"arm64":{"variant":"v8.0"}}, {"amd64":{"variant":"v1"}}),
+        )
+        for selectors, configs in cases:
+            with self.subTest(selectors=selectors, configs=configs):
+                self.calls.clear()
+                self.fixture(selectors=selectors, configurations=configs)
+                self.assertEqual(self.publish(expected_products=self.products)[1], sha(self.raw))
+
+        invalid = (
+            ("amd64", {"variant":"v3"}, {}),
+            ("arm64", {"variant":"v9"}, {"variant":"v9"}),
+            ("arm64", {}, {"variant":"v8.1"}),
+            ("amd64", {}, {"variant":"v2"}),
+            ("arm64", {"variant":None}, {}),
+            ("arm64", {}, {"variant":8}),
+            ("amd64", {"os.version":"1.0"}, {}),
+            ("arm64", {}, {"os.features":["nonportable"]}),
+            ("amd64", {"features":["extra"]}, {}),
+        )
+        for arch, selector, config in invalid:
+            with self.subTest(arch=arch, selector=selector, config=config):
+                self.calls.clear()
+                self.fixture(selectors={arch:selector}, configurations={arch:config})
+                with self.assertRaisesRegex(ValueError, "baseline OCI platform"):
+                    self.publish(expected_products=self.products)
+                self.assertEqual(self.calls, [])
 
     def test_both_platforms_require_matching_unpacked_layers_before_transport(self):
         for case in ("wrong", "shared-wrong", "shared-type", "missing", "extra", "truncated", "unknown"):
