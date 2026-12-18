@@ -3231,9 +3231,21 @@
               finish.disabled=true;
               cancel.disabled=true;
               try {
-                const current=await(await req(provider,"status")).json();
+                const checked=await req(provider,"status");
+                const current=await checked.json();
                 if(!ownsConsentControl())return;
-                if(!current.ready||current.baiduDirectoryReview!==review||current.folder!==s.folder||current.baiduDirectoryCallback!==s.baiduDirectoryCallback){
+                // Only an exact pending and ready local observation can
+                // authorize this click to dispatch the one-shot exchange.
+                if(checked.status!==200||checked.redirected||current?.available!==true||current.directory!==true||
+                   typeof current.connected!=="boolean"||
+                   (current.awaiting!==undefined&&typeof current.awaiting!=="boolean")||
+                   (current.ready!==undefined&&typeof current.ready!=="boolean")||
+                   (current.ready===true&&(current.awaiting!==true||current.connected))){
+                  report(t("baiduSetupUnavailable"));
+                  return;
+                }
+                if(current.ready!==true||current.awaiting!==true||current.connected!==false||
+                   current.baiduDirectoryReview!==review||current.folder!==s.folder||current.baiduDirectoryCallback!==s.baiduDirectoryCallback){
                   if(!current.awaiting&&!current.connected)baiduConsentNotice="baiduDirectoryEnded";
                   else if(!current.connected)report(t("baiduDirectoryWaiting"));
                   return;

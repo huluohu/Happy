@@ -173,10 +173,12 @@ async function scenario(kind){
   const reviewTicket="b".repeat(48);
   const inboundRequests=[];
   let inboundStarted=false,inboundReceipt;
+  const finishStatusFault=kind?.finishStatusFault;
+  let injectFinishStatusFault=false;
   const changedCallback=kind==="cold-app-callback-changed";
   const replacedFinish=kind==="cold-app-finish-review-replaced";
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel||
-    changedCallback||replacedFinish, consentPolls=[];
+    changedCallback||replacedFinish||!!finishStatusFault, consentPolls=[];
   const initialDirectoryCallback="http://127.0.0.1:36217/baidu-callback";
   let directoryCallback=initialDirectoryCallback;
   const authorizeURL=()=>{
@@ -585,6 +587,14 @@ async function scenario(kind){
         available:true,connected:!readOnly&&!!grant,authorized:!!grant,directory:true,folder:setupFolder,baiduScheduleUpload:custody?ready&&!manualOnly:!readOnly,baiduDirectoryGrant:compare==="incomplete"||directSchedule&&kind.endsWith("-missing")?undefined:grant,baiduUpload:custody?ready&&!coldSetup:manualUpload||oneWay||closedPair||orphan,
         ...(coldConsent&&awaiting?{awaiting:true,ready:callbackReady,baiduDirectoryReview:reviewID,
           ...(!callbackReady?{baiduPendingUrl:authorizeURL()}:{})}:{})});
+      if(injectFinishStatusFault){
+        injectFinishStatusFault=false;
+        if(finishStatusFault==="redirect")return {...response,redirected:true};
+        const body=await response.json();
+        const invalid={ready:{ready:"true"},retired:{awaiting:false},connected:{connected:true},unavailable:{available:false}}[finishStatusFault];
+        assert.ok(invalid);
+        return result({...body,...invalid});
+      }
       if(holdOriginal&&delayedOriginal===true)return new Promise(resolve=>{
         delayedOriginal=()=>resolve(response);
       });
@@ -3768,6 +3778,21 @@ async function scenario(kind){
     assert.equal(finish.parent.children.some(node=>node.tag==="a"),false,"consumed link is retired");
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"],"callback alone never exchanges or starts");
+    if(finishStatusFault){
+      injectFinishStatusFault=true;
+      await finish.click();
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"],
+        "an ambiguous or contradictory local status cannot dispatch Finish");
+      assert.equal(grant,null);
+      assert.equal(finish.isConnected,false);
+      const fresh=control("finish");
+      assert.ok(fresh?.isConnected&&!fresh.disabled);
+      await fresh.click();
+      assert.equal(grant,reviewID,"a new confirmation with exact ready status still works");
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(replacedFinish){
       reviewID="d".repeat(43);
       const old=finish;
@@ -5196,3 +5221,7 @@ for(const multi of [false,true])
 test("Baidu later lost upload preserves the earlier confirmed total after read-only comparison",()=>scenario("direct-outbound-recovery-previous-confirmed"));
 
 for(const mode of ["ack","lost","unknown"]) test("Baidu in-app mode requires fresh review and never starts or repeats a job: "+mode,()=>scenario("setup-mode-"+mode));
+
+for(const finishStatusFault of ["redirect","ready","retired","connected","unavailable"]){
+  test("Baidu cold Finish rejects inconsistent readiness: "+finishStatusFault,()=>scenario({finishStatusFault}));
+}
