@@ -339,6 +339,12 @@ func TestForwardingDiagnosticsUDPAdmissionReasons(t *testing.T) {
 			if reason == "session_budget_rejected" {
 				first := udpClient(t, f.address())
 				udpEcho(t, first, []byte("held"))
+				// An echo can reach the first client before the reply goroutine
+				// records it. Settle the first traffic observation before
+				// checking the second client's rejection as the latest reason.
+				waitPassive(t, f.forwardingObservation(), func(v ForwardingDiagnostic) bool {
+					return v.UDP.Forwarded == 1 && v.UDP.Replied == 1 && v.UDP.Active == 1
+				})
 			}
 			c := udpClient(t, f.address())
 			if _, err = c.Write([]byte("reject")); err != nil {
