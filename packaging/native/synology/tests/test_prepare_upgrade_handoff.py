@@ -379,8 +379,9 @@ class Handoff(unittest.TestCase):
     def test_retention_missing_original_tool_never_substitutes_current_source(self):
         import tarfile
         original = job["stage"].payload
-        def without_tool(*args):
-            old = io.BytesIO(original(*args))
+        def without_tool(product, review, code, backup, *, stage_readback):
+            self.assertIs(stage_readback, False)
+            old = io.BytesIO(original(product, review, code, backup, stage_readback=stage_readback))
             new = io.BytesIO()
             with tarfile.open(fileobj=old, mode="r:gz") as source, \
                  tarfile.open(fileobj=new, mode="w:gz", format=tarfile.USTAR_FORMAT) as target:
