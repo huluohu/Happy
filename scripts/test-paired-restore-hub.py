@@ -42,8 +42,9 @@ class HubPairedRestore(unittest.TestCase):
             for dest in (source_app, source_files, next_files, pair, receipt, staging):
                 dest.mkdir(mode=0o700)
             payload = b"private synthetic file"
-            item = "f-" + "c" * 32
-            blob = "b-" + "d" * 32
+            item, removed_id = "f-" + "c" * 32, "f-" + "f" * 32
+            blob, removed_blob = "b-" + "d" * 32, "b-" + "e" * 32
+            name, removed_name = "对照.txt", "不恢复.txt"
             digest = RESTORE["sha"](payload)
             bind = dict(store="fs-"+"a"*32, epoch="b"*64, owner="c"*64)
             reg = json.dumps(dict(store=bind["store"], owner=bind["owner"], epoch=bind["epoch"], mediaRoot=PAIR.MEDIA), separators=(",", ":")).encode()
@@ -56,20 +57,90 @@ class HubPairedRestore(unittest.TestCase):
             index = wire(dict(format="happy-owned-folders-v8",
                 index=dict(schema=1, storeId=bind["store"], generation=1, catalogVersion=0, stages=[],
                            intents=[], receipts=[], records=[dict(ownerId=bind["owner"], ownerEpoch=bind["epoch"],
-                               blobId=blob, item=dict(id=item, name="test.txt", bytes=len(payload), sha256=digest,
-                                                      revision=1, trashed=False))]),
-                namespace=dict(binding=bind, files={item: {}})))
+                               blobId=blob, item=dict(id=item, name=name, bytes=len(payload), sha256=digest,
+                                                      revision=1, trashed=False)),
+                               dict(ownerId=bind["owner"], ownerEpoch=bind["epoch"], blobId=removed_blob,
+                                    item=dict(id=removed_id, name=removed_name, bytes=len(payload), sha256=digest,
+                                              revision=1, trashed=True))]),
+                namespace=dict(binding=bind, files={item: {}, removed_id: {}})))
             m = ARCHIVE(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
-                ("./private-files-v1/index.json", index), ("./private-files-v1/"+blob, payload)])
+                ("./private-files-v1/index.json", index), ("./private-files-v1/"+blob, payload),
+                ("./private-files-v1/"+removed_blob, payload)])
             manifest = wire(dict(version=1, generation="1"*32, app=a, media=m))
             save(pair/"manifest.json", manifest)
-            plan = dict(version=2, source="3"*64, project="original", pair=pair.name, image=ID,
-                manifestSHA256=RESTORE["sha"](manifest), hub=dict(target=SOURCE, targetDescriptor=None),
+            old = "sha256:" + "7" * 64
+            plan = dict(version=2, source="3"*64, project="original", pair=pair.name, image=ID, originalImage=old,
+                manifestSHA256=RESTORE["sha"](manifest),
+                hub=dict(source="docker.io/example/happy@" + old, target=SOURCE, targetDescriptor=None),
                 app=dict(Source=str(source_app)), media=dict(Source=str(source_files)),
                 applicationIdentity=[1, 2], storageIdentity=[1, 3],
                 sourceStartedAt="2026-12-01T00:00:00Z", sourceFinishedAt="2026-12-02T00:00:00Z")
             intent = wire(plan)
             save(receipt/"intent.json", intent)
+            def lookup(*selection):
+                output = io.StringIO()
+                def forbidden(*a, **kw):
+                    self.fail("offline list opened credentials, Docker, a subprocess or journal")
+                args = ["paired-restore-hub.py", "list-known-files", "--upgrade-receipt", str(receipt),
+                        "--intent-sha256", RESTORE["sha"](intent), *selection]
+                real_open = os.open
+                def read_only(path, flags, *args, **kwargs):
+                    self.assertFalse(flags & (os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND))
+                    return real_open(path, flags, *args, **kwargs)
+                with patch("sys.argv", args), redirect_stdout(output), \
+                        patch("builtins.input", forbidden), patch("subprocess.run", forbidden), \
+                        patch("subprocess.Popen", forbidden), patch("os.open", read_only), \
+                        patch.object(PAIR, "stage", forbidden), \
+                        patch.dict(RESTORE["ST"], save_record=forbidden, docker_connection=forbidden), \
+                        patch.dict(RESTORE["main"].__globals__, read_owner_password=forbidden):
+                    try:
+                        RESTORE["main"]()
+                    except SystemExit:
+                        self.assertEqual(output.getvalue(), "", "invalid pair must not disclose partial file rows")
+                        raise
+                self.assertTrue(output.getvalue().isascii(), "names must not be printed as terminal controls")
+                return json.loads(output.getvalue())
+            expected_listing = {"status": "restore_known_file_candidates",
+                                "files": [{"fileId": item, "name": name, "sha256": digest}]}
+            self.assertEqual(lookup(), expected_listing)
+            self.assertEqual(lookup("--name", name), expected_listing)
+            for invalid_name in ("missing.txt", removed_name, "../" + name, "fake\x1b[0m.txt"):
+                with self.subTest(invalid_name=repr(invalid_name)), \
+                        self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                    lookup("--name", invalid_name)
+            save(receipt/"intent.json", intent + b" ")
+            try:
+                with self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                    lookup()
+            finally:
+                save(receipt/"intent.json", intent)
+            self.assertEqual({p.name for p in receipt.iterdir()}, {"intent.json"})
+            self.assertEqual({p.name for p in pair.iterdir()}, {"manifest.json", "app.tgz", "media.tgz"})
+            original_media = (pair/"media.tgz").read_bytes()
+            save(pair/"media.tgz", original_media + b"stale")
+            try:
+                with self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                    lookup()
+            finally:
+                save(pair/"media.tgz", original_media)
+
+            original_intent = intent
+            for invalid in ("file\u202e.txt", "nested/file.txt", removed_name):
+                broken_index = json.loads(index)
+                broken_index["index"]["records"][0]["item"]["name"] = invalid
+                bad_media = ARCHIVE(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
+                    ("./private-files-v1/index.json", wire(broken_index)), ("./private-files-v1/"+blob, payload),
+                    ("./private-files-v1/"+removed_blob, payload)])
+                bad_manifest = wire(dict(version=1, generation="1"*32, app=a, media=bad_media))
+                save(pair/"manifest.json", bad_manifest)
+                intent = wire({**plan, "manifestSHA256": RESTORE["sha"](bad_manifest)})
+                save(receipt/"intent.json", intent)
+                with self.subTest(catalog=repr(invalid)), self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                    lookup()
+            intent = original_intent
+            save(receipt/"intent.json", intent)
+            save(pair/"manifest.json", manifest)
+            save(pair/"media.tgz", original_media)
             def chosen(path=next_files, reference=SOURCE):
                 return RESTORE["selected_pair"](str(receipt), RESTORE["sha"](intent), project=NEW_PROJECT,
                                                 media=str(path), reference=reference, arch="amd64")

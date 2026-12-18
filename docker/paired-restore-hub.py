@@ -16,6 +16,7 @@ import subprocess
 import sys
 import stat
 import time
+import unicodedata
 import warnings
 import runpy
 import tarfile
@@ -84,7 +85,7 @@ def require_disjoint_mounts(target, originals):
     return dev, root
 
 
-def selected_pair(location, expected_sha, *, project, media, reference, arch):
+def reviewed_pair(location, expected_sha):
     location = PAIR.private_parent(os.fspath(location))
     need(ST["RECEIPT_NAMES"].fullmatch(location.name) and PAIR.IDS.fullmatch(expected_sha),
          "pair_source_approval_required")
@@ -95,8 +96,16 @@ def selected_pair(location, expected_sha, *, project, media, reference, arch):
     need(type(plan["version"]) is int and plan["version"] == 2 and "mountedCatalogSHA256" not in plan
          and PAIR.IDS.fullmatch(plan["source"]) and ST["PROJECT"].fullmatch(plan["project"])
          and ST["PAIR_NAMES"].fullmatch(plan["pair"]) and PAIR.IDS.fullmatch(plan["manifestSHA256"])
-         and plan["project"] != project and plan["hub"]["target"] == reference
-         and PAIR.IMAGES.fullmatch(plan["image"]), "unsupported_pair_source")
+         and type(plan["hub"]) is dict and PAIR.IMAGES.fullmatch(plan["originalImage"])
+         and PAIR.IMAGES.fullmatch(plan["image"]) and plan["image"] != plan["originalImage"],
+         "unsupported_pair_source")
+    ST["check_stop_epoch"](plan["sourceStartedAt"], plan["sourceFinishedAt"])
+    return name, raw, plan, location.parent / plan["pair"]
+
+
+def selected_pair(location, expected_sha, *, project, media, reference, arch):
+    name, raw, plan, pair = reviewed_pair(location, expected_sha)
+    need(plan["project"] != project and plan["hub"]["target"] == reference, "unsupported_pair_source")
     descriptor = plan["hub"]["targetDescriptor"]
     if descriptor is not None:
         platform = descriptor["platform"]
@@ -111,8 +120,6 @@ def selected_pair(location, expected_sha, *, project, media, reference, arch):
         wanted = plan[key]
         need(type(wanted) is list and len(wanted) == 2 and all(type(n) is int and n > 0 for n in wanted)
              and list(host) != wanted, "restore_overlaps_original_root")
-    ST["check_stop_epoch"](plan["sourceStartedAt"], plan["sourceFinishedAt"])
-    pair = location.parent / plan["pair"]
     return name, raw, plan, pair, host
 
 
@@ -515,6 +522,23 @@ def restore_target_scope(args):
     return private, intent, source, before, pair, host, fixed, names, fresh, target
 
 
+def read_pinned_catalog(pair, manifest_bytes, manifest):
+    media_index = bytearray()
+
+    def media_member(reader, member, parts):
+        if parts == ["private-files-v1", "index.json"]:
+            need(0 < member.size <= 2 << 20, "restore_file_catalog_invalid")
+            media_index.extend(reader.read(member.size))
+        else:
+            reader.discard(member.size)
+
+    verified, layout = PAIR.verify.archive_checksum(str(pair / "media.tgz"), manifest["media"], media_member,
+                                                    require_folder_index=True, **PAIR.limits("media"))
+    need(verified == manifest["media"] and bool(layout)
+         and PAIR.small_file(pair / "manifest.json", 4096) == manifest_bytes, "restore_pair_changed")
+    return PAIR.read_json(media_index)
+
+
 def read_preflight_pair(pair, manifest_sha, file_id, file_sha):
     # Read the selected private backup as data. Do not materialize a stage
     # directory, extract archives, or emit their sensitive config.
@@ -535,22 +559,65 @@ def read_preflight_pair(pair, manifest_sha, file_id, file_sha):
                                                     **PAIR.limits("app"))
     need(verified == manifest["app"] and bool(layout) and set(selected) == EXPECTED,
          "unsupported_application_archive")
-    media_index = bytearray()
-
-    def media_member(reader, member, parts):
-        if parts == ["private-files-v1", "index.json"]:
-            need(0 < member.size <= 2 << 20, "restore_file_catalog_invalid")
-            media_index.extend(reader.read(member.size))
-        else:
-            reader.discard(member.size)
-
-    verified, layout = PAIR.verify.archive_checksum(str(pair / "media.tgz"), manifest["media"], media_member,
-                                                    require_folder_index=True, **PAIR.limits("media"))
-    need(verified == manifest["media"] and bool(layout)
-         and PAIR.small_file(pair / "manifest.json", 4096) == manifest_bytes, "restore_pair_changed")
-    item, = [r["item"] for r in PAIR.read_json(media_index)["index"]["records"] if r["item"]["id"] == file_id]
+    catalog = read_pinned_catalog(pair, manifest_bytes, manifest)
+    item, = [r["item"] for r in catalog["index"]["records"] if r["item"]["id"] == file_id]
     need(item["sha256"] == file_sha and item["trashed"] is False, "approved_restore_file_missing")
     return selected
+
+
+def safe_catalog_name(name):
+    # Names are display metadata, never host paths. Fail closed instead of
+    # truncating, escaping to a different basename or selecting an alias.
+    return (type(name) is str and 0 < len(name) <= 120 and len(name.encode("utf-8")) <= 240
+            and name == name.strip() and not name.endswith(".") and unicodedata.normalize("NFC", name) == name
+            and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} or c in '/\\:<>"|?*\u2028\u2029'
+                        or 0xFDD0 <= ord(c) <= 0xFDEF or (ord(c) & 0xFFFF) >= 0xFFFE for c in name)
+            and not re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])",
+                                 name.split(".", 1)[0], flags=re.IGNORECASE | re.ASCII))
+
+
+def list_known_files(location, intent_sha, literal_name=None):
+    if literal_name is not None:
+        need(safe_catalog_name(literal_name), "invalid_restore_file_name")
+    intent, source, plan, pair = reviewed_pair(location, intent_sha)
+    for role in ("source", "target"):
+        # Syntax only; the original directories and Engine need not be online.
+        HUB["selection"](plan["hub"][role], "amd64", plan["project"], plan["media"]["Source"])
+    def snapshot():
+        return tuple(PAIR.verify.fingerprint(path.lstat()) for path in
+                     (intent.parent, intent, pair, pair / "manifest.json", pair / "app.tgz", pair / "media.tgz"))
+    custody = snapshot()
+    raw, manifest = PAIR.validate_pair(str(pair), plan["manifestSHA256"], verify_legacy_v8=True, inventory={})
+    rows = read_pinned_catalog(pair, raw, manifest)["index"]["records"]
+    need(len(rows) <= PAIR.MOUNTED_FILES, "restore_file_catalog_limit")
+    result, seen = [], set()
+    for row in rows:
+        item = row["item"]
+        name = item["name"]
+        need(safe_catalog_name(name) and name.casefold() not in seen
+             and type(item["trashed"]) is bool and type(item["revision"]) is int
+             and 0 < item["revision"] <= (1 << 53) - 1, "restore_file_catalog_invalid")
+        seen.add(name.casefold())
+        if not item["trashed"] and (literal_name is None or name == literal_name):
+            result.append({"fileId": item["id"], "name": name, "sha256": item["sha256"]})
+    need(snapshot() == custody and PAIR.small_file(intent, ST["RECEIPT_LIMIT"]) == source
+         and (literal_name is None or len(result) == 1), "restore_file_list_changed_or_missing")
+    result.sort(key=lambda row: (row["name"], row["fileId"]))
+    return {"status": "restore_known_file_candidates", "files": result}
+
+
+def list_known_files_main(argv):
+    parser = argparse.ArgumentParser(
+        description="List active known-file candidates in the approved private V8 cold pair.", allow_abbrev=False)
+    parser.add_argument("--upgrade-receipt", required=True, type=Path)
+    parser.add_argument("--intent-sha256", required=True)
+    parser.add_argument("--name", help="exact original filename, not a path or pattern")
+    args = parser.parse_args(argv)
+    try:
+        result = list_known_files(args.upgrade_receipt, args.intent_sha256, args.name)
+        print(ST["record_bytes"](result).decode("ascii"), end="")
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, tarfile.TarError):
+        sys.exit("Backup file list not confirmed. Verify the approved upgrade receipt, original cold pair, and exact filename.")
 
 
 def check_restore_peers(peers, before):
@@ -748,7 +815,10 @@ def apply_restore(args, username, password):
 
 def main():
     os.umask(0o077)
+    if sys.argv[1:2] == ["list-known-files"]:
+        return list_known_files_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description="Restore a reviewed V8 Docker Hub cold pair into a NEW deployment.",
+                                     epilog="Use list-known-files --help for offline original file selection.",
                                      allow_abbrev=False)
     for key in ("intent-sha256", "project", "storage-dir", "image", "version", "commit", "subnet",
                 "file-id", "file-sha256"):
