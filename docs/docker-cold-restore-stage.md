@@ -136,9 +136,41 @@ python3 -IB docker/paired-restore-hub.py list-known-files \
   --name '原来的文件名'
 ```
 
-使用原升级固定的同一架构、同一摘要的 Linux 原生检查器，放在备份和数据根之外；旧回执如果没有架构记录，则不会猜测或按 V8 读取。只列出已验证、未删除的文件名、文件 ID 和内容摘要，不访问 Docker、不解包或输出文件内容。**这不是 V9 导入或启动**；下面的新实例恢复仍只支持 V8。
+使用原升级固定的同一架构、同一摘要的 Linux 原生检查器，放在备份和数据根之外；旧回执如果没有架构记录，则不会猜测或按 V8 读取。只列出已验证、未删除的文件名、文件 ID 和内容摘要，不访问 Docker、不解包或输出文件内容。此查询不导入或启动实例。
 
-## 从 Hub 升级冷备恢复到新实例
+### V9：恢复到新的 Docker Hub 实例
+
+以下步骤只适用于**同时具备这些 V9 恢复命令的已核准版本**。在宿主机使用与目标原生程序、目标镜像同一提交的源码目录运行脚本；仅拉取镜像不会提供宿主机操作脚本。确认原升级回执包含 V9 和同架构的镜像证据；`--mounted-catalog-verifier` 使用**原回执**固定的原生检查器，`--native-verifier` 则使用已核准**目标提交**的同架构原生程序和独立摘要，二者不能混用。镜像须是原回执选定、已在本地核验过的 Docker Hub 摘要。
+
+使用全新的项目、未使用的管理端口和网段。应用命名卷与空的文件目录必须落在**两个不同的 ext4 或 XFS 文件系统设备**；文件目录属主为 `10001:10001`、权限为 `0700`，两处数据根不得重叠或包含子挂载。须能在宿主机核对本地 rootful Docker 的实际卷、挂载和容器；不要用 rootless、远程 Docker 或转发套接字代替。执行时独占所选项目与数据根；原项目之外不要有使用持久挂载的其他容器。在独立的 `0700` 私有目录准备新的 `management-tls.json`、`management-ca.pem` 和 `password-policy.json`。保留原实例及原挂载，不覆盖或转换旧备份。
+
+先按上节获取要验收的原文件 ID 和 SHA-256。填写原升级批准摘要、镜像和两把检查器的实际值。在 Bash 中只建立参数，不会启动服务：
+
+```bash
+v9_args=(
+  --upgrade-receipt /your/upgrade-receipt --intent-sha256 "$REVIEWED_INTENT_SHA256"
+  --image "$REVIEWED_NEW_IMAGE" --version "$REVIEWED_NEW_VERSION" --commit "$REVIEWED_NEW_COMMIT" --arch amd64
+  --project happy-restored --storage-dir /srv/happy-restored-files --private-dir /your/restore-private
+  --native-verifier /trusted/target/happy --native-verifier-sha256 "$REVIEWED_NATIVE_SHA256"
+  --mounted-catalog-verifier "$TRUSTED_NATIVE_HAPPY" --mounted-catalog-verifier-sha256 "$TRUSTED_NATIVE_HAPPY_SHA256"
+  --port 18666 --subnet 172.30.93.0/24 --file-id "$KNOWN_FILE_ID" --file-sha256 "$KNOWN_FILE_SHA256"
+)
+v9_restore() { python3 -IBS docker/paired-restore-hub.py "${v9_args[@]}" "$@"; }
+```
+
+ARM64 改用 `--arch arm64`。以下命令**逐条执行**，把上一步确认返回的摘要分别填入 `IMPORT_SHA`、`READY_SHA`、`ACTIVATION_SHA`。不要把未确认的阶段记录当成凭据。
+
+| 阶段 | 命令 | 成功后的状态 |
+| --- | --- | --- |
+| 导入 | `v9_restore --apply-mounted-import-only` | 私有终端核对原管理员；写入新双盘并读回，返回 `importCompletionSHA256`；Happy 未启动。 |
+| 原生校验 | `v9_restore --prepare-mounted-readiness --import-completion-sha256 "$IMPORT_SHA"` | 只运行隔离校验助手，确认新状态锁和原文件库；返回 `readyCompletionSHA256`；Happy 未启动。 |
+| 激活准备 | `v9_restore --prepare-mounted-activation --ready-completion-sha256 "$READY_SHA"` | 只移除已确认退出的校验助手，不移除卷；返回 `activationCompletionSHA256`；Happy 未启动。 |
+| 显式启动 | `v9_restore --start-mounted-activation --ready-completion-sha256 "$READY_SHA" --activation-completion-sha256 "$ACTIVATION_SHA"` | 只启动已核对的原恢复容器一次，核对健康、挂载及登记；尚未用原管理员登录。 |
+| 登录验收 | `v9_restore --verify-mounted-activation-login --ready-completion-sha256 "$READY_SHA" --activation-completion-sha256 "$ACTIVATION_SHA"` | 在私有终端输入原管理员密码；使用新 CA 连接本机 HTTPS，经 Happy API 下载原文件并核对摘要，随后注销这次验收会话。 |
+
+如果只丢了**已经完成的导入**的输出，可用 `v9_restore --check-mounted-import-completion` 只读找回摘要；它不会补写缺失记录、重新导入或启动。其他阶段中断或未确认时，保留两套数据及全部私有回执，**不要重试、手工启动或删除卷**。
+
+## 从 Hub 升级冷备恢复到新实例（V8）
 
 仅支持有原升级 `intent.json`、标准 V8 文件夹库及一项已知文件的受限恢复，不是原地回滚。保留原项目及原挂载，程序不会停止或替换原实例。存在已设置的业务服务、未结束任务或未知应用文件时会拒绝，不会带着未核验的设置启动副本。
 

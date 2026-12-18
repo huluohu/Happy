@@ -223,4 +223,242 @@ func TestOwnerEnrolledMountedLargeMediaNative(t *testing.T) {
 	if err != nil || len(final) != 2 {
 		t.Fatalf("stale writer changed native inventory: %v %v", final, err)
 	}
+
+	// The archive-style verifier uses only owner-issued registration/catalog
+	// digests and the stopped native fixture, never a mutable FolderMedia.
+	current.Close()
+	a.Close()
+	if err := fresh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	registration, err := os.ReadFile(filepath.Join(root, ownedFolderRegistrationName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawIndex, err := os.ReadFile(filepath.Join(path, privateFileIndex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := sha256.Sum256(registration)
+	index := sha256.Sum256(rawIndex)
+	regSHA := hex.EncodeToString(reg[:])
+	check := func() string { return InspectNativeColdMountedMedia(t.Context(), root, regSHA, index) }
+	if check() != "" {
+		t.Fatal("offline media verification acquired the running owner's lock")
+	}
+	g.Close()
+	stamp := check()
+	if stamp == "" || check() != stamp {
+		t.Fatal("stopped exact V9 catalog and file bytes did not reopen read-only")
+	}
+	wrong := index
+	wrong[0] ^= 1
+	if InspectNativeColdMountedMedia(t.Context(), root, regSHA, wrong) != "" {
+		t.Fatal("unapproved catalog hash admitted")
+	}
+	t.Run("fresh_restore_kernel_lock_and_same_source_reopen", func(t *testing.T) {
+		freshColdRestoreFixture(t, root, source, target, backing, reg, index)
+	})
+
+	var blobPath string
+	for _, entry := range final {
+		if entry.Name() != privateFileIndex {
+			blobPath = filepath.Join(path, entry.Name())
+		}
+	}
+	if blobPath == "" {
+		t.Fatal("known native blob not found")
+	}
+	changed, err := os.OpenFile(blobPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = changed.WriteAt([]byte{0}, 0)
+	ce := changed.Close()
+	if err != nil || ce != nil {
+		t.Fatalf("mutation fixture: %v %v", err, ce)
+	}
+	if InspectNativeUpgradeEnrolledMedia(root, regSHA) == "" {
+		t.Fatal("same-size mutation fixture did not reach old size-only outcome")
+	}
+	if check() != "" {
+		t.Fatal("same-size wrong backup bytes falsely verified")
+	}
+}
+
+func freshColdRestoreFixture(t *testing.T, originalApp, originalMediaBacking, media, backing string, registration, index [32]byte) {
+	t.Helper()
+	directoryKey := func(path string) (string, coldRestoreRootKey) {
+		t.Helper()
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		var st unix.Stat_t
+		key := firstPolicyDataID(f)
+		if key == "" || unix.Fstat(int(f.Fd()), &st) != nil {
+			t.Fatal("exact owned fixture root identity unavailable")
+		}
+		return key, coldRestoreRootKey{uint64(st.Dev), st.Ino}
+	}
+	_, originalAppKey := directoryKey(originalApp)
+	_, originalFilesKey := directoryKey(media)
+	originalLock, err := os.Stat(filepath.Join(originalApp, restoredStateLockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newApp := localPrivateDir(t)
+	var stateDigest [32]byte
+	for _, name := range []string{"state.json", "state.json.identity-required", ownedFolderRegistrationName} {
+		body, err := os.ReadFile(filepath.Join(originalApp, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(newApp, name), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "state.json" {
+			stateDigest = sha256.Sum256(body)
+		}
+	}
+	newBacking, err := os.MkdirTemp(backing, "owned-cold-restored-media-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(newBacking)
+	originalFiles := filepath.Join(originalMediaBacking, privateFileRootName)
+	newFiles := filepath.Join(newBacking, privateFileRootName)
+	if err := os.Mkdir(newFiles, 0700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(originalFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalDigests := make(map[string][32]byte)
+	for _, entry := range entries {
+		body, err := os.ReadFile(filepath.Join(originalFiles, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		originalDigests[entry.Name()] = sha256.Sum256(body)
+		if err := os.WriteFile(filepath.Join(newFiles, entry.Name()), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The enrollment has an absolute media path. Docker's old/new mount
+	// namespaces both expose that same path; here a private, owned test mount
+	// is switched to an independent backing directory at that exact path.
+	if err := unix.Unmount(media, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := unix.Unmount(media, 0); err != nil && err != unix.EINVAL {
+			t.Errorf("unmount new fixture: %v", err)
+		}
+		if err := unix.Mount(originalMediaBacking, media, "", unix.MS_BIND, ""); err != nil {
+			t.Errorf("restore original owned fixture mount: %v", err)
+		}
+	}()
+	if err := unix.Mount(newBacking, media, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	appID, newAppKey := directoryKey(newApp)
+	mediaID, newMediaKey := directoryKey(media)
+	if newAppKey == originalAppKey || newMediaKey == originalFilesKey {
+		t.Fatal("new roots accidentally share original backing")
+	}
+	approved := coldRestoreLockApproval{
+		sourceIntent: [32]byte{1}, created: [32]byte{2}, imported: [32]byte{3}, container: [32]byte{4},
+		archive: [32]byte{5}, state: stateDigest, registration: registration, index: index,
+		appID: appID, mediaID: mediaID, original: [2]coldRestoreRootKey{originalAppKey, originalFilesKey},
+	}
+	journals := localPrivateDir(t)
+	recordPath := filepath.Join(journals, "owned-provisional-observation")
+	records := 0
+	record := func(plan coldRestoreLockApproval, digest [32]byte) (func() bool, error) {
+		records++
+		if plan != approved || digest == ([32]byte{}) {
+			t.Fatal("observation detached from exact approved pair")
+		}
+		f, err := os.OpenFile(recordPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		_, we := f.Write(digest[:])
+		se := f.Sync()
+		ce := f.Close()
+		if we != nil {
+			return nil, we
+		}
+		if se != nil {
+			return nil, se
+		}
+		if ce != nil {
+			return nil, ce
+		}
+		d, err := os.Open(journals)
+		if err != nil {
+			return nil, err
+		}
+		se = d.Sync()
+		ce = d.Close()
+		if se != nil {
+			return nil, se
+		}
+		if ce != nil {
+			return nil, ce
+		}
+		return func() bool {
+			raw, err := os.ReadFile(recordPath)
+			return err == nil && bytes.Equal(raw, digest[:])
+		}, nil
+	}
+	check := func(candidate coldRestoreLockApproval, admitted coldRestoreLockApproval) ([32]byte, error) {
+		return publishColdRestoreStateLock(t.Context(), newApp, media, candidate,
+			func(current coldRestoreLockApproval) bool { return current == admitted }, record)
+	}
+	wrongState, wrongReg, wrongIndex, wrongChild, wrongRoots := approved, approved, approved, approved, approved
+	wrongState.state[0] ^= 1
+	wrongReg.registration[0] ^= 1
+	wrongIndex.index[0] ^= 1
+	wrongChild.container[0] ^= 1
+	wrongRoots.original[0] = newAppKey
+	for _, f := range []struct{ candidate, admitted coldRestoreLockApproval }{
+		{wrongState, wrongState}, {wrongReg, wrongReg}, {wrongIndex, wrongIndex}, {wrongChild, approved}, {wrongRoots, wrongRoots},
+	} {
+		if digest, err := check(f.candidate, f.admitted); err == nil || digest != ([32]byte{}) {
+			t.Fatalf("inexact restore acquired a lock observation: %x %v", digest, err)
+		}
+		if _, err := os.Lstat(filepath.Join(newApp, restoredStateLockName)); !os.IsNotExist(err) {
+			t.Fatal("inexact recovery created a visible lock")
+		}
+	}
+	if records != 0 {
+		t.Fatal("inexact recovery reached write-once observation")
+	}
+	digest, err := check(approved, approved)
+	if err != nil || digest == ([32]byte{}) || records != 1 {
+		t.Fatalf("native mounted restore proof did not publish exact lock: %x %v", digest, err)
+	}
+	got, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(got, digest[:]) {
+		t.Fatal("exact read-only final observation did not match durable record")
+	}
+	if second, err := check(approved, approved); err == nil || second != ([32]byte{}) || records != 1 {
+		t.Fatal("existing lock/observation was adopted on repeat")
+	}
+	if after, err := os.Stat(filepath.Join(originalApp, restoredStateLockName)); err != nil || !os.SameFile(originalLock, after) {
+		t.Fatal("original application lock changed")
+	}
+	for name, original := range originalDigests {
+		body, err := os.ReadFile(filepath.Join(originalFiles, name))
+		if err != nil || sha256.Sum256(body) != original {
+			t.Fatal("original media changed")
+		}
+	}
 }

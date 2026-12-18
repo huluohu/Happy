@@ -9,6 +9,7 @@ from contextlib import contextmanager, redirect_stdout
 from getpass import GetPassWarning
 from pathlib import Path
 import runpy
+import struct
 import tempfile
 import unittest
 import warnings
@@ -33,6 +34,342 @@ def save(path, data):
 
 
 class HubPairedRestore(unittest.TestCase):
+    def test_running_mounted_registration_uses_actual_v9_flag_and_exact_bytes(self):
+        verify = RESTORE["require_running_mounted_registration"]
+        probe = RESTORE["ST"]["running_storage_registration"]
+        cid = "e"*64
+        binding = {"store": "fs-"+"1"*32, "owner": "2"*64, "epoch": "3"*64,
+                   "largeMediaProfile": PAIR.MOUNTED_MEDIA, "mediaRoot": PAIR.MEDIA}
+
+        def canonical(values):
+            return json.dumps(values, separators=(",", ":")).encode("ascii")
+
+        v9 = canonical(binding)
+        legacy = canonical({key: value for key, value in binding.items() if key != "largeMediaProfile"})
+        other_v9 = canonical({**binding, "owner": "4"*64})
+        unsupported = canonical({**binding, "largeMediaProfile": "mounted-media-v2"})
+
+        for raw, pin, version, expected in (
+                (v9, RESTORE["sha"](v9), True, True),
+                (legacy, RESTORE["sha"](legacy), False, False),
+                (other_v9, RESTORE["sha"](v9), True, False),
+                (unsupported, RESTORE["sha"](unsupported), None, False)):
+            with self.subTest(version=version, expected=expected):
+                def call(*cmd, **bounds):
+                    self.assertEqual(cmd[:5], ("container", "exec", cid, "/bin/sh", "-c"))
+                    self.assertEqual(cmd[-1], PAIR.STATE + "/" + PAIR.APP_REGISTRATION)
+                    self.assertEqual(bounds, {"timeout": 5, "output_limit": 4096})
+                    return raw
+
+                if version is not None:
+                    self.assertEqual(probe(call, cid), (version, bytes.fromhex(RESTORE["sha"](raw))))
+                if expected:
+                    verify(call, cid, pin)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify(call, cid, pin)
+
+    def test_mounted_import_completion_requires_linked_final_receipt_and_current_roots(self):
+        method = RESTORE["read_mounted_import_completion"]
+        digest = RESTORE["sha"]
+        encode = RESTORE["ST"]["record_bytes"]
+        private = Path("/owned-no-io")
+        names = {role: role for role in ("prepare", "created", "imported", "completed")}
+        archive = "4"*64
+        prepared = {"mediaArchiveSHA256": archive}
+        p = digest(encode(prepared))
+        created = {"prepare": p, "container": "a"*64, "backing": [[11, 13], [12, 14]]}
+        c = digest(encode(created))
+        imported = {"prepare": p, "created": c, "container": created["container"],
+                    "backing": created["backing"], "archive": archive, "serviceStartAuthorized": False}
+        i = digest(encode(imported))
+        completed = {"version": 1, "phase": "mounted_import_readback_complete_no_start",
+                     "prepare": p, "created": c, "imported": i,
+                     "container": created["container"], "serviceStartAuthorized": False}
+        pin = digest(encode(completed))
+        exact = {role: encode(record) for role, record in zip(names, (prepared, created, imported, completed))}
+        for fault in ("none", "provisional-only", "drifting-import", "target-changed", "wrong-pin"):
+            with self.subTest(fault=fault):
+                observed = dict(exact)
+                checks = []
+                if fault == "provisional-only":
+                    del observed["completed"]
+
+                def checkpoint():
+                    checks.append(True)
+                    if fault == "target-changed" and len(checks) == 2:
+                        raise ValueError("original selected stopped target changed")
+                    if fault == "drifting-import" and len(checks) == 2:
+                        observed["imported"] += b" "
+
+                def read(path, maximum):
+                    self.assertEqual(path.parent, private)
+                    if path.name not in observed:
+                        raise FileNotFoundError(path.name)
+                    self.assertLessEqual(len(observed[path.name]), maximum)
+                    return observed[path.name]
+
+                with patch.object(PAIR, "small_file", side_effect=read):
+                    args = (private, names, "5"*64 if fault == "wrong-pin" else pin,
+                            prepared, created, imported, checkpoint)
+                    if fault == "none":
+                        self.assertEqual(method(*args), completed)
+                        self.assertEqual(len(checks), 3)
+                    else:
+                        with self.assertRaises((ValueError, FileNotFoundError)):
+                            method(*args)
+                        if fault == "wrong-pin":
+                            self.assertFalse(checks)
+
+    def test_mounted_import_only_provisional_readback_and_no_replay(self):
+        for fault in ("none", "bytes", "created", "final", "prior", "sync", "stale-volume"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                private, source, pair, new_app, new_media = [root / name for name in (
+                    "private", "exact-source", "pair", "app", "media")]
+                for path in (private, source, pair, new_app, new_media):
+                    path.mkdir(mode=0o700)
+                intent = source / "intent.json"
+                original = b"immutable original receipt"
+                save(intent, original)
+                manifest = b"approved archived manifest"
+                save(pair/"manifest.json", manifest)
+                state = b'{"projection":"synthetic prospective owner"}'
+                native_sha = "1"*64
+                registration = b'{"fixture":"v9 registration"}'
+                known = "f-"+"2"*32
+                blob = "b-"+"3"*32
+                payload = b"owned original V9 archive bytes"
+                index = b"approved canonical V9 catalogue bytes"
+                archive_sha = ARCHIVE(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
+                    ("./private-files-v1/index.json", index), ("./private-files-v1/"+blob, payload)])
+                evidence = dict(registrationSHA256=RESTORE["sha"](registration),
+                    catalogSHA256=RESTORE["sha"](index), manifestBytes=manifest, mediaArchiveSHA256=archive_sha,
+                    records=[dict(blobId=blob, item=dict(id=known, sha256=RESTORE["sha"](payload), trashed=False))])
+                fresh = {"management-tls.json": b"fresh tls", "management-ca.pem": b"fresh ca",
+                         "password-policy.json": b"fresh policy"}
+                for key, body in fresh.items():
+                    save(private/key, body)
+                names = {role: ".owned-v9-" + role for role in ("prepare", "created", "imported", "completed")}
+                tokens = [("tmp", "net", ((11, 13), (12, 14)))]
+                cid = "9"*64
+                selected = []
+                effects = []
+                guarded = []
+                synced = []
+                precreate = []
+                readbacks = []
+
+                def prevents_replay():
+                    if any((private/name).exists() for name in names.values()):
+                        raise ValueError("test restore already attempted")
+                if fault == "prior":
+                    save(private/names["prepare"], b"independent original transaction")
+                args = SimpleNamespace(image=SOURCE, version="v0.0.1", mounted_catalog_verifier="/trusted/original-happy",
+                    mounted_catalog_verifier_sha256=native_sha, native_verifier=Path("/trusted/target-happy"),
+                    native_verifier_sha256="4"*64, commit="5"*40, arch="amd64", project=NEW_PROJECT, port=18042,
+                    storage_dir=str(new_media), file_id=known, file_sha256=RESTORE["sha"](payload))
+                before = dict(manifestSHA256=RESTORE["sha"](manifest),
+                              app={"Source": str(root/"original-app")}, media={"Source": str(root/"original-files")})
+                app, media = {"Source": str(new_app)}, {"Source": str(new_media)}
+
+                class Target:
+                    engine, image, raw_model, docker, env = "owned-engine", ID, b"frozen model", ["owned-engine"], {}
+                    def verify_target_base(self):
+                        pass
+                    def candidate_peers(self):
+                        return []
+                    def no_target_project(self):
+                        self_test.assertFalse(selected)
+                    def project_call(self, *op, **kw):
+                        self_test.assertEqual(op, ("create", "--no-build", "--pull", "never", "--no-recreate", "happy"))
+                        self_test.assertTrue((private/names["prepare"]).exists())
+                        self_test.assertGreaterEqual(len(precreate), 2)
+                        effects.append("create-no-start")
+                        selected.append(cid)
+                    def created_selection(self):
+                        return cid
+                    def inspect(self, exact, phase):
+                        self_test.assertEqual((exact, phase), (cid, "created"))
+                        if fault == "created" and guarded:
+                            raise ValueError("created generation lost")
+                        return {"Created": "exact never-started original generation"}, app, media
+                    def backing(self, a, m):
+                        self_test.assertEqual((a, m), (app, media))
+                        return tokens[0]
+                    def call(self, *op, **kw):
+                        self_test.fail("mounted import must never dispatch service start, exec, or a Docker write")
+
+                damaged = root/"damaged-media.tgz"
+                ARCHIVE(damaged, [(".", None), ("./private-files-v1", None),
+                    ("./private-files-v1/index.json", index),
+                    ("./private-files-v1/"+blob, b"x"+payload[1:])])
+                real_import = RESTORE["RestoreImport"]
+
+                def identity_for_role(role):
+                    return "11:13" if role == "application" else "12:14"
+
+                class Transfer(real_import):
+                    # Keep the real constrained argv, exact tar stream and
+                    # digest/readback checks. Substitute only daemon transport.
+                    def __init__(self, docker, env, image, arch, paths, checkpoint, *, preserve_destination=False):
+                        self.observed = {}
+                        self_test.assertEqual(paths, {"application": str(new_app), "storage": str(new_media)})
+                        self_test.assertEqual((image, arch), (ID, "amd64"))
+                        self_test.assertTrue(preserve_destination)
+                        super().__init__(docker, env, image, arch, paths, checkpoint, spawn=self.send,
+                                         preserve_destination=preserve_destination)
+                    def role(self, argv, *, read_only):
+                        self_test.assertEqual(argv[:4], ["owned-engine", "run", "--rm", "-i"])
+                        self_test.assertEqual(argv[argv.index("--network")+1], "none")
+                        self_test.assertEqual(argv[argv.index("--pull")+1], "never")
+                        mount = argv[argv.index("--mount")+1]
+                        role = "application" if "dst=/var/lib/happy," in mount or mount.endswith("dst=/var/lib/happy") else "storage"
+                        self_test.assertEqual(mount.endswith(",readonly"), read_only)
+                        self_test.assertIn("src="+self.mounts[role]+",dst=", mount)
+                        return role
+                    def send(self, argv, *, env, stdin, **kw):
+                        self_test.assertTrue(guarded and (private/names["created"]).exists())
+                        self_test.assertFalse((private/names["imported"]).exists())
+                        role = self.role(argv, read_only=False)
+                        self_test.assertEqual(argv[argv.index("--entrypoint")+1], "/usr/local/bin/happy")
+                        self_test.assertEqual(argv[-5:], ["docker-mounted-import-receive", "--role", role,
+                                                         "--root-identity", identity_for_role(role)])
+                        length, = struct.unpack(">I", stdin.read(4))
+                        header = json.loads(stdin.read(length))
+                        archive = [(".", None)]
+                        prefix = ""
+                        if role == "storage":
+                            prefix = "private-files-v1/"
+                            archive.append(("./private-files-v1", None))
+                        for leaf, size, digest in header:
+                            self_test.assertFalse("/" in leaf or leaf in (".", ".."))
+                            body = stdin.read(size)
+                            self_test.assertEqual(RESTORE["sha"](body), digest)
+                            archive.append(("./" + prefix + leaf, body))
+                        self_test.assertEqual(stdin.read(), b"")
+                        rebuilt = root/("daemon-observed-" + role + ".tgz")
+                        ARCHIVE(rebuilt, archive)
+                        body = rebuilt.read_bytes()
+                        self.observed[role] = body
+                        expected = RESTORE["transfer_inventory"](io.BytesIO(body), role)
+                        if role == "storage":
+                            self_test.assertEqual(expected["private-files-v1/"+blob][2], RESTORE["sha"](payload))
+                        else:
+                            self_test.assertEqual(expected["state.json"][2], RESTORE["sha"](state))
+                            self_test.assertNotIn("state.json.lock", expected)
+                        effects.append("transfer-"+role)
+                    def capture(self, argv, env, output, limit, popen, timeout):
+                        self_test.assertTrue(guarded)
+                        role = self.role(argv, read_only=True)
+                        readbacks.append(role)
+                        if fault == "final" and len(readbacks) > 2:
+                            raise ValueError("final readback interrupted")
+                        body = damaged.read_bytes() if fault == "bytes" and role == "storage" else self.observed[role]
+                        self_test.assertLessEqual(len(body), limit)
+                        output.write(body)
+                    def readback(self, role, scratch, identity, inventory):
+                        return super().readback(role, scratch, identity, inventory, capture=self.capture)
+
+                self_test = self
+                def scope(_args, *, mounted_sha=None):
+                    self.assertEqual(mounted_sha, native_sha)
+                    prevents_replay()
+                    return private, intent, original, before, pair, (12, 14), private.lstat(), names, fresh, Target()
+                @contextmanager
+                def hold(a, m, backing):
+                    self.assertEqual((a, m, backing), (str(new_app), str(new_media), tokens[0][2]))
+                    guarded.append(True)
+                    self.assertFalse((new_app/"state.json.lock").exists())
+                    try:
+                        def check():
+                            self.assertTrue(guarded)
+                        def sync(app_expected, media_expected, fd):
+                            check()
+                            self.assertEqual(readbacks, ["application", "storage"])
+                            self.assertFalse((private/names["imported"]).exists())
+                            self.assertEqual(fd, "held-engine-parent")
+                            if fault == "sync":
+                                raise ValueError("sync failed")
+                            synced.append(True)
+                        yield check, sync
+                    finally:
+                        guarded.pop()
+                @contextmanager
+                def witness(target, before):
+                    def absent():
+                        if fault == "stale-volume":
+                            raise ValueError("physically stale volume")
+                        self.assertFalse(selected)
+                        precreate.append(True)
+                    def confirm(actual):
+                        self.assertEqual(actual, str(new_app))
+                        self.assertEqual(selected, [cid])
+                    yield str(new_app), "held-engine-parent", absent, confirm
+                @contextmanager
+                def projector(*select):
+                    self.assertEqual(select[1:], ("4"*64, "amd64", "5"*40))
+                    def call(raw, *, mounted_import=False):
+                        self.assertTrue(mounted_import)
+                        self.assertEqual(raw, b"fixture typed native request")
+                        return state
+                    yield call
+                def projection(staged, owner, password, tls, ca, policy, project):
+                    self.assertEqual((owner, password), ("owner", "owned synthetic password"))
+                    return project(b"fixture typed native request"), {
+                        "file-folders-enrolled-v1.json": registration, "state.json.identity-required": b"marker",
+                    }, {}
+                module = RESTORE["apply_mounted_import"].__globals__
+                old_content = (pair/"media.tgz").read_bytes()
+                with patch.dict(module, restore_target_scope=scope, hold_mounted_import_roots=hold,
+                                witnessed_mounted_volume_parent=witness, mount_source=lambda *a, **kw: ("owned", "/"),
+                                read_mounted_source=lambda *a: evidence,
+                                approved_mounted_catalog_verifier=lambda *a: object(),
+                                RestoreImport=Transfer, require_disjoint_mounts=lambda *a, **kw: None,
+                                local_projector=projector, request_projection=projection,
+                                read_private_files=lambda *a: {"file-folders-enrolled-v1.json": registration}), \
+                        patch.object(PAIR, "stage", return_value=root), patch.object(PAIR, "verify_staged"), \
+                        patch.dict(RESTORE["ST"], host_identity=lambda _: (12, 14), recovery_peer_snapshot=lambda *a: []), \
+                        patch.dict(RESTORE["HUB"], check_management_port=lambda _: None):
+                    def run():
+                        return RESTORE["apply_mounted_import"](args, "owner", "owned synthetic password")
+                    if fault == "none":
+                        result = run()
+                        complete = (private/names["completed"]).read_bytes()
+                        actual = json.loads(complete)
+                        self.assertEqual(actual["phase"], "mounted_import_readback_complete_no_start")
+                        self.assertEqual(actual["imported"], RESTORE["sha"]((private/names["imported"]).read_bytes()))
+                        self.assertIs(actual["serviceStartAuthorized"], False)
+                        self.assertEqual(result, {"status": "mounted_pair_import_observed_without_start",
+                                                  "serviceStarted": False, "nativeReopenChecked": False,
+                                                  "startupAuthorized": False, "importCompletionSHA256": RESTORE["sha"](complete)})
+                        self.assertEqual(readbacks, ["application", "storage"]*2)
+                    else:
+                        with self.assertRaises(ValueError):
+                            run()
+                    recorded = private/names["imported"]
+                    self.assertEqual(recorded.is_file(), fault in ("none", "final"))
+                    self.assertEqual((private/names["completed"]).is_file(), fault == "none")
+                    if recorded.is_file():
+                        actual = json.loads(recorded.read_bytes())
+                        self.assertEqual(actual["phase"], "mounted_import_observation_before_final_fence")
+                        self.assertEqual(actual["created"], RESTORE["sha"]((private/names["created"]).read_bytes()))
+                        self.assertEqual(actual["archive"], archive_sha)
+                        self.assertIs(actual["serviceStartAuthorized"], False)
+                    self.assertEqual(bool(synced), fault in ("none", "final"))
+                    old_effects = list(effects)
+                    if fault == "stale-volume":
+                        self.assertFalse(effects)
+                        self.assertFalse((private/names["prepare"]).exists())
+                    else:
+                        with self.assertRaisesRegex(ValueError, "already attempted"):
+                            run()
+                        self.assertEqual(effects, old_effects)
+                self.assertFalse(guarded)
+                self.assertEqual((pair/"media.tgz").read_bytes(), old_content)
+                self.assertEqual(intent.read_bytes(), original)
+                self.assertFalse((new_app/"state.json.lock").exists())
+
     @unittest.skipUnless(os.getenv("HAPPY_COLD_MOUNTED_VERIFIER"), "owned native V9 archive verifier unavailable")
     def test_offline_mounted_list_uses_exact_original_native_proof(self):
         native = Path(os.environ["HAPPY_COLD_MOUNTED_VERIFIER"]).resolve()

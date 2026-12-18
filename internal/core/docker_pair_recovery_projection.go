@@ -13,8 +13,19 @@ import (
 // archive pair and validate the separate file catalog and every payload byte;
 // this function neither copies a file nor grants a runtime capability.
 func ProjectDockerPairRecovery(raw, marker, registration []byte, username, password string) ([]byte, error) {
+	return projectDockerPairRecovery(raw, marker, registration, username, password, "")
+}
+
+// ProjectDockerMountedPairRecovery only produces offline application bytes.
+// The caller must independently validate the mounted V9 pair and bind the
+// exact archive registration before using these bytes in an import-only plan.
+func ProjectDockerMountedPairRecovery(raw, marker, registration []byte, username, password string) ([]byte, error) {
+	return projectDockerPairRecovery(raw, marker, registration, username, password, ownedFolderLargeMediaV1)
+}
+
+func projectDockerPairRecovery(raw, marker, registration []byte, username, password, profile string) ([]byte, error) {
 	refuse := fail("docker_pair_recovery_projection_refused")
-	s, binding, err := inspectDockerPairRecoveryState(raw, marker, registration)
+	s, binding, err := inspectDockerPairRecoveryState(raw, marker, registration, profile)
 	if err != nil {
 		return nil, refuse
 	}
@@ -48,17 +59,18 @@ func ProjectDockerPairRecovery(raw, marker, registration []byte, username, passw
 // CheckDockerPairRecoveryProfile is an offline structural check. It never
 // verifies a password, rotates an identity, or emits a projected state.
 func CheckDockerPairRecoveryProfile(raw, marker, registration []byte) error {
-	_, _, err := inspectDockerPairRecoveryState(raw, marker, registration)
+	_, _, err := inspectDockerPairRecoveryState(raw, marker, registration, "")
 	return err
 }
 
-func inspectDockerPairRecoveryState(raw, marker, registration []byte) (diskState, ownedFolderRegistration, error) {
+func inspectDockerPairRecoveryState(raw, marker, registration []byte, profile string) (diskState, ownedFolderRegistration, error) {
 	refuse := fail("docker_pair_recovery_projection_refused")
 	if !bytes.Equal(marker, []byte(identityMarker)) || len(registration) == 0 || len(registration) > 4096 {
 		return diskState{}, ownedFolderRegistration{}, refuse
 	}
 	binding, valid := decodeOwnedFolderRegistration(registration)
-	if !valid || binding.MediaRoot != "/var/lib/happy-storage" || binding.LargeMediaProfile != "" {
+	if !valid || (profile != "" && profile != ownedFolderLargeMediaV1) ||
+		binding.MediaRoot != "/var/lib/happy-storage" || binding.LargeMediaProfile != profile {
 		return diskState{}, ownedFolderRegistration{}, refuse
 	}
 	s, err := localDecodeState(raw)

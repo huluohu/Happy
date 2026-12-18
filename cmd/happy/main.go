@@ -518,6 +518,18 @@ func run() error {
 	if slices.Contains(os.Args[1:], upgradeEnrolledMediaCheckCommand) {
 		return errUpgradeEnrolledMediaCheckUsage
 	}
+	if len(os.Args) > 1 && os.Args[1] == dockerMountedImportReceiveCommand {
+		return runDockerMountedImportReceive(os.Args[2:], os.Stdin)
+	}
+	if slices.Contains(os.Args[1:], dockerMountedImportReceiveCommand) {
+		return errDockerMountedImportReceive
+	}
+	if len(os.Args) > 1 && os.Args[1] == dockerMountedRestoreReadyCommand {
+		return runDockerMountedRestoreReady(os.Args[2:], os.Stdin, os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], dockerMountedRestoreReadyCommand) {
+		return errDockerMountedRestoreReady
+	}
 	if len(os.Args) > 1 && os.Args[1] == dockerPairRecoveryProjectCommand {
 		return runDockerPairRecoveryProjection(os.Args[2:], os.Stdin, os.Stdout)
 	}

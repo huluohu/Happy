@@ -2,8 +2,10 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -63,9 +65,29 @@ func observeEnrolledFolderMedia(root *os.Root, book *identity.Book, probe func(o
 	return enrolledFolderMediaObservation{}, bad
 }
 
-func observeRecoveryEnrolledFolderMedia(root *os.Root, book *identity.Book) (enrolledFolderMediaObservation, error) {
+type approvedColdMedia struct {
+	ctx          context.Context
+	registration string
+	index        [32]byte
+	appUnchanged func() bool
+	// Internal anonymous-lock restore custody; not set by the CLI.
+	exclusive func(*os.Root) bool
+	state     [32]byte
+	mediaRoot string
+}
+
+func observeRecoveryEnrolledFolderMedia(root *os.Root, book *identity.Book, approved *approvedColdMedia) (enrolledFolderMediaObservation, error) {
 	return observeEnrolledFolderMedia(root, book, func(b ownedFolderRegistration) (MountedFolderMediaReviewScope, [32]byte, error) {
 		bad := errors.New(externalFolderMediaUpgradeBlocker)
+		if approved != nil {
+			encoded, err := json.Marshal(b)
+			stamp := sha256.Sum256(encoded)
+			if err != nil || approved.ctx.Err() != nil || b.LargeMediaProfile != ownedFolderLargeMediaV1 ||
+				hex.EncodeToString(stamp[:]) != approved.registration ||
+				(approved.mediaRoot != "" && b.MediaRoot != approved.mediaRoot) {
+				return MountedFolderMediaReviewScope{}, [32]byte{}, bad
+			}
+		}
 		path, e := b.mediaPath(root.Name())
 		if e != nil {
 			return MountedFolderMediaReviewScope{}, [32]byte{}, bad
@@ -90,12 +112,18 @@ func observeRecoveryEnrolledFolderMedia(root *os.Root, book *identity.Book) (enr
 		if e != nil || !im.Identity.Present {
 			return MountedFolderMediaReviewScope{}, [32]byte{}, bad
 		}
-		catalog, e := fb.ColdEnrolledFolderCatalog(im.Raw, b.FolderBinding)
-		if e != nil {
-			return MountedFolderMediaReviewScope{}, [32]byte{}, bad
-		}
-		inventory, e := s.Scan()
-		if e != nil || !matchUpgradeMediaInventory(catalog, inventory, int64(len(im.Raw))) {
+		if approved == nil {
+			catalog, e := fb.ColdEnrolledFolderCatalog(im.Raw, b.FolderBinding)
+			if e != nil {
+				return MountedFolderMediaReviewScope{}, [32]byte{}, bad
+			}
+			inventory, e := s.Scan()
+			if e != nil || !matchUpgradeMediaInventory(catalog, inventory, int64(len(im.Raw))) {
+				return MountedFolderMediaReviewScope{}, [32]byte{}, bad
+			}
+		} else if im.Identity.SHA256 != approved.index ||
+			fb.InspectColdMountedMedia(approved.ctx, &privateFileInspection{s}, b.FolderBinding, approved.index) != nil ||
+			!approved.appUnchanged() {
 			return MountedFolderMediaReviewScope{}, [32]byte{}, bad
 		}
 		final, e := s.upgradeMediaReviewScope(root.Name(), b.MediaRoot)
@@ -139,21 +167,95 @@ func matchUpgradeMediaInventory(catalog []fb.ColdMountedMediaBlob, inventory fb.
 // caller owns the stopped state lock. It never participates in service-check
 // or ordinary startup and its result does not attest any backup of user bytes.
 func InspectNativeUpgradeEnrolledMedia(directory, registrationSHA256 string) string {
+	return inspectNativeUpgradeEnrolledMedia(directory, registrationSHA256, nil)
+}
+
+// InspectNativeColdMountedMedia compares a stopped installed V9 folder store
+// with externally approved backup evidence. It acquires an existing checked
+// state lock without creating one, never imports or starts, and returns no
+// owner identity, paths or payload bytes.
+func InspectNativeColdMountedMedia(ctx context.Context, directory, registrationSHA256 string, indexSHA256 [32]byte) string {
+	if ctx == nil || ctx.Err() != nil || !validWOLHex(registrationSHA256, 64) || indexSHA256 == ([32]byte{}) {
+		return ""
+	}
+	return inspectNativeUpgradeEnrolledMedia(directory, registrationSHA256, &approvedColdMedia{ctx: ctx, registration: registrationSHA256, index: indexSHA256})
+}
+
+func inspectNativeUpgradeEnrolledMedia(directory, registrationSHA256 string, approved *approvedColdMedia) string {
 	root, err := openLocalPrivateInputRoot(directory)
 	if err != nil {
 		return ""
 	}
 	defer root.Close()
+	var lock *os.File
+	lockStable := func() bool {
+		if approved != nil && approved.exclusive != nil {
+			return approved.ctx.Err() == nil && approved.exclusive(root)
+		}
+		if lock == nil {
+			return approved == nil
+		}
+		held, he := lock.Stat()
+		named, ne := root.Lstat("state.json.lock")
+		return approved.ctx.Err() == nil && he == nil && ne == nil && held.Size() == 0 &&
+			privateFileSame(held, named) && localPrivateFile(lock, held)
+	}
+	if approved != nil && approved.exclusive == nil {
+		lock, err = existingFolderReadLock(root)
+		if err != nil {
+			return ""
+		}
+		defer lock.Close()
+		if !lockStable() {
+			return ""
+		}
+	}
 	first, err := readRecoveryObservation(root)
 	if err != nil {
 		return ""
 	}
 	defer clearObservation(first)
-	state, err := localDecodeState(first[0])
-	if err != nil || state.Identity == nil || string(first[1]) != identityMarker || first[2] != nil {
+	if approved != nil && approved.exclusive != nil &&
+		(approved.state == ([32]byte{}) || sha256.Sum256(first[0]) != approved.state || approved.mediaRoot == "") {
 		return ""
 	}
-	a, err := observeRecoveryEnrolledFolderMedia(root, state.Identity)
+	if approved != nil {
+		app, err := root.Stat(".")
+		if err != nil {
+			return ""
+		}
+		approved.appUnchanged = func() bool {
+			if !lockStable() || localCheckAncestry(root.Name(), false) != nil {
+				return false
+			}
+			latest, err := readRecoveryObservation(root)
+			if err != nil {
+				return false
+			}
+			defer clearObservation(latest)
+			for i := range first {
+				if !bytes.Equal(first[i], latest[i]) || (first[i] == nil) != (latest[i] == nil) {
+					return false
+				}
+			}
+			rawRegistration, err := localRead(root, ownedFolderRegistrationName, 4096)
+			defer clear(rawRegistration)
+			digest := sha256.Sum256(rawRegistration)
+			named, ne := os.Lstat(root.Name())
+			return err == nil && hex.EncodeToString(digest[:]) == approved.registration && ne == nil &&
+				privateFileDirectory(named) && os.SameFile(app, named) && lockStable()
+		}
+		if !approved.appUnchanged() {
+			return ""
+		}
+	}
+	state, err := localDecodeState(first[0])
+	if err != nil || state.Identity == nil || string(first[1]) != identityMarker || first[2] != nil ||
+		approved != nil && (state.WriteBlocked || !enrolledStateSchema(state.Schema) ||
+			(approved.exclusive != nil && !stockDockerPairRecoveryState(state))) {
+		return ""
+	}
+	a, err := observeRecoveryEnrolledFolderMedia(root, state.Identity, approved)
 	if err != nil {
 		return ""
 	}
@@ -172,16 +274,20 @@ func InspectNativeUpgradeEnrolledMedia(directory, registrationSHA256 string) str
 			return ""
 		}
 	}
-	b, err := observeRecoveryEnrolledFolderMedia(root, state.Identity)
+	b, err := observeRecoveryEnrolledFolderMedia(root, state.Identity, approved)
 	if err != nil {
 		return ""
 	}
 	defer clear(b.registration)
 	named, err := os.Lstat(root.Name())
 	actual, statErr := root.Stat(".")
-	if err != nil || statErr != nil || !os.SameFile(named, actual) || localCheckAncestry(root.Name(), false) != nil || !a.same(b) {
+	if err != nil || statErr != nil || !os.SameFile(named, actual) || localCheckAncestry(root.Name(), false) != nil || !a.same(b) || !lockStable() {
 		return ""
 	}
-	receipt := sha256.Sum256(fmt.Appendf(nil, "mounted-v1:%x:%x:%d:%d:%d:%d", h, a.index, a.scope.MountID, a.scope.Inode, a.scope.DeviceMajor, a.scope.DeviceMinor))
+	domain := "mounted-v1"
+	if approved != nil {
+		domain = "cold-mounted-v9"
+	}
+	receipt := sha256.Sum256(fmt.Appendf(nil, "%s:%x:%x:%d:%d:%d:%d", domain, h, a.index, a.scope.MountID, a.scope.Inode, a.scope.DeviceMajor, a.scope.DeviceMinor))
 	return hex.EncodeToString(receipt[:])
 }

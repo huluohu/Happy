@@ -119,7 +119,36 @@ func TestDockerPairRecoveryProjectionPreflightEmitsOnlyFixedProof(t *testing.T) 
 			delete(request, key)
 		}
 	}
+	// A real approved local owner, archived TLS witness and fresh TLS pair
+	// are required even though this mode can emit only inert app bytes.
+	request["username"], request["password"] = "fixture-owner", password
+	project := func(args []string) (string, error) {
+		t.Helper()
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err = runDockerPairRecoveryProjection(args, bytes.NewReader(data), &out)
+		return out.String(), err
+	}
+	if out, err := project([]string{"--mounted-import-only"}); err == nil || out != "" {
+		t.Fatal("mounted-only mode accepted the ordinary profile")
+	}
+	request["registration"] = bytes.Replace(registration, []byte(`"mediaRoot"`),
+		[]byte(`"largeMediaProfile":"mounted-media-v1","mediaRoot"`), 1)
+	if out, err := project(nil); err == nil || out != "" {
+		t.Fatal("ordinary activation projector accepted V9")
+	}
+	if out, err := project([]string{"--mounted-import-only"}); err != nil || out == string(state) ||
+		!json.Valid([]byte(out)) || strings.Contains(out, "privateKeyPEM") {
+		t.Fatalf("valid V9 owner did not get an inert fresh projection: %v", err)
+	}
+	request["password"] = "wrong password"
+	if out, err := project([]string{"--mounted-import-only"}); err == nil || out != "" {
+		t.Fatal("mounted projection emitted bytes for the wrong original password")
+	}
 	if !bytes.Equal(state, read(statePath)) {
-		t.Fatal("dry check mutated the archived source fixture")
+		t.Fatal("projection mutated the archived source fixture")
 	}
 }
