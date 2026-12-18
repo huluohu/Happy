@@ -83,17 +83,16 @@ func (c *BrowserConnection) CancelDirectoryReview(owner, review string) error {
 	return nil
 }
 
-// FinishDirectoryReview accepts an exact binding for management UIs. Empty
-// is retained for legacy callers that already rely on owner/lease checks.
+// FinishDirectoryReview completes only the pending review the owner confirmed.
 func (c *BrowserConnection) FinishDirectoryReview(ctx context.Context, owner, review string) error {
-	if c.openDirectory == nil || ctx.Err() != nil || (review != "" && len(review) != 43) {
+	if c.openDirectory == nil || ctx.Err() != nil || len(review) != 43 {
 		return ErrInvalid
 	}
 	c.mu.Lock()
 	c.prune(c.clock())
 	l := c.lease
 	if !l.owned(owner) || l.directoryPending == nil || l.directoryBusy || len(l.directoryPending.codes) != 1 ||
-		(review != "" && subtle.ConstantTimeCompare([]byte(l.directoryPending.reviewID), []byte(review)) != 1) {
+		subtle.ConstantTimeCompare([]byte(l.directoryPending.reviewID), []byte(review)) != 1 {
 		c.mu.Unlock()
 		return ErrScope
 	}

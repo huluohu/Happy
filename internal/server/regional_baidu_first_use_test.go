@@ -113,6 +113,17 @@ func TestBaiduFirstUseRequiresExactReviewedProfileHTTPS(t *testing.T) {
 	if json.Unmarshal(r.body, &pending) != nil || !pending.Ready || pending.Connected || pending.BaiduReviewID == "" || outbound.Load() != 0 {
 		t.Fatal("callback must wait for explicit owner completion")
 	}
+	for _, body := range []map[string]string{{}, {"review": ""}, {"review": strings.Repeat("x", 43)}} {
+		response := owner.call(t, prefix+"directory/finish", body)
+		if response.status != http.StatusConflict || outbound.Load() != 0 {
+			t.Fatalf("unbound confirmation reached Baidu: status=%d exchanges=%d", response.status, outbound.Load())
+		}
+		r = owner.call(t, prefix+"status", nil)
+		var stillPending cloudstorage.BrowserStatus
+		if r.status != http.StatusOK || json.Unmarshal(r.body, &stillPending) != nil || stillPending.BaiduReviewID != pending.BaiduReviewID || !stillPending.Ready || stillPending.Connected {
+			t.Fatalf("unbound confirmation consumed the current approval: %d %s", r.status, r.body)
+		}
+	}
 	if r = owner.call(t, prefix+"directory/cancel", map[string]string{"review": pending.BaiduReviewID}); r.status != 200 || outbound.Load() != 0 {
 		t.Fatalf("cancel original review: %d %s", r.status, r.body)
 	}
