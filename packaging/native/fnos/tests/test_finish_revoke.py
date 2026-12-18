@@ -6,6 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import runpy
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -307,7 +308,7 @@ class FinishRevocation(unittest.TestCase):
                 def observe(*a, **kw):
                     def identity(fd):
                         if os.path.samestat(os.fstat(fd), files.stat()):
-                            return b"replacement" if changed and fault == "mount" else b"original-files"
+                            return b"replacement" if changed and fault in ("mount", None) else b"original-files"
                         return b"original-app"
                     with patch.object(p, "fd_mount_id", identity):
                         return retained(*a, **kw)
@@ -340,7 +341,46 @@ class FinishRevocation(unittest.TestCase):
 
                 with patch.dict(ns, retained_mounts=observe, write_new=publish):
                     if when == "stable":
-                        self.assertTrue(setup("approve-upgrade", *args)["enabled"])
+                        observed = setup("check-upgrade", *args)
+                        def lose_receipt(directory, name, raw, **options):
+                            result = write_new(directory, name, raw, **options)
+                            if name == approval.name:
+                                raise InterruptedError("lost receipt after real publication")
+                            return result
+                        with patch.dict(ns, write_new=lose_receipt), self.assertRaises(InterruptedError):
+                            setup("approve-upgrade", *args)
+                        with self.assertRaisesRegex(ValueError, "current launch approval"):
+                            setup("check-upgrade", *args)
+                        with patch.dict(ns, write_new=lambda *_a, **_kw: self.fail("unexpected write"),
+                                        confirm=lambda *_: self.fail("unexpected prompt")):
+                            generation = observed["upgradeObservationSHA256"]
+                            result = setup("check-recorded-upgrade", *args, upgrade_observation=generation)
+                            self.assertEqual(result["status"], "recorded-upgrade-state-verified")
+                            self.assertTrue(result["stopped"] and result["approvalPresent"])
+                            self.assertFalse(result["originalInvocationVerified"] or result["replayAuthorized"])
+                            with self.assertRaisesRegex(ValueError, "observation"):
+                                setup("check-recorded-upgrade", *args, upgrade_observation="0"*64)
+                            changed = True
+                            with self.assertRaisesRegex(ValueError, "observation"):
+                                setup("check-recorded-upgrade", *args, upgrade_observation=generation)
+                            changed = False
+                            saved_dir = cfg / archive
+                            moved = cfg.parent / "original-revocation"
+                            saved_dir.rename(moved)
+                            shutil.copytree(moved, saved_dir)
+                            try:
+                                with self.assertRaisesRegex(ValueError, "observation"):
+                                    setup("check-recorded-upgrade", *args, upgrade_observation=generation)
+                            finally:
+                                shutil.rmtree(saved_dir)
+                                moved.rename(saved_dir)
+                            state_fd = os.open(cfg.parent / "app/happy-lifecycle", os.O_DIRECTORY)
+                            try:
+                                fcntl.flock(state_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                with self.assertRaises(BlockingIOError):
+                                    setup("check-recorded-upgrade", *args, upgrade_observation=generation)
+                            finally:
+                                os.close(state_fd)
                     else:
                         reason = "mounts changed" if fault == "mount" else "changed"
                         with self.assertRaisesRegex(ValueError, reason):

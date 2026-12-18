@@ -831,6 +831,16 @@ only the matching review, repeat the full approval with the original pins
 and grant. Never substitute a fresh approval for a failed retention check.
 This path is not for first installation or moving data to another directory.
 
+Before approving, independently retain `upgradeObservationSHA256` from
+`check-upgrade` with both original revocation pins. If approval becomes
+uncertain, keep Happy stopped. Run the same `check-upgrade` command with
+`check-recorded-upgrade` instead, adding
+`--upgrade-observation-sha256 "$ORIGINAL_UPGRADE_OBSERVATION"`.
+A match only observes the existing approval, stopped state and retained
+storage now. It does not prove the earlier command ran, permit replay, or
+authorize starting. Do not reconstruct a missing observation.
+
+
 ### Abandon an interrupted upgrade approval
 
 Before approving, retain the new `reviewSHA256` from `check-upgrade` with the

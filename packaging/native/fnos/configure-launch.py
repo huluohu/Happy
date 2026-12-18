@@ -25,7 +25,7 @@ TLS_SETUP = ("install-management-tls", "complete-management-tls", "resync-manage
 POLICY_SETUP = ("install-policy", "finish-staged-policy")
 FIRST_SETUP = ("enroll-owner", "check-enrollment", "check-first-library", *POLICY_SETUP, *TLS_SETUP)
 ACTIONS = (*FIRST_SETUP, "preview", "approve", "verify", "check-ready", "check-owner-status", "revoke", "finish-revoke", "check-upgrade",
-           "approve-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
+           "approve-upgrade", "check-recorded-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS)
 
 
 def encode(value):
@@ -1340,7 +1340,7 @@ def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid
 
 def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=None, state_id=None, proof=None,
           retained_pairs=(), new_review=None, policy=None, policy_pin=None, tls_directory=None, ca_pin=None, tls_pin=None,
-          offer_retry=False, staged_policy_id=None):
+          offer_retry=False, staged_policy_id=None, upgrade_observation=None):
     p.need(not offer_retry or action == "enroll-owner", "retry option requires enroll-owner")
     p.need(action in ACTIONS, "unknown setup command")
     if action in TLS_SETUP:
@@ -1363,13 +1363,16 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
            "staged policy identity only for finish-staged-policy")
     p.need(not retained_pairs or (action in ("finish-revoke", "withdraw-upgrade-review") and len(retained_pairs) <= 8),
            "up to eight --retained-pair records only for finish-revoke or withdraw-upgrade-review")
+    recorded = action == "check-recorded-upgrade"
+    p.need((recorded and isinstance(upgrade_observation, str) and re.fullmatch("[a-f0-9]{64}", upgrade_observation))
+           or (not recorded and upgrade_observation is None), "original upgrade observation required only for recorded readback")
     withdrawing_upgrade = action == "withdraw-upgrade-review"
     if withdrawing_upgrade:
         p.need(isinstance(new_review, str) and re.fullmatch("[a-f0-9]{64}", new_review),
                "original --new-review-sha256 from check-upgrade required")
     else:
         p.need(new_review is None, "--new-review-sha256 is only for withdraw-upgrade-review")
-    if withdrawing_upgrade or action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
+    if recorded or withdrawing_upgrade or action in ("finish-revoke", "approve-upgrade") or (action == "check-upgrade" and approval_pin is not None):
         p.need(isinstance(approval_pin, str) and re.fullmatch("[a-f0-9]{64}", approval_pin),
                "original --prior-approval-sha256 required")
     else:
@@ -1383,7 +1386,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
     if action in ("withdraw-review", "complete-directories"):
         p.need(archive is None and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "supply --prior-review-sha256 from the original preview without --archive")
-    elif withdrawing_upgrade or action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
+    elif recorded or withdrawing_upgrade or action in ("check-upgrade", "finish-revoke", "approve-upgrade"):
         p.need(isinstance(archive, str) and re.fullmatch("revoked-[a-f0-9]{32}", archive)
                and isinstance(prior_pin, str) and re.fullmatch("[a-f0-9]{64}", prior_pin),
                "use --archive and --prior-review-sha256 from the independent review")
@@ -1395,10 +1398,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         final_approval_check = None
         draft = proposal(files, lock, pin, revoking=action == "revoke", preparing=action in (*DIRECTORY_ACTIONS, *FIRST_SETUP),
                          require_exec=action in (*FIRST_SETUP, "preview", "prepare-directories", "complete-directories",
-                                                 "approve", "verify", "approve-upgrade", "check-upgrade"),
-                         new_approval=action in (*FIRST_SETUP, "preview", "approve", "approve-upgrade", "check-upgrade"),
+                                                 "approve", "verify", "approve-upgrade", "check-upgrade", "check-recorded-upgrade"),
+                         new_approval=action in (*FIRST_SETUP, "preview", "approve", "approve-upgrade", "check-upgrade", "check-recorded-upgrade"),
                          verification=(stack, edges, launch) if action in
-                         (*FIRST_SETUP, "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review") else None)
+                         (*FIRST_SETUP, "verify", "check-ready", "check-owner-status", "finish-revoke", "withdraw-review", "withdraw-upgrade-review", "check-recorded-upgrade") else None)
         if action == "preview":
             return draft
         first_library = action == "approve" and "mediaRegistrationSHA256" in draft
@@ -1425,7 +1428,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
         lifecycle["private_dir"](fd, uid, gid)
         st = os.fstat(fd)
         p.need((st.st_dev, st.st_ino) == (cfg["dev"], cfg["ino"]), "configuration root changed")
-        if action in (*FIRST_SETUP, "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
+        if action in (*FIRST_SETUP, "approve", "approve-upgrade", "revoke", "finish-revoke", "check-upgrade", "check-recorded-upgrade", "withdraw-review", "withdraw-upgrade-review", *DIRECTORY_ACTIONS):
             app = review["roots"]["app"]
             state = p.held_path(stack, p.components(app["path"]) + ("happy-lifecycle",), uid, edges)
             lifecycle["private_dir"](state, uid, gid)
@@ -1459,7 +1462,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 return finish_revoke(stack, edges, state, fd, draft, approved, archive, prior_pin,
                                      approval_pin, (files, lock, pin), retained_pairs)
             upgrade = action == "approve-upgrade"
-            if upgrade or action == "check-upgrade":
+            if upgrade or recorded or action == "check-upgrade":
                 archive_checks = []
 
                 def check_archive_mount():
@@ -1470,7 +1473,7 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
 
                 if upgrade:
                     p.need(APPROVAL not in os.listdir(fd), "existing approval will not be replaced")
-                else:
+                elif not recorded:
                     p.need(not {APPROVAL, REVIEW}.intersection(os.listdir(fd)),
                            "current launch approval or review present")
                 registered = "mediaRegistrationSHA256" in draft
@@ -1483,6 +1486,43 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 # unchanged. JSON whitespace is not a new authorization.
                 # Compare only after the selected archive and mounts qualify.
                 distinct = prior[0] != approved
+                def observe_upgrade():
+                    observed = [(name, p.stamp(os.fstat(child)), p.fd_mount_id(child).hex())
+                                for _, name, child in archive_checks]
+                    marker = p.stamp(os.stat("worker.stopped", dir_fd=state, follow_symlinks=False))
+                    return hashlib.sha256(encode(dict(format="happy-fnos-upgrade-observation-v1",
+                        releaseLockSHA256=pin, archive=archive, priorReviewSHA256=prior_pin,
+                        priorApprovalSHA256=approval_pin, current=approved, stoppedMarker=marker,
+                        mounts=[item.hex() if isinstance(item, bytes) else item for item in original], archiveObjects=observed))).hexdigest()
+
+            if recorded:
+                p.need(distinct and observe_upgrade() == upgrade_observation, "different original upgrade observation")
+                for name in (APPROVAL, REVIEW):
+                    held = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                    stack.callback(os.close, held)
+                    info = os.fstat(held)
+                    p.need(stat.S_ISREG(info.st_mode), "expected private launch records")
+                    edges.append((fd, name, held, p.stamp(info)))
+                    lifecycle["private_mount"](p, edges[-1], archive_checks)
+                current, digest = lifecycle["approval"](fd, p, uid, gid, with_digest=True)
+                p.need(current == approved and hashlib.sha256(encode(approved)).hexdigest() == digest,
+                       "current approval differs from expected upgrade state")
+                p.run(cfg["path"] + "/" + REVIEW, approved["reviewSHA256"], os.environ, payload)
+                p.need(proposal(files, lock, pin, require_exec=True, new_approval=True) == draft,
+                       "installed inputs changed")
+                p.need(stopped_in_app(edges, state), "package status changed")
+                p.need(approval_mounts(stack, edges, review["roots"], uid, registered) == original,
+                       "retained storage mounts changed")
+                check_archive_mount()
+                p.unchanged(edges)
+                # The active pair was added to the mount checks above, but is
+                # not part of the originally observed (revoked) generation.
+                del archive_checks[-2:]
+                p.need(observe_upgrade() == upgrade_observation, "original upgrade observation changed")
+                return dict(status="recorded-upgrade-state-verified", stopped=True, approvalPresent=True,
+                            approvalSHA256=digest, separateWritableMounts=True,
+                            originalInvocationVerified=False, replayAuthorized=False)
+
             if upgrade:
                 p.unchanged(edges)
                 p.need(distinct, "unchanged launch approval; keep stopped and reconcile the upgrade")
@@ -1516,6 +1556,8 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 if approval_pin is not None:
                     result["priorApprovalSHA256"] = approval_pin
                     result["approvalDistinct"] = distinct
+                    if distinct:
+                        result["upgradeObservationSHA256"] = observe_upgrade()
                 return result
             if action == "revoke":
                 pins = {member: p.stamp(os.stat(member, dir_fd=fd, follow_symlinks=False))
@@ -1698,13 +1740,15 @@ def cli(argv):
                              "archive:reviewSHA256:approvalSHA256 (repeat per archive)")
     parser.add_argument("--state-id", action=p.StoreOnce, help="original interrupted setup DEV:INO")
     parser.add_argument("--preparation-sha256", action=p.StoreOnce, help="original interrupted setup digest")
+    parser.add_argument("--upgrade-observation-sha256", action=p.StoreOnce,
+                        help="original check-upgrade observation; stopped recorded readback only")
     args = parser.parse_args(argv)
     try:
         result = setup(args.action, args.files, args.lock, args.lock_sha256,
                        args.archive, args.prior_review_sha256, args.prior_approval_sha256,
                        args.state_id, args.preparation_sha256, args.retained_pair, args.new_review, args.policy, args.policy_sha256,
                        args.tls_directory, args.ca_sha256, args.tls_sha256, args.offer_owner_retry,
-                       args.staged_policy_id)
+                       args.staged_policy_id, args.upgrade_observation_sha256)
     except OSError:
         parser.exit(1, "fnOS setup refused: check installed files and private record access.\n")
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
