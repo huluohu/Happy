@@ -71,8 +71,14 @@ class PairedColdRestore(unittest.TestCase):
             b, _ = pack(snapshots, "b", b"payload different B")
             restored = pair_tool.stage(str(a), digest, str(out))
             self.assertEqual((restored/"app/state.json").read_bytes(),b"app-payload A")
+            old_registration = (restored/"app"/pair_tool.APP_REGISTRATION).read_bytes()
+            parsed = pair_tool.validate_pair(str(a), digest, include_registration=True)
+            self.assertEqual(parsed[:2], pair_tool.validate_pair(str(a), digest))
+            self.assertEqual(parsed[2], (False, hashlib.sha256(old_registration).digest()))
             self.assertEqual((restored/("media/private-files-v1/b-"+"1"*32)).read_bytes(),b"payload A")
             shutil.copyfile(b/"media.tgz", a/"media.tgz")
+            with self.assertRaises(ValueError):
+                pair_tool.validate_pair(str(a), digest, include_registration=True)
             with self.assertRaises(ValueError):
                 pair_tool.stage(str(a),digest,str(out))
             self.assertEqual(list(out.iterdir()),[restored])
@@ -1525,6 +1531,9 @@ class MountedMediaColdPair(unittest.TestCase):
             self.assertEqual(list(fresh.iterdir()),[])
             saved = pair_tool.stage(good,sha,str(fresh),mounted_catalog=inspect)
             self.assertEqual((saved/"media"/"private-files-v1"/b).read_bytes(),raw)
+            original_registration = (saved/"app"/pair_tool.APP_REGISTRATION).read_bytes()
+            parsed = pair_tool.validate_pair(good, sha, mounted_catalog=inspect, include_registration=True)
+            self.assertEqual(parsed[2], (True, hashlib.sha256(original_registration).digest()))
             for case,value,extras in [
                 ("b",b"x"+raw[1:],()),
                 ("c",raw,(("./private-files-v1/b-"+"5"*32,b"orphan"),)),

@@ -190,7 +190,7 @@ def legacy_v8_media_inventory(index, binding):
 
 
 def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mounted=None, inventory=None,
-                     verify_legacy_v8=False, expected_app_registration_sha256=None):
+                     verify_legacy_v8=False, expected_app_registration_sha256=None, registration_digest=None):
     registration = bytearray()
     media_index = bytearray()
     content = {}
@@ -241,11 +241,14 @@ def validate_archive(path, sha, role, *, frame=None, mounted_catalog=None, mount
     if role == "app":
         need(" state_entry=present " in layout and " pending_journal_entry=absent" in layout)
         binding = app_registration(registration, mounted_catalog is not None, verify_legacy_v8=verify_legacy_v8)
+        actual_registration = hashlib.sha256(registration).digest()
         if (expected_app_registration_sha256 is not None and not hmac.compare_digest(
-                hashlib.sha256(registration).digest(), expected_app_registration_sha256)):
+                actual_registration, expected_app_registration_sha256)):
             raise ValueError("cold_storage_registration_changed")
         if frame is not None:
             frame.update(binding)
+        if registration_digest is not None:
+            registration_digest.append(actual_registration)
     if role == "media" and frame is not None:
         index = read_json(media_index)
         # Match filebrowser.encodeFolderFrame: a v9 catalog is never a
@@ -403,7 +406,7 @@ def backup(container, parent, *, execute=None, capture=None, mounted_catalog=Non
 
 
 def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, verify_legacy_v8=False,
-                  expected_app_registration_sha256=None):
+                  expected_app_registration_sha256=None, include_registration=False):
     need(IDS.fullmatch(manifest_sha))
     pair = private_parent(pair)
     raw = small_file(pair / "manifest.json", 4096)
@@ -415,15 +418,22 @@ def validate_pair(pair, manifest_sha, *, mounted_catalog=None, inventory=None, v
          and all(IDS.fullmatch(manifest[k]) for k in ("app", "media")))
     frames = {"app": {}, "media": {}}
     binding = frames["app"]
+    registration = [] if include_registration else None
     validate_archive(pair / "app.tgz", manifest["app"], "app", frame=binding, mounted_catalog=mounted_catalog,
                      verify_legacy_v8=verify_legacy_v8,
-                     expected_app_registration_sha256=expected_app_registration_sha256)
+                     expected_app_registration_sha256=expected_app_registration_sha256,
+                     registration_digest=registration)
     mounted = binding if binding.get("largeMediaProfile") == MOUNTED_MEDIA else None
     need(not verify_legacy_v8 or mounted is None)
     validate_archive(pair / "media.tgz", manifest["media"], "media", frame=frames["media"],
                      mounted_catalog=mounted_catalog, mounted=mounted, inventory=inventory,
                      verify_legacy_v8=verify_legacy_v8)
     need(frames["app"] == frames["media"] and small_file(pair / "manifest.json", 4096) == raw)
+    if include_registration:
+        # Never hand out partial archive evidence: both roles and manifest
+        # must have validated before the digest can establish provenance.
+        digest, = registration
+        return raw, manifest, (mounted is not None, digest)
     return raw, manifest
 
 

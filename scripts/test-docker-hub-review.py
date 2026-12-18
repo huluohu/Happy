@@ -491,6 +491,22 @@ class Review(unittest.TestCase):
                         expected_recovery['hubSuccessorVerified'] = True
                     self.assertEqual(recovered_successor, expected_recovery)
                     if issue == 'ok':
+                        stored = hub['ca']['snapshot'](successor)
+                        for change_after_read in (False, True):
+                            reads = []
+                            def changed_registration(argv, env, timeout, **limits):
+                                response = execute(argv, env, timeout, **limits)
+                                if st['REGISTRATION_PROBE'] in argv:
+                                    reads.append(argv[5])
+                                    if not change_after_read or len(reads) == 2:
+                                        return changed_reg
+                                return response
+                            uncertain = st['inspect_recovery'](
+                                str(receipt), execute=changed_registration, approved=(target, candidate),
+                                hub_successor=(private, arch))
+                            self.assertEqual(uncertain, recovered)
+                            self.assertEqual(reads, [target] * (2 if change_after_read else 1))
+                            self.assertEqual(hub['ca']['snapshot'](successor), stored)
                         wrong_arch = 'arm64' if arch == 'amd64' else 'amd64'
                         def check_extra(directory, selected_arch):
                             return st['inspect_recovery'](
@@ -534,8 +550,8 @@ class Review(unittest.TestCase):
                         self.assertEqual(invalid.read_bytes(), saved[1][:-1])
                         moved = vault / 'moved-original'
                         switched = []
-                        def swap_during_owner_read(argv, env, timeout):
-                            response = execute(argv, env, timeout)
+                        def swap_during_owner_read(argv, env, timeout, **limits):
+                            response = execute(argv, env, timeout, **limits)
                             if 'owner-enrollment-status' in argv:
                                 self.assertEqual(switched, [])
                                 private.rename(moved)
@@ -556,8 +572,8 @@ class Review(unittest.TestCase):
                         tls = private / 'management-tls.json'
                         original_tls = tls.read_bytes()
                         tls_checks = []
-                        def change_during_final_tls_check(argv, env, timeout):
-                            response = execute(argv, env, timeout)
+                        def change_during_final_tls_check(argv, env, timeout, **limits):
+                            response = execute(argv, env, timeout, **limits)
                             if 'verify-next' in argv:
                                 tls_checks.append(True)
                                 if len(tls_checks) == 2:

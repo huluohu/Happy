@@ -127,7 +127,7 @@ def open_private_directory(path):
         raise
 
 
-def verify_successor(plan, cid, private, arch, *, execute):
+def verify_successor(plan, cid, private, arch, *, execute, original_registration):
     """Verify a persisted successor; no writes or registry requests."""
     directory = open_private_directory(private)
     try:
@@ -140,16 +140,16 @@ def verify_successor(plan, cid, private, arch, *, execute):
             finally:
                 os.close(current)
 
-        return _verify_successor(plan, cid, private, arch, directory, recheck, execute)
+        return _verify_successor(plan, cid, private, arch, directory, recheck, execute, original_registration)
     finally:
         os.close(directory)
 
 
-def _verify_successor(plan, cid, private, arch, directory, recheck, execute):
+def _verify_successor(plan, cid, private, arch, directory, recheck, execute, original_registration):
     docker, env = st['docker_connection'](execute)
 
-    def call(*op):
-        return execute([*docker, *op], env, 15)
+    def call(*op, timeout=15, **limits):
+        return execute([*docker, *op], env, timeout, **limits)
 
     project, image = plan['project'], plan['image']
     media = plan['media']['Source']
@@ -218,6 +218,8 @@ def _verify_successor(plan, cid, private, arch, directory, recheck, execute):
              and snapshots() == saved, 'hub_receipt_changed')
         need(call('container', 'exec', cid, '/bin/sh', '-c', verifier, '--', 'verify-next',
                   *inputs, stamp, root) == b'', 'original_tls_not_confirmed')
+        need(st['running_storage_registration'](call, cid) == original_registration,
+             'original_storage_registration_unconfirmed')
 
     live = st['singular'](call('container', 'inspect', cid))
     _, port, subnet, _, _ = st['topology'](live, cid, 'running')

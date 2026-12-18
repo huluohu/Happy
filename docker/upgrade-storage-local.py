@@ -419,7 +419,8 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, app
     need(plan.get("mountedCatalogSHA256") == verifier_sha, "catalog_pin_required_or_changed")
     options = (catalog_options(verifier, verifier_sha, location.parent, plan["app"], plan["media"])
                if verifier is not None or verifier_sha is not None else {})
-    PAIR.validate_pair(pair, plan["manifestSHA256"], **options)
+    prove_successor = hub_successor is not None and "hub" in plan
+    verified_pair = PAIR.validate_pair(pair, plan["manifestSHA256"], include_registration=prove_successor, **options)
     result = {"status": "storage_recovery_state_unknown", "path": pair,
               "manifestSHA256": plan["manifestSHA256"], "originalImage": plan["originalImage"]}
     try:
@@ -482,10 +483,10 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, app
                  "recovery_observation_changed")
             result = dict(status="storage_recovery_target_has_run", container=target,
                           liveRoots={"status": "both_roots_observed", "startedAt": first[0]})
-            if hub_successor is not None and "hub" in plan:
+            if prove_successor:
                 try:
                     probe = runpy.run_path(str(ROOT / "docker/upgrade-hub.py"))["verify_successor"]
-                    probe(plan, target, *hub_successor, execute=execute)
+                    probe(plan, target, *hub_successor, execute=execute, original_registration=verified_pair[2])
                     need(snapshot() == first
                          and PAIR.small_file(location / "intent.json", RECEIPT_LIMIT) == intent
                          and PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT) == pending_bytes,
