@@ -64,8 +64,8 @@ authority admission. Failed preparation, callback/commit or admission cannot
 remove/refresh the published leases. Absolute expiry and external tokens are
 preserved across successful unrelated writes. The public LOCK timeout is also
 capped consistently with the actual five-minute lease. This is an in-memory
-transaction guarantee, not durable/restart locking; see
-`docs/webdav/lease-transaction-20261117.md`.
+transaction guarantee, not durable/restart locking. See the [WebDAV If and ETag
+reference](../../docs/webdav/if-token-etag-and-design.md) for supported conditions.
 
 Regular-file GET/HEAD/PUT/DAV:getetag now share a quoted SHA256 content ETag,
 not the library's timestamp/size heuristic. Each validator opens a separate
@@ -121,23 +121,7 @@ rather than automatically adopted or deleted. Crash reconciliation, retained-
 evidence management and durable mutation receipts/journaling still need product
 integration. Existing file-browser ACL/journal rules are untouched.
 
-## Evidence and remaining acceptance
-
-Focused tests use owned workspace directories and real loopback HTTP/TLS clients,
-including range requests, all methods, subject isolation, concurrent whole-file
-publication, quota rollback, early disconnect, live revocation of a still-open
-upload, timeout of a stalled body, denied final admission, strict recovery, and
-symbolic-link refusal. Mechanism RED/GREEN logs are outside this clone under the
-parallel `webdav-evidence` directory.
-
-Core preview/execute/audit, final revocation-lock integration, schema22/private
-root registration, approved stable business subjects/replacement retirement and
-existing shared-TLS wiring now have focused loopback evidence; see
-`docs/webdav-controlled-runtime-20261117.md`. Still NOT VERIFIED/NOT IMPLEMENTED:
-management UI/i18n, OS WebDAV clients/litmus, actual target devices, production large-file
-performance, platform adapters, durable locks, full RFC If semantics beyond the documented PUT subset, crash/fault
-reconciliation, and full-suite/product acceptance. Focused package tests are not
-product delivery or a replacement for centralized full gates.
+## Operator recovery
 
 For the Linux offline operator copy that chooses only manifest-referenced
 storage after an interrupted write, see
