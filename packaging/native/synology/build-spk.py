@@ -192,6 +192,19 @@ def payload_member(path):
 
 
 READBACK_ROOT = "share/happy/readback-v1"
+READBACK_PROFILE = "staged-media-v2-read-only"
+READBACK_SOURCES = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-copy.py",
+            "packaging/native/synology/backup-pair.py", "docker/cold-storage-pair.py",
+            "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+
+def sealed_readback_members(profile):
+    need(type(profile) is dict and set(profile) == {"profile", "members"}
+         and profile["profile"] == READBACK_PROFILE, "invalid sealed DSM readback profile")
+    pins = profile["members"]
+    need(type(pins) is dict and set(pins) == {READBACK_ROOT+"/"+name for name in READBACK_SOURCES}
+         and all(valid(DIGEST, pin) and pin != "0"*64 for pin in pins.values()),
+         "invalid sealed DSM readback member digests")
+    return pins
 
 
 def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None, current_maintenance=None,

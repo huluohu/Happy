@@ -285,7 +285,11 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
     match_receipt(router, "openwrt.json", packages)
     status = record(nas/"nas-status.json")
     build = status["dsmBuild"]
-    extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop)
+    readback = None
+    if publish and "dsmReadback" in status:
+        readback = dsm_readback_profile()
+        require(status["dsmReadback"] == readback["profile"], "Unknown DSM staged readback profile")
+    extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop, dsm_readback=readback)
     require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
             and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
             and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
@@ -293,6 +297,8 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             "NAS status or approvals differ")
     sources = [(desktop,base["files"]), (router,packages["files"]), (nas,extras)]
     optional = {}
+    if readback is not None:
+        optional["dsmReadback"] = readback
     if stcp is not None:
         files,optional["stcp"] = check_stcp(identity,desktop,base,*stcp)
         sources.append((stcp[0],files))
@@ -327,6 +333,8 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
             and manifest.get("nasSigned") is False and manifest.get("qnapFreshOnly") is True
             and all(manifest[k] == identity[k] for k in identity), "Wrong source, release mode or NAS policy")
     expected = linux_names(identity["version"]) | router_names(identity["version"], signed=True) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
+    if "dsmReadback" in manifest:
+        require(manifest["dsmReadback"] == dsm_readback_profile(), "Wrong sealed DSM readback profile")
     require(("stcp" in manifest) == stcp, "Changed STCP selection")
     if stcp:
         note = manifest["stcp"]
@@ -410,7 +418,16 @@ def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
                 "fnos.json":checked["receiptSHA256"]}
 
 
-def check_dsm(path, pin, identity, arch, binary, status):
+def dsm_readback_profile(stage=None):
+    if stage is None:
+        root = Path(__file__).resolve().parents[1]
+        stage = runpy.run_path(str(root/"packaging/native/synology/prepare-stage.py"))
+    spk = stage["SPK"]
+    return dict(profile=stage["READBACK_PROFILE"],
+                members={name:spk.pinned(raw) for name, _,raw in stage["readback_members"]()})
+
+
+def check_dsm(path, pin, identity, arch, binary, status, *, readback_profile=None):
     # No extraction, callbacks or producer paths. Reconstruct this run's exact
     # proposal from the transported files and the independently checked ELF pin.
     root = Path(__file__).resolve().parents[1]
@@ -433,8 +450,9 @@ def check_dsm(path, pin, identity, arch, binary, status):
             directory/"lifecycle.py", None, spk.META.MAX_INPUT)), "Expected current DSM lifecycle")
         readback = {}
         if "dsmReadback" in status:
-            require(status["dsmReadback"] == stage["READBACK_PROFILE"], "Unknown DSM staged readback profile")
-            readback = {name:spk.pinned(raw) for name, _,raw in stage["readback_members"]()}
+            profile = readback_profile if readback_profile is not None else dsm_readback_profile(stage)
+            require(status["dsmReadback"] == profile["profile"], "Unknown DSM staged readback profile")
+            readback = spk.sealed_readback_members(profile)
         spk.validate_payload(content["package.tgz"][1], doc, generated_lifecycle=lifecycle,
                              current_maintenance=stage["current_maintenance_pins"](), current_readback=readback)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
@@ -499,7 +517,7 @@ def check_qnap(folder, identity, products, status, pins):
         raise ValueError("Unverified QNAP handoff") from exc
 
 
-def check_nas(identity, folder, products, base, publish, status, *, desktop=None):
+def check_nas(identity, folder, products, base, publish, status, *, desktop=None, dsm_readback=None):
     build = status["dsmBuild"]
     tag = identity["version"]
     names = {p.name for p in folder.iterdir()}
@@ -530,7 +548,8 @@ def check_nas(identity, folder, products, base, publish, status, *, desktop=None
             name = remaining.pop(arch)
             require(item["platform"] == platform and Path(item["path"]).name == name, "Wrong NAS asset")
             if platform == "dsm":
-                check_dsm(folder/name, item["sha256"], identity, arch, products[arch], status)
+                check_dsm(folder/name, item["sha256"], identity, arch, products[arch], status,
+                          readback_profile=dsm_readback)
             else:
                 require(item["sha256"] == sha(folder/name), "Wrong NAS asset")
             result[name] = item["sha256"]

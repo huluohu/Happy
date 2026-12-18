@@ -10,6 +10,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -765,11 +766,29 @@ class Release(unittest.TestCase):
         pin = self.gather()
         files = m["sealed"](self.identity, self.out, pin)
         self.assertEqual(files["dsm-pair.json"], status["artifacts"]["dsm-pair.json"])
+        manifest = m["record"](self.out/"release.json")
+        self.assertEqual(manifest["dsmReadback"], dict(profile=profile, members={
+            name:spk.pinned(body) for name, _, body in self.stage["readback_members"]()}))
+        for name in pair["artifacts"]:
+            target = {"amd64":"x86_64", "arm64":"armv8"}[name["architecture"]]
+            result = subprocess.run([sys.executable, "-IBS", str(Path(__file__).resolve().parents[1]/"packaging/native/synology/verify-release-spk.py"),
+                "--release-directory", str(self.out), "--release-tag", self.identity["version"],
+                "--release-seal-sha256", pin, "--dsm-arch", target], capture_output=True, text=True, timeout=12)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["dsmReadback"], profile)
+
+        manifest["dsmReadback"]["profile"] = "not-supported"
+        (self.out/"release.json").write_text(json.dumps(manifest, sort_keys=True))
+        checksum = self.out/"SHA256SUMS.release"
+        checksum.write_text(m["checksums"](self.out, set(files)-{"SHA256SUMS.release"}))
+        with self.assertRaisesRegex(ValueError, "sealed DSM readback"):
+            m["sealed"](self.identity, self.out, m["sha"](checksum))
 
     def test_download_manifest_keeps_both_verified_helpers_unapproved(self):
         pin = self.gather()
         files = m["sealed"](self.identity, self.out, pin)
         doc = m["record"](self.out/"release.json")
+        self.assertNotIn("dsmReadback", doc)
         self.assertEqual(doc["linuxInstallerHelpers"], self.helper_review)
         self.assertIs(doc["linuxInstallerHelpers"]["approved"], False)
         for row in doc["linuxInstallerHelpers"]["artifacts"]:

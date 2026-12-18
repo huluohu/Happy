@@ -35,10 +35,7 @@ def encode(obj):
 
 # Keep in native plan order. Only the separately reviewed package.tgz digest
 # approves these bytes; neither the checkout nor this stage supplies authority.
-READBACK_PROFILE = "staged-media-v2-read-only"
-READBACK = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-copy.py",
-            "packaging/native/synology/backup-pair.py", "docker/cold-storage-pair.py",
-            "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
+READBACK_PROFILE, READBACK = SPK.READBACK_PROFILE, SPK.READBACK_SOURCES
 
 
 SETUP_TOOLS = ("import-password-policy.py", "import-management-tls.py", "configure-launch.py")

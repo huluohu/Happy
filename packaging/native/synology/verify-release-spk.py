@@ -60,9 +60,16 @@ def verify(args, *, release=None):
     SPK.validate_stage(content, review)
     versioned, lifecycle = SPK.predecessor_lifecycle(content, review)
     need(versioned, "expected source-bound release lifecycle")
-    SPK.validate_payload(content["package.tgz"][1], review, generated_lifecycle=lifecycle)
+    readback = {}
+    if release is not None and "dsmReadback" in release:
+        pins = SPK.sealed_readback_members(release["dsmReadback"])
+        readback["dsmReadback"] = SPK.READBACK_PROFILE
+    else:
+        # The older proof formats did not attest a readback profile.
+        pins = None
+    SPK.validate_payload(content["package.tgz"][1], review, generated_lifecycle=lifecycle, current_readback=pins)
     return dict(review, scope="offline_release_spk_readback", spkSHA256=args.spk_sha256,
-                pairSHA256=args.pair_sha256, installationVerified=False)
+                pairSHA256=args.pair_sha256, installationVerified=False, **readback)
 
 
 

@@ -29,7 +29,11 @@ values. The command verifies the tag, Synology build number, architecture,
 source commit/tree and Linux binary digests against the exact local package
 and pair. It reads without extracting files or invoking hooks. The downloaded
 SPK is unsigned; this check is not a Synology signature, a compatibility
-certification, or approval to install.
+certification, or approval to install. If it reports
+`dsmReadback: staged-media-v2-read-only`, the selected SPK contains exactly
+the seven read-only tools declared in the independently pinned release seal,
+and each tool's bytes matched. If the field is absent, this check does not
+attest a readback profile.
 
 For a private transfer where you already have independently approved SPK
 and pair digests, the direct mode remains available. Use the full DSM

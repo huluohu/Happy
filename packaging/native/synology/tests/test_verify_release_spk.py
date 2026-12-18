@@ -110,6 +110,27 @@ class VerifyReleaseSPK(unittest.TestCase):
                 selected = selected.with_name(selected.name.replace("-7-", "-8-"))
             local_spk = directory/selected.name
             local_spk.write_bytes(self.files[target].read_bytes())
+            profile = fault in ("profile", "profile-missing", "profile-unknown", "profile-pin", "profile-extra",
+                                "profile-altered-package")
+            if fault == "unattested-profile" or (profile and fault != "profile-missing"):
+                arch = next(key for key, value in TARGETS.items() if value == target)
+                binary = elf(SPK.MACHINES[arch])
+                review = dict(version=VERSION, minimumDSM="7.0-40314", dsmArch=target,
+                              revision=pair["source"], tree=pair["tree"], binarySHA256=digest(binary))
+                original = STAGE["readback_members"]
+                def altered(*args, **kwargs):
+                    return tuple((name, mode, data + b"\n# alternate bytes\n" if i == 0 else data)
+                                 for i, (name, mode, data) in enumerate(original(*args, **kwargs)))
+                stage_globals = STAGE["generated_content"].__globals__
+                stage_globals["readback_members"] = (altered if fault == "profile-altered-package" else original)
+                try:
+                    content = STAGE["generated_content"](binary, review, self.root, stage_readback=True)
+                finally:
+                    stage_globals["readback_members"] = original
+                with local_spk.open("wb") as stream:
+                    SPK.write_envelope(stream, content)
+                next(row for row in pair["artifacts"] if row["architecture"] == arch)["sha256"] = digest(
+                    local_spk.read_bytes())
             local_pair = directory/"dsm-pair.json"
             local_pair.write_text(json.dumps(pair))
             assets = {Path(row["path"]).name: row["sha256"] for row in pair["artifacts"]}
@@ -119,6 +140,14 @@ class VerifyReleaseSPK(unittest.TestCase):
                             nasSigned=False, qnapFreshOnly=True, dsmBuild=build,
                             sourceCommit=pair["source"], sourceTree=pair["tree"],
                             products=pair["binaries"].copy(), files=assets)
+            if profile:
+                members = {name:digest(data) for name, _, data in STAGE["readback_members"]()}
+                if fault == "profile-extra":
+                    members["extra.py"] = "f"*64
+                if fault == "profile-pin":
+                    members[next(iter(members))] = "f"*64
+                manifest["dsmReadback"] = dict(profile=("wrong" if fault == "profile-unknown"
+                    else STAGE["READBACK_PROFILE"]), members=members)
             if fault == "source":
                 manifest["sourceCommit"] = "c"*40
             if fault == "tree":
@@ -168,6 +197,25 @@ class VerifyReleaseSPK(unittest.TestCase):
                 self.assertEqual(out["binarySHA256"], self.pair["binaries"][arch])
                 self.assertIs(out["signatureVerified"], False)
                 self.assertIs(out["installationVerified"], False)
+                self.assertNotIn("dsmReadback", out)
+
+    def test_formal_staged_readback_verified_for_selected_architecture(self):
+        for target in TARGETS.values():
+            with self.subTest(target=target):
+                result, _ = self.formal_check(target, "profile")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["dsmReadback"], STAGE["READBACK_PROFILE"])
+
+    def test_historical_formal_staged_package_does_not_claim_profile(self):
+        result, _ = self.formal_check("x86_64", "unattested-profile")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("dsmReadback", json.loads(result.stdout))
+
+    def test_formal_staged_readback_refuses_resealed_mismatch(self):
+        for fault in ("profile-missing", "profile-unknown", "profile-pin", "profile-extra", "profile-altered-package"):
+            with self.subTest(fault=fault):
+                result, _ = self.formal_check("x86_64", fault)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
 
     def test_formal_release_refuses_wrong_identity_or_tampered_inputs(self):
         for fault in ("build", "renamed-archive", "source", "tree", "product", "preview", "wrong-signed-policy",
