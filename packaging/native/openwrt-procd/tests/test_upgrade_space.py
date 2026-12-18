@@ -36,6 +36,13 @@ class UpgradeSpaceTests(unittest.TestCase):
         self.sidecars = [self.root / name / "happy.apk-new" for name in ("config", "init.d")]
         for path in self.sidecars:
             path.parent.mkdir()
+        self.boot_files = {}
+        for role in ("binary", "init", "reader"):
+            member = self.root / "installed-runtime" / role / "payload"
+            member.parent.mkdir(parents=True)
+            member.write_bytes(("expected fixture " + role).encode())
+            member.chmod(0o644 if role == "reader" else 0o755)
+            self.boot_files[role] = member
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text("15 0 0:1 / / rw,relatime - overlay overlay rw\n")
         self.late_capacity = self.root / "capacity-after-solver"
@@ -64,6 +71,16 @@ class UpgradeSpaceTests(unittest.TestCase):
 if [ "${QA_CHANGE_CANDIDATE_LATE:-}" = after-rehash ] &&
    [ "$1" = /proc/self/fd/3 ] && [ -e "$QA_AFTER_CAPACITY" ]; then
   : > "$QA_AFTER_REHASH"
+fi
+if [ -n "${QA_LATE_BOOT_FILE:-}" ]; then
+  if [ "$1" = /proc/self/fd/4 ] && [ "$(/usr/bin/readlink -f "$1")" = "$QA_LATE_BOOT_FILE" ]; then
+    : > "$QA_LATE_BOOT_MARKER"
+  fi
+  if [ "$1" = /proc/self/fd/3 ] && [ -e "$QA_LATE_BOOT_MARKER" ]; then
+    /usr/bin/cp -p "$QA_LATE_BOOT_FILE" "$QA_LATE_BOOT_FILE.replacement"
+    /usr/bin/mv "$QA_LATE_BOOT_FILE.replacement" "$QA_LATE_BOOT_FILE"
+    /usr/bin/rm "$QA_LATE_BOOT_MARKER"
+  fi
 fi
 exec /usr/bin/sha256sum "$@"
 """)
@@ -284,6 +301,13 @@ esac
         source = source.replace("/etc/apk/arch", str(self.arch_config))
         source = source.replace("/etc/openwrt_release", str(self.release_file))
         source = source.replace("/lib/apk/db/installed", str(self.installed_db))
+        for role, path in self.boot_files.items():
+            variable, canonical = {
+                "binary": ("runtime_binary", "/usr/sbin/happy"),
+                "init": ("runtime_init", "/etc/init.d/happy"),
+                "reader": ("runtime_reader", "/usr/libexec/happy/openwrt-split-uci.uc"),
+            }[role]
+            source = source.replace(f"{variable}={canonical}", f"{variable}='{path}'")
         script.write_text(source)
         flags = ["--resolve-offline"] if env.pop("resolve_offline", False) else []
         prior = env.pop("prior_checksum", None)
@@ -292,6 +316,11 @@ esac
         applied = env.pop("applied_checksum", None)
         if applied is not None:
             flags = ["--verify-applied-bound", applied, env.pop("config_digest", hashlib.sha256(self.config.read_bytes()).hexdigest())]
+            rows = {f"{d}/{n}": self.boot_files[k].read_bytes()
+                    for d, n, k in (("etc/init.d", "happy", "init"), ("usr/sbin", "happy", "binary"),
+                                    ("usr/libexec/happy", "openwrt-split-uci.uc", "reader"))}
+            env.setdefault("QA_APK_PATHS", self.package_paths(rows))
+            env.setdefault("QA_INSTALLED_SIZE", str(145 + sum(map(len, rows.values()))))
         return subprocess.run(["/bin/sh", str(script), *flags, str(env.pop("candidate", self.apk)), env.pop("digest", self.digest)],
                               env={**self.env, **env}, capture_output=True, text=True)
 
@@ -327,6 +356,56 @@ esac
                     self.assertIn("readback matched", result.stdout)
                 else:
                     self.assertEqual(result.stdout, "")
+
+    def test_applied_readback_detects_old_boot_payload_despite_matching_records(self):
+        good = "Q1" + base64.b64encode(bytes.fromhex("a" * 40)).decode()
+        self.world.write_text("happy><" + good + "\n")
+        self.installed_db.write_text(f"C:{good}\nP:happy\nV:1.0.1-r0\nA:x86_64\n\n")
+        env = {"QA_INSTALLED_ROW": self.env["QA_INSTALLED_ROW"].replace("1.0.0-r0", "1.0.1-r0")}
+        paths = ("usr/sbin/happy", "etc/init.d/happy", "usr/libexec/happy/openwrt-split-uci.uc")
+        rows = dict(zip(paths, (self.boot_files[k].read_bytes() for k in ("binary", "init", "reader"))))
+        env.update(QA_APK_PATHS=self.package_paths(rows), QA_INSTALLED_SIZE=str(145 + sum(map(len, rows.values()))))
+        for role, member in self.boot_files.items():
+            content = member.read_bytes()
+            try:
+                with self.subTest(role=role):
+                    member.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+                    result = self.invoke(applied_checksum=good, QA_SPACE="0", **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(member.read_bytes(), bytes([content[0] ^ 1]) + content[1:])
+            finally:
+                member.write_bytes(content)
+        reader = self.boot_files["reader"]
+        content = reader.read_bytes()
+        reader.chmod(0o755)
+        result = self.invoke(applied_checksum=good, QA_SPACE="0", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        reader.chmod(0o644)
+        copy = reader.with_name("same-bytes")
+        reader.rename(copy)
+        reader.symlink_to(copy)
+        result = self.invoke(applied_checksum=good, QA_SPACE="0", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertTrue(reader.is_symlink())
+        reader.unlink()
+        copy.rename(reader)
+
+        result = self.invoke(applied_checksum=good, QA_SPACE="0", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("readback matched", result.stdout)
+        observed = reader.stat().st_ino
+        result = self.invoke(applied_checksum=good, QA_SPACE="0", QA_LATE_BOOT_FILE=str(reader),
+                             QA_LATE_BOOT_MARKER=str(self.root/"boot-observed"), **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("runtime files changed during readback", result.stderr)
+        self.assertNotEqual(reader.stat().st_ino, observed)
+        self.assertEqual(reader.read_bytes(), content)
+        self.assertNotIn("add", self.log.read_text().splitlines())
+        self.assertNotIn("capacity", self.log.read_text().splitlines())
 
     def test_pending_or_unreadable_uci_blocks_before_upgrade_space_or_solver(self):
         for bad in ("missing", "wrong", "partial", "error", "dirty"):
@@ -1032,7 +1111,7 @@ esac
                 self.assertIn("space-only", result.stdout)
 
     @staticmethod
-    def package_paths():
+    def package_paths(payloads=None):
         rows = (
             ("etc/config", "happy", "0644", 145),
             ("etc/init.d", "happy", "0755", 16195),
@@ -1041,6 +1120,10 @@ esac
         )
         paths = ["paths: # 4 items"]
         for directory, name, mode, size in rows:
+            data = (payloads or {}).get(f"{directory}/{name}")
+            digest = "a" * 64
+            if data is not None:
+                size, digest = len(data), hashlib.sha256(data).hexdigest()
             paths.extend((
                 f"  - name: {directory}",
                 "    files: # 1 items",
@@ -1051,7 +1134,7 @@ esac
                 "          group: root",
                 f"        size: {size}",
                 "        mtime: 0",
-                "        hash: " + "a" * 64,
+                "        hash: " + digest,
             ))
         return "\n".join(paths)
 

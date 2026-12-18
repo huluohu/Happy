@@ -260,9 +260,15 @@ candidate_metadata="$(
 			else if ($0 == "          mode: " mode[owned]) permissions[owned]++
 			else if ($0 == "          user: root") owner[owned]++
 			else if ($0 == "          group: root") group[owned]++
-			else if ($0 ~ /^        size: [1-9][0-9]*$/ && $2 <= limit[owned]) bytes[owned]++
+			else if ($0 ~ /^        size: [1-9][0-9]*$/ && $2 <= limit[owned]) {
+				bytes[owned]++
+				exact_size[owned] = $2
+			}
 			else if ($0 ~ /^        mtime: [^[:space:]].*$/) time[owned]++
-			else if ($0 ~ /^        hash: [0-9a-f]+$/ && length($2) == 64) digest[owned]++
+			else if ($0 ~ /^        hash: [0-9a-f]+$/ && length($2) == 64) {
+				digest[owned]++
+				exact_hash[owned] = $2
+			}
 			else invalid = 1
 		}
 		END {
@@ -279,14 +285,53 @@ candidate_metadata="$(
 			    arch_fields != 2 || size_fields != 2 ||
 			    pkg != "happy" || actual != arch || size !~ /^[1-9][0-9]*$/ || size > 83886080)
 				exit 1
-			print version, size, apk_id
+			binary = "usr/sbin/happy"; init = "etc/init.d/happy"
+			reader = "usr/libexec/happy/openwrt-split-uci.uc"
+			print version, size, apk_id, exact_size[binary], exact_hash[binary],
+			      exact_size[init], exact_hash[init], exact_size[reader], exact_hash[reader]
 		}
 	'
 )" || refuse 'unsupported signed Happy APK metadata'
-candidate_version=${candidate_metadata%% *}
-candidate_size_id=${candidate_metadata#* }
-installed=${candidate_size_id%% *}
-candidate_id=${candidate_size_id#* }
+# The parser emits only validated version/decimal/hex fields in fixed order.
+set -- $candidate_metadata
+[ "$#" -eq 9 ] || refuse 'incomplete signed Happy APK metadata'
+candidate_version=$1
+installed=$2
+candidate_id=$3
+binary_bytes=$4 binary_pin=$5 init_bytes=$6 init_pin=$7 reader_bytes=$8 reader_pin=$9
+runtime_binary=/usr/sbin/happy
+runtime_init=/etc/init.d/happy
+runtime_reader=/usr/libexec/happy/openwrt-split-uci.uc
+
+installed_runtime_member() (
+	local file="$1" boot_mode="$2" bytes="$3" expected="$4" parent shape before hash
+	parent=${file%/*}
+	while [ -n "$parent" ]; do
+		check_directory "$parent"
+		parent=${parent%/*}
+	done
+	check_directory /
+	[ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || exit 1
+	shape='%F:%u:%g:%a:%h:%d:%i:%Y:%Z:%s'
+	before="$(stat -c "$shape" "$file")" || exit 1
+	case "$before" in "regular file:0:0:$boot_mode:1:"*) ;; *) exit 1 ;; esac
+	[ "${before##*:}" = "$bytes" ] || exit 1
+	exec 4<"$file" || exit 1
+	[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$before" ] || exit 1
+	hash="$(timeout -k 1 30 sha256sum /proc/self/fd/4)" || exit 1
+	[ "${hash%% *}" = "$expected" ] &&
+		[ "$(stat -Lc "$shape" /proc/self/fd/4)" = "$before" ] &&
+		[ -f "$file" ] && [ ! -L "$file" ] &&
+		[ "$(readlink -f "$file")" = "$file" ] &&
+		[ "$(stat -c "$shape" "$file")" = "$before" ] || exit 1
+	printf '%s\n' "$before"
+)
+
+snapshot_installed_runtime() {
+	installed_runtime_member "$runtime_binary" 755 "$binary_bytes" "$binary_pin" &&
+		installed_runtime_member "$runtime_init" 755 "$init_bytes" "$init_pin" &&
+		installed_runtime_member "$runtime_reader" 644 "$reader_bytes" "$reader_pin"
+}
 if [ -n "$applied_checksum" ]; then
 	# Cross-check the independently verified local-file identity against the
 	# verified candidate bytes, not against the current database alone.
@@ -575,13 +620,20 @@ if [ "$resolve_offline" -eq 1 ] || [ -n "$applied_checksum" ]; then
 			refuse 'expected exactly the approved local-file Happy world constraint'
 		recheck_stock_release
 		check_package_destinations
+		runtime_snapshot="$(snapshot_installed_runtime 2>/dev/null)" ||
+			refuse 'installed Happy runtime files differ from approved APK; keep Happy stopped'
 		check_installed_dependencies && [ "$(read_installed_version)" = "$candidate_version" ] ||
 			refuse 'installed Happy or its dependencies changed during readback'
 		recheck_candidate || refuse 'approved APK pathname or bytes changed during readback'
 		recheck_installed_config
+		[ "$(snapshot_installed_runtime 2>/dev/null)" = "$runtime_snapshot" ] ||
+			refuse 'installed Happy runtime files changed during readback; keep Happy stopped'
+		recheck_stock_release
+		check_package_destinations
+		recheck_installed_config
 		[ "$(snapshot_package_state)" = "$before" ] ||
 			refuse 'installed package state changed during readback'
-		printf 'Happy APK readback matched %s and the approved UCI; no package operation applied\n' "$candidate_version"
+		printf 'Happy APK readback matched %s, signed runtime files and the approved UCI; no package operation applied\n' "$candidate_version"
 		exit 0
 	fi
 	recheck_candidate || refuse 'approved APK pathname or bytes changed before offline resolution'
