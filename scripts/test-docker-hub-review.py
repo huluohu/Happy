@@ -366,16 +366,19 @@ class Review(unittest.TestCase):
         src, _ = pack(private, 'a', b'known-file', upgrade_epoch='3')
         with tarfile.open(src/'app.tgz') as fh:
             reg = fh.extractfile('./file-folders-enrolled-v1.json').read()
+        changed_reg = json.dumps({**json.loads(reg), 'epoch': '9'*64}).encode()
         target = 'b'*64
         for issue in ('preview', 'owner', 'app', 'media', 'drift', 'wrong-ref', 'damaged',
-                      'lost-start', 'tls-change', 'ok'):
+                      'lost-start', 'tls-change', 'registration-during-owner', 'ok'):
             vault = private.parent / ('vault-' + issue)
             vault.mkdir(mode=0o700)
             effects = []
+            owner_read = False
             args = SimpleNamespace(source_container=CID, project=PROJECT, arch=arch, storage_dir=media,
                                    private_dir=private, source=old, target=new, apply=issue != 'preview', private_parent=str(vault))
 
             def execute(argv, env, timeout, **kw):
+                nonlocal owner_read
                 op = argv[3:]
                 replaced = 'create' in effects
                 cid = target if replaced else CID
@@ -397,11 +400,12 @@ class Review(unittest.TestCase):
                 if op[:2] == ['container', 'exec']:
                     self.assertEqual(op[2], cid)
                     if 'owner-enrollment-status' in op:
+                        owner_read = replaced or owner_read
                         return b'owner_recovery_required\n' if issue == 'owner' else b'owner_enrolled_login_not_checked\n'
                     if 'verify-next' in op and replaced and issue == 'tls-change':
                         raise ValueError('changed TLS')
                     if st['REGISTRATION_PROBE'] in op:
-                        return reg
+                        return changed_reg if replaced and owner_read and issue == 'registration-during-owner' else reg
                 if op[:2] == ['container', 'ls'] or op[:1] == ['compose'] and 'ps' in op:
                     return cid.encode()
                 if op == ['container', 'stop', '--time', '15', CID]:
@@ -458,7 +462,10 @@ class Review(unittest.TestCase):
                     key, _ = hub['fresh']['media_selection'](media, candidate, token)
                     self.assertIn(ENGINE + ':' + key, proof)
                 else:
-                    with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                    failure = (self.assertRaisesRegex(ValueError, '^target_registration_changed$')
+                               if issue == 'registration-during-owner'
+                               else self.assertRaises((ValueError, subprocess.TimeoutExpired)))
+                    with failure:
                         module['upgrade'](args, execute=execute)
                     self.assertFalse(successor.exists())
                 if issue == 'owner':

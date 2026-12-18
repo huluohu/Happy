@@ -56,7 +56,7 @@ class HubPins:
         key = 'source' if iid == self.old else 'target'
         need(st['hub_matches']({'hub': self.recovery}, key, live), 'hub_container_changed')
 
-    def verify_owner(self, cid, iid):
+    def verify_owner(self, cid, iid, *, registration=None):
         args = self.args
         _, env = st['docker_connection'](self.execute)
         proof, stamp = self.before[3:5]
@@ -64,8 +64,8 @@ class HubPins:
         network = args.project + '_happy_storage_management'
         expected_network = self.before[2]['NetworkSettings']['Networks'][network]['NetworkID']
 
-        def call(*op):
-            return self.execute([*self.docker, *op], env, 15)
+        def call(*op, timeout=15, **limits):
+            return self.execute([*self.docker, *op], env, timeout, **limits)
 
         def verify(roots):
             live = st['singular'](call('container', 'inspect', cid))
@@ -78,6 +78,8 @@ class HubPins:
                  and ca['inputs'](self.next, True).split() == self.inputs, 'hub_installation_changed')
             need(call('container', 'exec', cid, '/bin/sh', '-c', self.verifier, '--', 'verify-next',
                       *self.inputs, stamp, root) == b'', 'original_tls_not_confirmed')
+            if registration is not None:
+                need(st['running_storage_registration'](call, cid) == registration, 'target_registration_changed')
 
         service = self.engine, args.project, args.storage_dir, self.port, self.subnet
         result = st['check_owner_status'](cid, iid, execute=self.execute,
@@ -90,8 +92,11 @@ class HubPins:
         self.verify_owner(self.args.source_container, self.old)
         need(self.observe() == self.before, 'hub_source_changed')
 
-    def finish(self, cid):
-        self.verify_owner(cid, self.new)
+    def finish(self, cid, registration):
+        # TLS and owner status can both be valid after the original file
+        # library has been re-enrolled. Bind both sides of the owner check
+        # to the registration already matched by the archived app data.
+        self.verify_owner(cid, self.new, registration=registration)
         args = self.args
         token = args.target[0].split(':')[-1]
         key, root = hub['fresh']['media_selection'](args.storage_dir, self.new, token)

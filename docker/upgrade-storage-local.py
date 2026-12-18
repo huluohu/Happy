@@ -935,7 +935,7 @@ def upgrade(args, *, execute=run, hub=None):
         if hub is not None:
             need(running_storage_registration(call, target) == registration, "target_registration_changed")
             unchanged()
-            hub.finish(target)
+            hub.finish(target, registration)
             return {"status": "hub_upgrade_healthy", "project": project, "port": port, "container": target,
                     "receipt": str(location), "loginChecked": False, "userFileChecked": False}
         return {"status": "storage_upgrade_healthy", "project": project, "port": port, "container": target}
