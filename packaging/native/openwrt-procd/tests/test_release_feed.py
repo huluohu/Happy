@@ -55,13 +55,25 @@ class PublicFeedReadback(unittest.TestCase):
             sleep.assert_called_once_with(10)
         wanted = {"/huluohu/Happy/"+channel+"/"+name
                   for channel in (commit+"/v1.2.3", "openwrt-feed/v1.2.3", "openwrt-feed/stable")
-                  for name in files if name != "openwrt.json"}
+                  for name in files}
         self.assertEqual(set(seen), wanted)
-        self.assertEqual((len(wanted), len(seen)), (30, 31))
+        self.assertEqual((len(wanted), len(seen)), (33, 34))
         with patch.object(feed, "public_copy", return_value=False) as bad, patch.object(feed.time, "sleep"):
             with self.assertRaisesRegex(ValueError, "did not match"):
                 feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
-            self.assertEqual(bad.call_count, 5*30)
+            self.assertEqual(bad.call_count, 5*33)
+
+    def test_stale_public_manifest_blocks_current_release_in_each_channel(self):
+        version, commit = "v1.2.3", "7"*40
+        files = {name: name.encode() for name in feed.layout(version)}
+        for channel in (commit+"/"+version, "openwrt-feed/"+version, "openwrt-feed/stable"):
+            with self.subTest(channel=channel):
+                stale = "/huluohu/Happy/"+channel+"/openwrt.json"
+                with patch.object(feed, "public_copy", side_effect=lambda path, *_: path != stale) as copy, \
+                     patch.object(feed.time, "sleep"):
+                    with self.assertRaisesRegex(ValueError, "did not match"):
+                        feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
+                self.assertEqual(sum(call.args[0] == stale for call in copy.call_args_list), 5)
 
     def test_sealed_downloads_cannot_substitute_or_add_signer_public_keys(self):
         # The release and its own seal may agree on a substituted public

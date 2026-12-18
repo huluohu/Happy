@@ -576,8 +576,7 @@ def public_feed_copies(version, commit, files, deadline, *, include_stable=True)
     if include_stable:
         channels += ("openwrt-feed/stable",)
     pending = {"/huluohu/Happy/"+channel+"/"+name: files[name]
-               for channel in channels for name in sorted(layout(version))
-               if not include_stable or name != "openwrt.json"}
+               for channel in channels for name in sorted(layout(version))}
     for delay in (0, 10, 30, 90, 180):
         if time.monotonic() + delay >= deadline:
             break
