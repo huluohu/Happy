@@ -86,7 +86,7 @@ function assertNamedBridge(
 
 function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
   const tagGuard =
-    "github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && " +
+    "github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced && " +
     "github.repository == 'huluohu/Happy' && github.ref == " +
     "format('refs/tags/{0}', needs.plan.outputs.version) && ";
   assertNamedBridge(release.openwrt, "openwrt", openwrtSecrets, tagGuard);
@@ -264,7 +264,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   assert.doesNotMatch(hub.build, /secrets\./);
   assert.match(
     hub.publish,
-    /if: inputs\.publish && github\.event_name == 'push' && github\.ref_type == 'tag' && github\.ref_protected && github\.repository == 'huluohu\/Happy'/,
+    /if: inputs\.publish && github\.event_name == 'push' && github\.ref_type == 'tag' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.repository == 'huluohu\/Happy'/,
   );
   assert.match(hub.publish, /environment: happy-release/);
   const signing = jobs(workflow("openwrt.yml")).packages;
@@ -278,12 +278,12 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
 
   assert.match(
     signing,
-    /id: sign\n {8}if: inputs\.publish && github\.event_name == 'push' && github\.ref_protected && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
+    /id: sign\n {8}if: inputs\.publish && github\.event_name == 'push' && github\.ref_type == 'tag' && github\.repository == 'huluohu\/Happy' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
   );
   const feed = jobs(workflow("openwrt-feed.yml")).publish;
   assert.match(
     feed,
-    /if: github\.event_name == 'push' && github\.ref_protected && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
+    /if: github\.event_name == 'push' && github\.ref_type == 'tag' && github\.repository == 'huluohu\/Happy' && github\.event\.created && !github\.event\.deleted && !github\.event\.forced && github\.ref == format\('refs\/tags\/\{0\}', inputs\.version\)/,
   );
   assert.match(feed, /environment: openwrt-feed/);
   assert.match(feed, /persist-credentials: true/);
@@ -293,7 +293,14 @@ test("formal secret bridge cannot be repurposed to a dry run, another job or ano
   const release = jobs(workflow("release.yml"));
   const docker = "docker-publish";
   const cases = [
-    ["openwrt", release.openwrt.replace("github.ref_protected &&", "true &&")],
+    ...[
+      "github.event.created",
+      "!github.event.deleted",
+      "!github.event.forced",
+    ].map(
+      (guard) =>
+        ["openwrt", release.openwrt.replace(guard + " &&", "true &&")] as const,
+    ),
     [
       "openwrt",
       release.openwrt.replace(
