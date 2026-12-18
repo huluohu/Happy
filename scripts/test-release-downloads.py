@@ -1306,7 +1306,8 @@ class Release(unittest.TestCase):
 
     def test_existing_or_manual_tag_refused(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="workflow_dispatch",
-                        NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/v1.2.3"):
+                        GITHUB_ACTOR="maintainer", NEW_RELEASE_TAG="true", GITHUB_REF="refs/tags/v1.2.3"), \
+                patch.dict(ops, api=lambda key: self.fail(f"refused release must not call GitHub: {key}")):
             with self.assertRaises(ValueError):
                 m["remote_guard"](self.identity)
             os.environ.update(GITHUB_EVENT_NAME="push", NEW_RELEASE_TAG="false")

@@ -38,6 +38,9 @@ jobs:
         run: |
           python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
           python3 -IBS scripts/test-release-preview.py
+          GITHUB_ACTOR='github-actions[bot]' GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=huluohu/Happy \
+            GITHUB_REF=refs/tags/v0.1.0 DEFAULT_BRANCH=main NEW_RELEASE_TAG=true GH_TOKEN='' GH_PROMPT_DISABLED=1 \
+            python3 -IBS scripts/test-release-downloads.py Release.test_existing_or_manual_tag_refused
       - name: Isolated Docker pair recovery (render and owned fixtures only)
         timeout-minutes: 3
         shell: bash
@@ -92,6 +95,14 @@ jobs:
         with:
           go-version-file: .go-version
           cache: false
+      - name: Workflow syntax
+        # actionlint v1.7.12 predates GitHub's concurrency.queue. RetryContract
+        # checks the exact allowed queue setting and the no-cancellation policy.
+        # https://github.com/rhysd/actionlint/issues/657
+        run: >-
+          sh scripts/go.sh run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          -shellcheck= -pyflakes=
+          -ignore '^unexpected key "queue" for "concurrency" section\.'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -140,14 +151,6 @@ jobs:
         run: |
           (cd web && npm audit --audit-level=high)
           sh scripts/go.sh run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/... ./internal/... ./web
-      - name: Workflow syntax
-        # actionlint v1.7.12 predates GitHub's concurrency.queue. RetryContract
-        # checks the exact allowed queue setting and the no-cancellation policy.
-        # https://github.com/rhysd/actionlint/issues/657
-        run: >-
-          sh scripts/go.sh run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          -shellcheck= -pyflakes=
-          -ignore '^unexpected key "queue" for "concurrency" section\.'
 
   # Keep the existing check name and require both same-run jobs to pass.
   checks:

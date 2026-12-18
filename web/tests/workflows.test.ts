@@ -627,3 +627,13 @@ test("official grpc interoperability remains an explicit required nested-module 
   );
   assert.doesNotMatch(quality + checks, /continue-on-error/);
 });
+
+test("ordinary CI rejects invalid workflows before expensive build gates", () => {
+  const quality = jobs(workflow("ci.yml")).quality;
+  const go = quality.indexOf("uses: actions/setup-go@");
+  const lint = quality.indexOf("- name: Workflow syntax");
+  const dependencies = quality.indexOf("- run: npm ci --ignore-scripts");
+  const matrix = quality.indexOf("- name: Compile matrix only;");
+  assert.ok(go >= 0 && go < lint);
+  assert.ok(lint < dependencies && dependencies < matrix);
+});
