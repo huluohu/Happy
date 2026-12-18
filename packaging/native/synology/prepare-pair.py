@@ -199,6 +199,8 @@ def archived_inputs(args, source, inputs, work):
                     record = native.closed_json(evidence/(arch+"-"+kind+".json"))
                     need(compiler == record["goVersion"] and settings == record["buildSettings"]
                          and native.digest(path) == expected, "compiled Linux metadata differs")
+                    if kind == "product":
+                        request.archive_product = dict(path=str(path), sha256=expected, goVersion=compiler)
             request.binary = dest/"happy"
     finally:
         for name, value in saved.items():

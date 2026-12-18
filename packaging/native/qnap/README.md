@@ -87,6 +87,29 @@ python3 -IB packaging/native/qnap/prepare-native-pair.py \
   --arm_64-sha256 "$APPROVED_ARM64_ELF_SHA256" --output "$REVIEW_DIR"
 ```
 
+On a separate Linux review host, add the following options to the command
+above to use original Linux release-candidate inputs instead of the local
+`bin/packages` build. In `NATIVE_INPUTS`, keep the two unchanged systemd
+archives from the same run and its original
+`native-evidence/happy-NATIVE_VERSION/` directory (inventory, product and
+helper JSON for both architectures). Use the run's exact label for
+`NATIVE_VERSION` and the separately selected package version for
+`QPKG_VERSION`. Keep the independent ELF pins, and obtain the archive and
+inventory pins independently of the received files.
+
+```sh
+--native-archives "$NATIVE_INPUTS" \
+--amd64-native-pins "$APPROVED_AMD64_ARCHIVE_SHA256" "$APPROVED_AMD64_INVENTORY_SHA256" \
+--arm64-native-pins "$APPROVED_ARM64_ARCHIVE_SHA256" "$APPROVED_ARM64_INVENTORY_SHA256"
+```
+
+Use the exact clean source checkout, pinned offline Go toolchain, and
+independently reviewed vendor files; include `--include-runtime-notices`
+when preparing the formal release workflow's input profile. The archive
+path is for the vendor pair only; it cannot be combined with `--target`
+or `--with-local-actor`. It writes unapproved review inputs, not a QPKG.
+Review both complete trees and approve their review digests separately.
+
 To append the tracked Vue and ip2region texts and all retained Go runtime
 notices to your supplied `THIRD_PARTY_NOTICES.md`, add
 `--include-runtime-notices` during preparation. This checks the selected

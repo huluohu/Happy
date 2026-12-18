@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -186,8 +187,41 @@ class LocalProducts:
 
 
 def prepare(args):
-    with ExitStack() as stack:
-        prepare_local(args, LocalProducts(native, ROOT, stack))
+    root = getattr(args, "native_archives", None)
+    pins = [getattr(args, arch+"_native_pins", None) for arch in TARGETS.values()]
+    need((root is not None) == any(pin is not None for pin in pins)
+         and (root is None or all(pin is not None for pin in pins)),
+         "both independent archive/inventory pin pairs are required with --native-archives")
+    if root is None:
+        with ExitStack() as stack:
+            prepare_local(args, LocalProducts(native, ROOT, stack))
+        return
+    need(not getattr(args, "target", None) and not args.with_local_actor,
+         "transferred native archives support only the vendor pair, not local actor or single-target builds")
+    native.package_request([args.native_version])
+    qdk.output_path(args.output)
+    need(os.geteuid() != 0 and root.resolve(strict=True) == root and root.is_dir()
+         and not root.is_relative_to(ROOT) and not args.output.is_relative_to(root)
+         and not root.is_relative_to(args.vendor_dir) and not args.vendor_dir.is_relative_to(root),
+         "separate private native archives, vendor inputs and output required")
+    source = native.source_identity()
+    inputs = {arch: argparse.Namespace(binary_sha256=getattr(args, target))
+              for target, arch in TARGETS.items()}
+    need(all(qdk.match(qdk.HASH, row.binary_sha256) for row in inputs.values()), "invalid ELF approval")
+    archive = load("native_archive_intake", HERE.parent/"synology/prepare-pair.py")
+    with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".happy-qdk-archive-") as work:
+        stable = archive.archived_inputs(args, source, inputs, Path(work))
+
+        class ArchivedProducts:
+            def product(self, version, arch, observed):
+                need(version == args.native_version and observed == source, "native source or label changed")
+                stable()
+                return inputs[arch].archive_product
+
+            def check(self):
+                stable()
+
+        prepare_local(args, ArchivedProducts())
 
 
 def prepare_local(args, local):
@@ -294,6 +328,11 @@ def main(argv=None):
                              "for separate review and build-qpkg.py; omit to require both")
     for target in TARGETS:
         parser.add_argument("--"+target+"-sha256", dest=target, action=Once, help="approved native Happy ELF SHA-256")
+    parser.add_argument("--native-archives", type=Path, action=Once,
+                        help="original two Linux systemd archives with native-evidence, instead of local ELF records")
+    for arch in TARGETS.values():
+        parser.add_argument("--"+arch+"-native-pins", nargs=2, action=Once,
+                            metavar=("ARCHIVE_SHA256", "INVENTORY_SHA256"))
     for name in ("vendor-dir","output"):
         parser.add_argument("--"+name, type=Path, required=True, action=Once)
     parser.add_argument("--with-start-tools", action=Once, nargs=0, default=False,
@@ -306,7 +345,7 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         prepare(args)
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, EOFError, tarfile.TarError, subprocess.SubprocessError):
         parser.exit(1, "QDK input preparation refused: check source, tools, approved products, "
                        "vendor files and new output on Linux with renameat2(RENAME_NOREPLACE)\n")
     if args.target:

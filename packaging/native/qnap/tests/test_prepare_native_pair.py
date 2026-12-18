@@ -31,7 +31,8 @@ class PairArguments(unittest.TestCase):
             expected = argparse.Namespace(version="1.0.0", native_version="v1", minimum_qts="5.1.0",
                 vendor_dir=Path("/vendor"), output=Path("/proposal"), target=None,
                 x86_64="a"*64, arm_64="b"*64, with_local_actor=False, include_runtime_notices=False,
-                with_start_tools=False, with_media_tools=False)
+                with_start_tools=False, with_media_tools=False, native_archives=None,
+                amd64_native_pins=None, arm64_native_pins=None)
             stage.assert_called_once_with(expected)
             stage.reset_mock()
             pair.main(["--"+k+"="+v for k,v in fields.items()]+["--with-local-actor"])

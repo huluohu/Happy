@@ -597,6 +597,80 @@ class Pair(unittest.TestCase):
             pair.main(replay)
         self.assertEqual(len(list(self.args.output.glob("*.spk"))), 2)
 
+    def test_transferred_native_archives_prepare_qnap_formal_review_without_old_host(self):
+        _, args = self.archive_inputs()
+        qnap = runpy.run_path(str(HERE.parent/"qnap/prepare-native-pair.py"))
+        vendor = self.f.base/"vendor"
+        vendor.mkdir(mode=0o700)
+        (vendor/"Happy.sh").write_bytes(
+            b'#!/bin/sh\ncase "$1" in\nstart|stop|remove) exit 73;;\n*) exit 1;;\nesac\n')
+        (vendor/"package_routines").write_bytes(
+            b"pkg_pre_install() { return 73; }\npkg_post_install() { return 73; }\nPKG_PRE_REMOVE='false'\n")
+        (vendor/"THIRD_PARTY_NOTICES.md").write_bytes(b"inert owned fixture, not reviewed vendor production")
+        output = self.f.base/"qnap-proposal"
+        cli = ["--native-version", "v1", "--version", "2.4.1", "--minimum-qts", "5.1.0",
+               "--vendor-dir", str(vendor), "--output", str(output),
+               "--native-archives", str(args.native_archives)]
+        for arch, target in (("amd64","x86_64"), ("arm64","arm_64")):
+            product = self.native.closed_json(args.native_archives/f"native-evidence/happy-v1/{arch}-product.json")
+            cli.extend(["--"+target+"-sha256", product["sha256"], "--"+arch+"-native-pins",
+                        *getattr(args,arch+"_native_pins")])
+        source = self.native.source_identity()
+        with patch.object(qnap["native"], "source_identity", return_value=source), contextlib.redirect_stdout(io.StringIO()):
+            for label, invalid in (
+                ("missing arm64 pair", cli[:-2]),
+                ("wrong inventory pin", cli[:-1]+["1"*64]),
+                ("mixed archive roles", [args.arm64_native_pins[0] if item == args.amd64_native_pins[0]
+                                         else item for item in cli]),
+                ("combined actor lane", cli+["--with-local-actor"]),
+                ("combined single-target lane", cli+["--target","x86_64"]),
+            ):
+                with self.subTest(label=label), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as refused:
+                        qnap["main"](invalid)
+                    self.assertNotEqual(refused.exception.code, 0)
+                    self.assertFalse(output.exists())
+            original = args.native_archives/"happy-native-v1-linux-arm64.tar.gz"
+            renamed = self.f.base/"original-arm64.tar.gz"
+            original.rename(renamed)
+            original.symlink_to(renamed)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                qnap["main"](cli)
+            self.assertFalse(output.exists())
+            original.unlink()
+            amd_archive = args.native_archives/"happy-native-v1-linux-amd64.tar.gz"
+            original.write_bytes(amd_archive.read_bytes())
+            swapped = [args.amd64_native_pins[0] if item == args.arm64_native_pins[0]
+                       else item for item in cli]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                qnap["main"](swapped)
+            self.assertFalse(output.exists())
+            original.unlink()
+            renamed.rename(original)
+            qnap["main"](cli)
+        self.assertEqual(set(os.listdir(output)), {"x86_64","arm_64"})
+        self.assertFalse(list(output.rglob("*.qpkg")))
+        for arch, target in (("amd64","x86_64"), ("arm64","arm_64")):
+            root = output/target
+            proposal = json.loads((root/"review.json").read_bytes())
+            self.assertEqual((proposal["version"], proposal["revision"], proposal["tree"], proposal["qdkArch"]),
+                             ("2.4.1", fixture.REV, fixture.TREE, target))
+            with tarfile.open(args.native_archives/f"happy-native-v1-linux-{arch}.tar.gz") as archive:
+                self.assertEqual((root/"input/happy").read_bytes(), archive.extractfile("happy").read())
+            self.assertEqual((root/"input/Happy.sh").read_bytes(), (vendor/"Happy.sh").read_bytes())
+            tool = HERE.parent/"qnap/prepare-qdk-project.py"
+            project = self.f.base/("qdk-"+target)
+            report = io.StringIO()
+            with patch("sys.argv", [str(tool), "--input", str(root/"input"),
+                      "--review", str(root/"review.json"),
+                      "--review-sha256", fixture.sha((root/"review.json").read_bytes()),
+                      "--output", str(project), "--qbuild-output", str(self.f.base/("future-"+target))]), \
+                    contextlib.redirect_stdout(report):
+                runpy.run_path(str(tool), run_name="__main__")
+            self.assertEqual((project/target/"bin/happy").read_bytes(), (root/"input/happy").read_bytes())
+            self.assertEqual(json.loads(report.getvalue())["status"], "qdk-project-prepared-and-read-back")
+            self.assertFalse(json.loads(report.getvalue())["qbuildExecuted"])
+
     def test_transferred_native_archives_refuse_wrong_or_incomplete_approvals(self):
         prepare, args = self.archive_inputs()
         def reject():
