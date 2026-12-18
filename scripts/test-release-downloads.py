@@ -62,25 +62,26 @@ class NASPlan(unittest.TestCase):
         self.validate(json.dumps(self.config), True)
         self.validate(json.dumps(dict(self.config, dsmReadback="staged-media-v2-read-only")), True)
 
-    def test_only_first_release_has_core_scope(self):
-        self.assertTrue(m["core_release"]("v0.1.0"))
-        self.assertFalse(m["core_release"]("v0.1.1"))
+    def test_first_delivery_and_its_replacement_have_core_scope(self):
+        for version in ("v0.1.0", "v0.1.1"):
+            with self.subTest(version=version), TemporaryDirectory() as temp:
+                self.assertTrue(m["core_release"](version))
+                out = Path(temp)/"outputs"
+                identity = dict(self.identity, version=version)
+                env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(out), DEFAULT_BRANCH="main",
+                           GITHUB_EVENT_NAME="push", EVENT_CREATED="true", EVENT_DELETED="false",
+                           HUB="owner/happy")
+                with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", version]), \
+                        patch.dict(ops, source=lambda _:identity, remote_guard=Mock(return_value="repo"),
+                                   require_source_ci=Mock(), nas_plan=Mock(side_effect=AssertionError("read NAS"))), \
+                        patch("subprocess.run") as ancestry:
+                    m["main"]()
+                    ops["remote_guard"].assert_called_once_with(identity)
+                    ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
+                    ancestry.assert_called_once()
+                self.assertEqual(out.read_text(), f"version={version}\nhttps=off\nstcp=off\nnas=off\nhub=owner/happy\n")
+        self.assertFalse(m["core_release"]("v0.1.2"))
         self.assertFalse(m["core_release"]("v1.2.3"))
-        with TemporaryDirectory() as temp:
-            out = Path(temp)/"outputs"
-            identity = dict(self.identity, version="v0.1.0")
-            env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(out), DEFAULT_BRANCH="main",
-                       GITHUB_EVENT_NAME="push", EVENT_CREATED="true", EVENT_DELETED="false",
-                       HUB="owner/happy")
-            with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", "v0.1.0"]), \
-                    patch.dict(ops, source=lambda _:identity, remote_guard=Mock(return_value="repo"),
-                               require_source_ci=Mock(), nas_plan=Mock(side_effect=AssertionError("read NAS"))), \
-                    patch("subprocess.run") as ancestry:
-                m["main"]()
-                ops["remote_guard"].assert_called_once_with(identity)
-                ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
-                ancestry.assert_called_once()
-            self.assertEqual(out.read_text(), "version=v0.1.0\nhttps=off\nstcp=off\nnas=off\nhub=owner/happy\n")
 
     def test_require_both_producer_tool_pins(self):
         builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
