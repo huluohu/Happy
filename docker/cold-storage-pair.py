@@ -593,10 +593,12 @@ def verify_staged(pair, manifest_sha, app_dir, media_dir, *, mounted_catalog=Non
     need(small_file(pair / "manifest.json", 4096) == raw)
 
 
-def trusted_catalog_inspector(executable, expected_sha, *, preflight=False):
+def trusted_catalog_inspector(executable, expected_sha, *, preflight=False, expected_arch=None):
     if executable is None and expected_sha is None:
+        need(expected_arch is None)
         return None
-    need(sys.platform == "linux" and isinstance(executable, str)
+    need(expected_arch in (None, "amd64", "arm64")
+         and sys.platform == "linux" and isinstance(executable, str)
          and isinstance(expected_sha, str) and IDS.fullmatch(expected_sha))
     path = Path(executable)
     need(path.is_absolute() and path == path.resolve(strict=True) and str(path) == executable)
@@ -638,8 +640,22 @@ def trusted_catalog_inspector(executable, expected_sha, *, preflight=False):
                 if preflight:
                     need(before.st_nlink == 1 and path == path.resolve(strict=True)
                          and verify.fingerprint(before) == verify.fingerprint(path.lstat()))
+                if expected_arch is not None:
+                    # Match the reviewed original manifest architecture before
+                    # accepting any input. Check the same sealed binary, not PATH.
+                    elf = os.pread(execution_fd, 20, 0)
+                    need(len(elf) == 20 and elf[:7] == b"\x7fELF\x02\x01\x01"
+                         and int.from_bytes(elf[18:20], "little") == {"amd64": 62, "arm64": 183}[expected_arch])
                 if check_only:
                     return  # Pin and seal without running anything before the stop.
+                if expected_arch is not None:
+                    version = subprocess.run([f"/proc/self/fd/{execution_fd}", "version", "--json"], cwd="/",
+                                             env={"LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                             pass_fds=(execution_fd,), check=True, timeout=10)
+                    need(0 < len(version.stdout) <= 4096)
+                    report = read_json(version.stdout)
+                    need(type(report) is dict and (report.get("goos"), report.get("goarch"), report.get("source"))
+                         == ("linux", expected_arch, "clean"))
                 canonical = json.dumps(binding, separators=(",", ":"), ensure_ascii=True).encode("ascii")
                 need(0 < len(canonical) <= 4096 and 0 < len(index) <= (2 << 20))
                 payload = len(canonical).to_bytes(4, "big") + canonical + index

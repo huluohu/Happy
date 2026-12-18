@@ -86,7 +86,7 @@ def require_disjoint_mounts(target, originals, *, durable_media=False):
     return dev, root
 
 
-def reviewed_pair(location, expected_sha):
+def reviewed_pair(location, expected_sha, *, mounted_catalog_sha=None):
     location = PAIR.private_parent(os.fspath(location))
     need(ST["RECEIPT_NAMES"].fullmatch(location.name) and PAIR.IDS.fullmatch(expected_sha),
          "pair_source_approval_required")
@@ -94,7 +94,10 @@ def reviewed_pair(location, expected_sha):
     raw = PAIR.small_file(name, ST["RECEIPT_LIMIT"])
     need(sha(raw) == expected_sha, "pair_source_approval_changed")
     plan = PAIR.read_json(raw)
-    need(type(plan["version"]) is int and plan["version"] == 2 and "mountedCatalogSHA256" not in plan
+    mounted_pin_matches = ("mountedCatalogSHA256" not in plan if mounted_catalog_sha is None else
+                           bool(PAIR.IDS.fullmatch(mounted_catalog_sha))
+                           and plan.get("mountedCatalogSHA256") == mounted_catalog_sha)
+    need(type(plan["version"]) is int and plan["version"] == 2 and mounted_pin_matches
          and PAIR.IDS.fullmatch(plan["source"]) and ST["PROJECT"].fullmatch(plan["project"])
          and ST["PAIR_NAMES"].fullmatch(plan["pair"]) and PAIR.IDS.fullmatch(plan["manifestSHA256"])
          and type(plan["hub"]) is dict and PAIR.IMAGES.fullmatch(plan["originalImage"])
@@ -578,19 +581,69 @@ def safe_catalog_name(name):
                                  name.split(".", 1)[0], flags=re.IGNORECASE | re.ASCII))
 
 
-def list_known_files(location, intent_sha, literal_name=None):
+def mounted_source_arch(plan):
+    arches = set()
+    for role in ("source", "target"):
+        descriptor = plan["hub"][role + "Descriptor"]
+        need(type(descriptor) is dict and descriptor.get("mediaType") == "application/vnd.oci.image.manifest.v1+json"
+             and PAIR.IMAGES.fullmatch(descriptor["digest"]) and type(descriptor.get("size")) is int
+             and 0 < descriptor["size"] <= 4 << 20, "restore_mounted_source_platform_unavailable")
+        platform = descriptor["platform"]
+        need(platform["os"] == "linux" and platform["architecture"] in ("amd64", "arm64"),
+             "restore_mounted_source_platform_unavailable")
+        arches.add(platform["architecture"])
+    need(len(arches) == 1, "restore_mounted_source_platform_changed")
+    return arches.pop()
+
+
+def read_mounted_source(pair, receipt, plan, executable, digest, arch):
+    # Keep all evidence in the one native-authorized archive pass. Never
+    # reparse a directory or an unrelated current file catalog as authority.
+    need(Path(executable).is_absolute()
+         and all(not ST["overlap"](executable, source) for source in
+                 (receipt.parent.parent, plan["app"]["Source"], plan["media"]["Source"])),
+         "restore_mounted_verifier_overlaps_source")
+    native = PAIR.trusted_catalog_inspector(executable, digest, preflight=True, expected_arch=arch)
+    observations = []
+
+    def check(binding, raw):
+        roster = native(binding, raw)
+        observations.append((raw, roster))
+        return roster
+
+    _, _, registration = PAIR.validate_pair(str(pair), plan["manifestSHA256"], mounted_catalog=check,
+                                            include_registration=True)
+    need(registration[0] is True and len(observations) == 1, "restore_mounted_source_invalid")
+    raw, roster = observations[0]
+    index = PAIR.read_json(raw)
+    rows = index["index"]["records"]
+    need(len(rows) == len(roster) and {row["blobId"] for row in rows} == set(roster) and all(
+        row["blobId"] in roster and (row["item"]["bytes"], row["item"]["sha256"]) == roster[row["blobId"]]
+        for row in rows), "restore_mounted_source_roster_changed")
+    return {"registrationSHA256": registration[1].hex(), "catalogSHA256": sha(raw), "records": rows}
+
+
+def list_known_files(location, intent_sha, literal_name=None, *, mounted_verifier=None, mounted_sha=None):
     if literal_name is not None:
         need(safe_catalog_name(literal_name), "invalid_restore_file_name")
-    intent, source, plan, pair = reviewed_pair(location, intent_sha)
+    need((mounted_verifier is None) == (mounted_sha is None), "restore_mounted_verifier_pin_required")
+    intent, source, plan, pair = reviewed_pair(location, intent_sha, mounted_catalog_sha=mounted_sha)
+    if mounted_sha is not None:
+        pair = PAIR.private_parent(str(pair))
+    arch = mounted_source_arch(plan) if mounted_sha is not None else "amd64"
     for role in ("source", "target"):
         # Syntax only; the original directories and Engine need not be online.
-        HUB["selection"](plan["hub"][role], "amd64", plan["project"], plan["media"]["Source"])
+        HUB["selection"](plan["hub"][role], arch, plan["project"], plan["media"]["Source"])
     def snapshot():
         return tuple(PAIR.verify.fingerprint(path.lstat()) for path in
                      (intent.parent, intent, pair, pair / "manifest.json", pair / "app.tgz", pair / "media.tgz"))
     custody = snapshot()
-    raw, manifest = PAIR.validate_pair(str(pair), plan["manifestSHA256"], verify_legacy_v8=True, inventory={})
-    rows = read_pinned_catalog(pair, raw, manifest)["index"]["records"]
+    if mounted_sha is None:
+        raw, manifest = PAIR.validate_pair(str(pair), plan["manifestSHA256"], verify_legacy_v8=True, inventory={})
+        rows = read_pinned_catalog(pair, raw, manifest)["index"]["records"]
+    else:
+        evidence = read_mounted_source(pair, intent, plan, mounted_verifier, mounted_sha, arch)
+        rows = evidence["records"]
     need(len(rows) <= PAIR.MOUNTED_FILES, "restore_file_catalog_limit")
     result, seen = [], set()
     for row in rows:
@@ -610,15 +663,20 @@ def list_known_files(location, intent_sha, literal_name=None):
 
 def list_known_files_main(argv):
     parser = argparse.ArgumentParser(
-        description="List active known-file candidates in the approved private V8 cold pair.", allow_abbrev=False)
+        description="List active known-file candidates in an approved private V8 or V9 cold pair.", allow_abbrev=False)
     parser.add_argument("--upgrade-receipt", required=True, type=Path)
     parser.add_argument("--intent-sha256", required=True)
     parser.add_argument("--name", help="exact original filename, not a path or pattern")
+    parser.add_argument("--mounted-catalog-verifier", help="the original independently approved v9 native checker")
+    parser.add_argument("--mounted-catalog-verifier-sha256", help="the original v9 checker digest pinned by the upgrade")
     args = parser.parse_args(argv)
     try:
-        result = list_known_files(args.upgrade_receipt, args.intent_sha256, args.name)
+        result = list_known_files(args.upgrade_receipt, args.intent_sha256, args.name,
+                                  mounted_verifier=args.mounted_catalog_verifier,
+                                  mounted_sha=args.mounted_catalog_verifier_sha256)
         print(ST["record_bytes"](result).decode("ascii"), end="")
-    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, tarfile.TarError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
+            subprocess.SubprocessError, tarfile.TarError):
         sys.exit("Backup file list not confirmed. Verify the approved upgrade receipt, original cold pair, and exact filename.")
 
 

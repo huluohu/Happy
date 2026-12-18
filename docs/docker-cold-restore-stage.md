@@ -124,6 +124,20 @@ V9 目录校验最多接受 64 个媒体项、单个 32 MiB、合计 124 MiB，�
 收到 `restore_pair_readback_verified` 也只说明两个暂存目录与备份一致，
 不代表已写入 Docker 命名卷或启动了服务。
 
+### 从 Hub 的 V9 冷备中查找原始文件
+
+原 Hub 升级回执记录了原生检查器摘要、源/目标镜像架构时，可对独立批准的 `intent.json` 和两份归档做离线核对：
+
+```sh
+python3 -IB docker/paired-restore-hub.py list-known-files \
+  --upgrade-receipt /your/upgrade-receipt --intent-sha256 "$REVIEWED_INTENT_SHA256" \
+  --mounted-catalog-verifier "$TRUSTED_NATIVE_HAPPY" \
+  --mounted-catalog-verifier-sha256 "$TRUSTED_NATIVE_HAPPY_SHA256" \
+  --name '原来的文件名'
+```
+
+使用原升级固定的同一架构、同一摘要的 Linux 原生检查器，放在备份和数据根之外；旧回执如果没有架构记录，则不会猜测或按 V8 读取。只列出已验证、未删除的文件名、文件 ID 和内容摘要，不访问 Docker、不解包或输出文件内容。**这不是 V9 导入或启动**；下面的新实例恢复仍只支持 V8。
+
 ## 从 Hub 升级冷备恢复到新实例
 
 仅支持有原升级 `intent.json`、标准 V8 文件夹库及一项已知文件的受限恢复，不是原地回滚。保留原项目及原挂载，程序不会停止或替换原实例。存在已设置的业务服务、未结束任务或未知应用文件时会拒绝，不会带着未核验的设置启动副本。

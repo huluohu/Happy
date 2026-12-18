@@ -33,6 +33,126 @@ def save(path, data):
 
 
 class HubPairedRestore(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("HAPPY_COLD_MOUNTED_VERIFIER"), "owned native V9 archive verifier unavailable")
+    def test_offline_mounted_list_uses_exact_original_native_proof(self):
+        native = Path(os.environ["HAPPY_COLD_MOUNTED_VERIFIER"]).resolve()
+        native_sha = RESTORE["sha"](native.read_bytes())
+        info = json.loads(subprocess.check_output([str(native), "version", "--json"]))
+        arch = info["goarch"]
+        self.assertIn(arch, ("amd64", "arm64"))
+        self.assertEqual((info["goos"], info["source"]), ("linux", "clean"))
+        wrong_arch = "arm64" if arch == "amd64" else "amd64"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pair = root/"happy-pair.abcdefgh"
+            receipt = root/"happy-storage-upgrade.abcdefgh"
+            for child in (pair, receipt):
+                child.mkdir(mode=0o700)
+            active, trash, folder = "f-"+"4"*32, "f-"+"5"*32, "d-"+"6"*32
+            blob, removed = "b-"+"7"*32, "b-"+"8"*32
+            payload, removed_payload = b"owned v9 media bytes", b"original trash bytes"
+            sha, removed_sha = RESTORE["sha"](payload), RESTORE["sha"](removed_payload)
+            binding = dict(store="fs-"+"1"*32, owner="2"*64, epoch="3"*64,
+                           largeMediaProfile="mounted-media-v1")
+            encode = lambda obj: json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode()
+            reg = encode({**binding, "mediaRoot": PAIR.MEDIA})
+            n = "approved.wav"
+            def item(fid, backing, name, contents, digest, trashed):
+                return dict(ownerId=binding["owner"], ownerEpoch=binding["epoch"], blobId=backing,
+                            item=dict(id=fid, name=name, bytes=len(contents), sha256=digest,
+                                      revision=2 if trashed else 1, trashed=trashed))
+            catalog = encode(dict(format="happy-owned-folders-v9",
+                index=dict(schema=1, storeId=binding["store"], generation=5, catalogVersion=0,
+                           records=[item(active, blob, n, payload, sha, False),
+                                    item(trash, removed, "removed.wav", removed_payload, removed_sha, True)],
+                           stages=[], intents=[], receipts=[]),
+                namespace=dict(binding=binding, version=5,
+                               nodes={folder: dict(Parent="root", Name="media", Rev=4),
+                                      "root": dict(Parent="", Name="root", Rev=2)},
+                               files={active: folder, trash: folder}, fileTrashOps=1)))
+            archive_app = ARCHIVE(pair/"app.tgz", [(".", None), ("./state.json", b"{}"),
+                                  ("./"+PAIR.APP_REGISTRATION, reg)])
+            original_image = "sha256:"+"9"*64
+
+            def capture(current_payload=payload, platform=arch, verifier_sha=native_sha, descriptor=True):
+                blobs = [("./private-files-v1/"+removed, removed_payload)]
+                if current_payload is not None:
+                    blobs.insert(0, ("./private-files-v1/"+blob, current_payload))
+                archive_media = ARCHIVE(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
+                    ("./private-files-v1/index.json", catalog), *blobs])
+                manifest = wire(dict(version=1, generation="1"*32, app=archive_app, media=archive_media))
+                save(pair/"manifest.json", manifest)
+                desc = dict(mediaType="application/vnd.oci.image.manifest.v1+json", size=321,
+                            digest="sha256:"+"b"*64, platform=dict(os="linux", architecture=platform))
+                target = {**desc, "digest": "sha256:"+"c"*64}
+                plan = dict(version=2, source="3"*64, project="original", pair=pair.name, image=ID,
+                            originalImage=original_image, manifestSHA256=RESTORE["sha"](manifest),
+                            mountedCatalogSHA256=verifier_sha,
+                            hub=dict(source="docker.io/example/happy@"+original_image, target=SOURCE,
+                                     sourceDescriptor=desc if descriptor else None, targetDescriptor=target),
+                            app=dict(Source=str(root/"old-app")), media=dict(Source=str(root/"old-files")),
+                            applicationIdentity=[1, 2], storageIdentity=[1, 3],
+                            sourceStartedAt="2026-12-01T00:00:00Z", sourceFinishedAt="2026-12-02T00:00:00Z")
+                data = wire(plan)
+                save(receipt/"intent.json", data)
+                return plan, RESTORE["sha"](data)
+
+            plan, stamp = capture()
+            real_run = subprocess.run
+            calls = []
+            def check_only_native(argv, *args, **kwargs):
+                self.assertTrue(argv[0].startswith("/proc/self/fd/"))
+                self.assertIn(tuple(argv[1:]), (("version", "--json"), ("folders-cold-catalog-check",)))
+                calls.append(tuple(argv[1:]))
+                return real_run(argv, *args, **kwargs)
+            def forbidden(*args, **kwargs):
+                self.fail("V9 offline lookup tried credentials, extraction, journal or Docker")
+            def lookup(stamp, options=("--name", n), verifier=str(native), digest=native_sha):
+                output = io.StringIO()
+                flags = [] if verifier is None else [
+                    "--mounted-catalog-verifier", verifier, "--mounted-catalog-verifier-sha256", digest]
+                argv = ["paired-restore-hub.py", "list-known-files", "--upgrade-receipt", str(receipt),
+                        "--intent-sha256", stamp, *flags, *options]
+                with patch("sys.argv", argv), redirect_stdout(output), patch("subprocess.run", check_only_native), \
+                        patch("builtins.input", forbidden), patch.object(PAIR, "stage", forbidden), \
+                        patch.dict(RESTORE["ST"], save_record=forbidden, docker_connection=forbidden):
+                    try:
+                        RESTORE["main"]()
+                    except SystemExit:
+                        self.assertEqual(output.getvalue(), "")
+                        raise
+                return json.loads(output.getvalue())
+
+            wanted = {"status": "restore_known_file_candidates", "files": [
+                {"fileId": active, "name": n, "sha256": sha}]}
+            self.assertEqual(lookup(stamp), wanted)
+            self.assertEqual(calls, [("version", "--json"), ("folders-cold-catalog-check",)])
+            self.assertEqual(lookup(stamp, options=()), wanted)
+            internal = RESTORE["read_mounted_source"](pair, receipt/"intent.json", plan, str(native), native_sha, arch)
+            self.assertEqual(internal["registrationSHA256"], RESTORE["sha"](reg))
+            self.assertEqual(internal["catalogSHA256"], RESTORE["sha"](catalog))
+
+            for capture_args, options in (
+                ({}, {"verifier": None}), ({}, {"digest": "a"*64}), ({}, {"options": ("--name", "removed.wav")}),
+                ({"current_payload": None}, {}), ({"current_payload": b"x"+payload[1:]}, {}),
+                ({"platform": wrong_arch}, {}), ({"descriptor": False}, {}),
+            ):
+                _, current = capture(**capture_args)
+                with self.subTest(capture_args=capture_args, options=options), \
+                        self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                    lookup(current, **options)
+
+            # A replacement symlink is neither the approved pair nor a
+            # permitted archive route, even when it resolves to exact bytes.
+            _, current = capture()
+            sibling = root/"moved-pair"
+            pair.rename(sibling)
+            pair.symlink_to(sibling, target_is_directory=True)
+            with self.assertRaisesRegex(SystemExit, "Backup file list not confirmed"):
+                lookup(current)
+            self.assertEqual({p.name for p in receipt.iterdir()}, {"intent.json"})
+            self.assertEqual({p.name for p in sibling.iterdir()}, {"manifest.json", "app.tgz", "media.tgz"})
+
     def test_exact_verified_pair_yields_only_new_owner_projection_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
