@@ -174,11 +174,13 @@ async function scenario(kind){
   const inboundRequests=[];
   let inboundStarted=false,inboundReceipt;
   const finishStatusFault=kind?.finishStatusFault;
+  const finishRecovery=kind?.finishRecovery;
+  let finishLost=false, releaseFinishRecovery;
   let injectFinishStatusFault=false;
   const changedCallback=kind==="cold-app-callback-changed";
   const replacedFinish=kind==="cold-app-finish-review-replaced";
   const coldConsent=inbound||!!localProbe||savedRestart||kind==="cold-app-consent"||detachedFinish||retiredCancel||
-    changedCallback||replacedFinish||!!finishStatusFault, consentPolls=[];
+    changedCallback||replacedFinish||!!finishStatusFault||!!finishRecovery, consentPolls=[];
   const initialDirectoryCallback="http://127.0.0.1:36217/baidu-callback";
   let directoryCallback=initialDirectoryCallback;
   const authorizeURL=()=>{
@@ -538,6 +540,14 @@ async function scenario(kind){
     case "setup/status":return result(custody?{mode:manualOnly?(kind==="setup-mode-unknown"?"mode-change-unconfirmed":"managed-manual-upload"):"managed-sync",
       directory:true,consent:(modeFixture&&!grant)?"required":coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:modeFixture,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
+      if(finishLost&&finishRecovery){
+        assert.equal(init.headers["X-Happy-Session"],"local-fixture");
+        if(finishRecovery==="new-owner")return result({code:"unauthorized"},401);
+      }
+      if(finishLost&&finishRecovery==="missing"){
+        finishLost=false;
+        throw Error("owned local read was lost");
+      }
       if(importGate){
         const current={available:true,connected:true,authorized:true,folder:setupFolder,
           baiduDisconnectRevision:revisionA,...(importGate.startsWith("plain-")?{}:{directory:true,baiduDirectoryGrant:grantA})};
@@ -951,6 +961,17 @@ async function scenario(kind){
     case "directory/finish":
       assert.ok(coldConsent&&!grant&&awaiting&&callbackReady);
       assert.deepEqual(JSON.parse(init.body),{review:reviewID});
+      if(finishRecovery){
+        finishLost=true;
+        if(finishRecovery!=="pending"){
+          grant=finishRecovery==="replaced"?grantA:reviewID;
+          awaiting=false;
+        }
+        if(finishRecovery==="detached")return new Promise((_,reject)=>{
+          releaseFinishRecovery=()=>reject(Error("owned lost reply after navigation"));
+        });
+        throw Error("owned ambiguous Finish reply");
+      }
       grant=reviewID;
       awaiting=false;
       return result({available:true,authorized:true,connected:true,directory:true,folder:setupFolder,
@@ -3778,6 +3799,37 @@ async function scenario(kind){
     assert.equal(finish.parent.children.some(node=>node.tag==="a"),false,"consumed link is retired");
     assert.equal(button("start"),null);
     assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed"],"callback alone never exchanges or starts");
+    if(finishRecovery){
+      const dispatched=finish.click();
+      if(finishRecovery==="detached"){
+        await tick();
+        assert.equal(typeof releaseFinishRecovery,"function");
+        const reads=traces.length;
+        pane.remove();
+        releaseFinishRecovery();
+        await dispatched;
+        assert.equal(traces.length,reads,"a detached operation cannot perform readback");
+        return;
+      }
+      await dispatched;
+      assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
+      const status=feedback;
+      if(finishRecovery==="accepted")assert.match(status?.textContent??"",/已确认.*原.*授权/);
+      else {
+        assert.match(status?.textContent??"",/无法确认.*原.*授权/);
+        const check=control("finish-check");
+        assert.ok(check?.isConnected);
+        await finish.listeners.click();
+        if(finishRecovery==="missing"){
+          await check.click();
+          const result=feedback;
+          assert.match(result?.textContent??"",/已确认.*原.*授权/);
+        }
+        assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
+      }
+      assert.deepEqual(unexpected,[]);
+      return;
+    }
     if(finishStatusFault){
       injectFinishStatusFault=true;
       await finish.click();
@@ -5224,4 +5276,8 @@ for(const mode of ["ack","lost","unknown"]) test("Baidu in-app mode requires fre
 
 for(const finishStatusFault of ["redirect","ready","retired","connected","unavailable"]){
   test("Baidu cold Finish rejects inconsistent readiness: "+finishStatusFault,()=>scenario({finishStatusFault}));
+}
+
+for(const finishRecovery of ["accepted","replaced","pending","missing","new-owner","detached"]){
+  test("Baidu exact Finish receipt after loss: "+finishRecovery,()=>scenario({finishRecovery}));
 }

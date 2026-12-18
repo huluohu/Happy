@@ -2861,6 +2861,7 @@
       });
     };
     let setupRequest = 0, baiduConsentNotice = "";
+    const dispatchedBaiduReviews=new Set();
     let displayedBaiduUpload=null, displayedColdPair=null, reloadBaiduActions=null;
     const coldPairScope=s=>s?.available===true&&s.directory===true&&s.connected===false&&
       !s.authorized&&!s.awaiting&&!s.baiduDirectoryGrant&&!s.baiduDirectoryReview&&!s.baiduUpload&&
@@ -3220,13 +3221,50 @@
             const consent=add(actions,"p");
             consent.setAttribute("role","status");
             consent.dataset.baiduDirectoryStatus="";
-            let finishing=false;
+            let finishing=false, sent=dispatchedBaiduReviews.has(review), reconciling=false, check=null;
             const finish=add(actions,"button",t("baiduDirectoryFinish"));
             finish.type="button";
             finish.dataset.baiduDirectoryFinish="";
             const ownsConsentControl=()=>paintID===paintRequest&&finish.isConnected;
+            const exactFinish=(reply,current)=>reply.status===200&&!reply.redirected&&
+              current?.available===true&&current.directory===true&&current.connected===true&&current.authorized===true&&
+              (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
+              current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===review&&
+              current.folder===s.folder&&current.baiduDirectoryCallback===s.baiduDirectoryCallback;
+            const confirmOriginal=async current=>{
+              report(t("baiduDirectoryFinishConfirmed"));
+              await paint(null,current);
+            };
+            const checkOriginal=async()=>{
+              if(!ownsConsentControl()||!sent||reconciling||document.hidden)return;
+              reconciling=true;
+              try{
+                // Only the local status route accepts our original session stamp.
+                // It never exchanges the callback code again.
+                const reply=await req(provider,"status");
+                const current=await reply.json();
+                if(!ownsConsentControl())return;
+                if(exactFinish(reply,current)){
+                  await confirmOriginal(current);
+                  return;
+                }
+              }catch{ /* Keep the original exchange unconfirmed. */ }
+              finally{reconciling=false;}
+              if(!ownsConsentControl())return;
+              showUnknown();
+            };
+            const showUnknown=()=>{
+              consent.textContent=t("baiduDirectoryFinishUnknown");
+              finish.disabled=true;
+              link?.remove();
+              report(consent.textContent);
+              if(!check){
+                check=button(actions,t("baiduDirectoryFinishCheck"),checkOriginal);
+                check.dataset.baiduDirectoryFinishCheck="";
+              }
+            };
             finish.addEventListener("click",async()=>{
-              if(!ownsConsentControl()||finishing||finish.disabled)return;
+              if(!ownsConsentControl()||finishing||sent||finish.disabled)return;
               finishing=true;
               finish.disabled=true;
               cancel.disabled=true;
@@ -3250,9 +3288,24 @@
                   else if(!current.connected)report(t("baiduDirectoryWaiting"));
                   return;
                 }
-                await req(provider,"directory/finish",{review});
-              } catch {if(ownsConsentControl())report(t("fail"));}
-              finally {if(ownsConsentControl())await paint();}
+                sent=true;
+                dispatchedBaiduReviews.add(review);
+                const reply=await req(provider,"directory/finish",{review});
+                const outcome=await reply.json();
+                if(!ownsConsentControl())return;
+                if(exactFinish(reply,outcome))await confirmOriginal(outcome);
+                else await checkOriginal();
+              } catch {
+                if(ownsConsentControl()){
+                  if(sent)await checkOriginal();
+                  else report(t("fail"));
+                }
+              } finally {
+                if(ownsConsentControl()){
+                  if(!sent)await paint();
+                  else {finishing=false;cancel.disabled=false;}
+                }
+              }
             });
             const showConsent=(ready,available=true)=>{
               const message=t(!available?"baiduSetupUnavailable":ready?"baiduDirectoryReady":"baiduDirectoryWaiting");
@@ -3260,7 +3313,8 @@
               finish.disabled=!ready;
               if(ready)link?.remove();
             };
-            showConsent(s.ready===true);
+            if(sent)showUnknown();
+            else showConsent(s.ready===true);
             const cancel=button(actions,t("baiduDirectoryCancel"),async()=>{
               if(!ownsConsentControl()||!cancel.isConnected||finishing)return;
               finishing=true;
@@ -3272,7 +3326,7 @@
                 if(ownsConsentControl())throw error;
               } finally{if(ownsConsentControl())await paint();}
             });
-            const pending=()=>paintID===paintRequest&&finish.isConnected&&!finishing;
+            const pending=()=>paintID===paintRequest&&finish.isConnected&&!finishing&&!sent;
             const checkConsent=async()=>{
               if(!pending())return;
               if(!document.hidden){

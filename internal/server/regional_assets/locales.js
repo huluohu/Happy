@@ -79,6 +79,13 @@ translations["lzh-Hant"].push("百度之回報已至，請確認而聯；尚未�
 translations.en.push("Baidu returned authorization. Confirm to finish connecting. Netdisk is not connected yet.");
 translations.fr.push("Baidu a renvoyé l’autorisation. Confirmez pour terminer la connexion. Le disque n’est pas encore connecté.");
 translations.eo.push("Baidu redonis la rajtigon. Konfirmu por fini la konekton. La nubdisko ankoraŭ ne estas konektita.");
+keys.push("baiduDirectoryFinishConfirmed","baiduDirectoryFinishUnknown","baiduDirectoryFinishCheck");
+translations["zh-Hans"].push("已确认完成原百度目录授权。","无法确认原百度目录授权是否完成。请只检查连接状态，不要重复提交。","仅检查连接状态");
+translations["zh-Hant"].push("已確認完成原百度目錄授權。","無法確認原百度目錄授權是否完成。請只檢查連線狀態，不要重複提交。","僅檢查連線狀態");
+translations["lzh-Hant"].push("原百度目錄之授權已驗。","原百度目錄之授權未明。惟驗連線，勿復送。","惟驗連線");
+translations.en.push("The original Baidu folder authorization is confirmed.","Could not confirm the original Baidu folder authorization. Check the connection without submitting again.","Check connection only");
+translations.fr.push("L’autorisation initiale du dossier Baidu est confirmée.","Impossible de confirmer l’autorisation initiale du dossier Baidu. Vérifiez la connexion sans renvoyer la demande.","Vérifier la connexion uniquement");
+translations.eo.push("La origina rajtigo de la Baidu-dosierujo estas konfirmita.","Ne eblis konfirmi la originan rajtigon de la Baidu-dosierujo. Kontrolu la konekton sen resendi la peton.","Nur kontroli la konekton");
 keys.push("baiduDirectoryCancel","baiduDirectoryCancelled","baiduDirectoryEnded");
 translations["zh-Hans"].push("取消此次授权","已取消此次授权，未连接百度网盘。","此次授权已结束，未连接百度网盘。请重新准备目录授权。");
 translations["zh-Hant"].push("取消此次授權","已取消此次授權，未連線至百度網盤。","此次授權已結束，未連線至百度網盤。請重新準備資料夾授權。");
