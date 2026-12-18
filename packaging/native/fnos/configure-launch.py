@@ -1492,7 +1492,10 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 request = dict(draft, action=action, archive=archive, priorReviewSHA256=prior_pin,
                                priorApprovalSHA256=approval_pin, separateWritableMounts=True)
                 p.need(confirm(request), "upgrade approval cancelled")
-                p.need(proposal(files, lock, pin, require_exec=True) == draft, "installed inputs changed")
+                # Keep the approved executable and installed helpers held
+                # until the stopped approval is published and read back.
+                p.need(proposal(files, lock, pin, require_exec=True, verification=(stack, edges, launch)) == draft,
+                       "installed inputs changed")
                 p.need(stopped_in_app(edges, state), "package status changed")
                 p.need(approval_mounts(stack, edges, review["roots"], uid, registered) == original,
                        "retained storage mounts changed")

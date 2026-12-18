@@ -270,9 +270,10 @@ class FinishRevocation(unittest.TestCase):
     def test_withdraw_only_interrupted_upgrade_review(self):
         self.exercise_retained_upgrade(True)
 
-    def test_unregistered_upgrade_rechecks_mounts_at_approval_publication_and_readback(self):
-        for when in ("stable", "before", "after"):
-            with self.subTest(when=when), self.installed() as (setup, main, args, cfg, files):
+    def test_unregistered_upgrade_rechecks_mounts_and_helpers_at_approval_publication_and_readback(self):
+        for when, fault in (("stable", None), ("before", "mount"), ("after", "mount"),
+                            ("before", "helper"), ("after", "helper"), ("before", "same-helper")):
+            with self.subTest(when=when, fault=fault), self.installed() as (setup, main, args, cfg, files):
                 ns = setup.__globals__
                 p = ns["p"]
                 old = setup("approve", *args)
@@ -296,38 +297,53 @@ class FinishRevocation(unittest.TestCase):
                 self.assertEqual(main("upgrade_callback"), 0)
                 approval = cfg / ns["APPROVAL"]
                 changed = False
+                helper = exe.parents[1] / "libexec/owned-worker.py"
+                original_helper = helper.read_bytes()
+                replacement = (original_helper + b"\n# owned fixture change\n"
+                               if fault == "helper" else original_helper)
+                helper_identity = helper.stat()
                 retained, write_new, fsync = ns["retained_mounts"], ns["write_new"], os.fsync
 
                 def observe(*a, **kw):
                     def identity(fd):
                         if os.path.samestat(os.fstat(fd), files.stat()):
-                            return b"replacement" if changed else b"original-files"
+                            return b"replacement" if changed and fault == "mount" else b"original-files"
                         return b"original-app"
                     with patch.object(p, "fd_mount_id", identity):
                         return retained(*a, **kw)
 
-                def publish(directory, name, raw, **options):
+                def change():
                     nonlocal changed
+                    if changed:
+                        return
+                    changed = True
+                    if fault in ("helper", "same-helper"):
+                        incoming = helper.with_name("owned-replacement")
+                        incoming.write_bytes(replacement)
+                        incoming.chmod(0o644)
+                        incoming.replace(helper)
+
+                def publish(directory, name, raw, **options):
                     if name != approval.name:
                         return write_new(directory, name, raw, **options)
 
                     def synced(fd):
-                        nonlocal changed
                         fsync(fd)
                         if when == "before":
-                            changed = True
+                            change()
 
                     with patch("os.fsync", side_effect=synced):
                         result = write_new(directory, name, raw, **options)
                     if when == "after":
-                        changed = True
+                        change()
                     return result
 
                 with patch.dict(ns, retained_mounts=observe, write_new=publish):
                     if when == "stable":
                         self.assertTrue(setup("approve-upgrade", *args)["enabled"])
                     else:
-                        with self.assertRaisesRegex(ValueError, "mounts changed"):
+                        reason = "mounts changed" if fault == "mount" else "changed"
+                        with self.assertRaisesRegex(ValueError, reason):
                             setup("approve-upgrade", *args)
                 self.assertEqual(approval.exists(), when != "before")
                 if approval.exists():
@@ -336,6 +352,9 @@ class FinishRevocation(unittest.TestCase):
                 self.assertEqual(list(cfg.glob(".happy-setup-*")), [])
                 self.assertEqual({f.name: f.read_bytes() for f in (cfg / archive).iterdir()}, saved)
                 self.assertEqual(user_file.read_bytes(), b"same user bytes")
+                if fault in ("helper", "same-helper"):
+                    self.assertEqual(helper.read_bytes(), replacement)
+                    self.assertFalse(os.path.samestat(helper_identity, helper.stat()))
                 self.assertEqual(main("status"), 3)
 
     def test_failed_handoff_cannot_regrant_the_archived_approval(self):
