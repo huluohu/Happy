@@ -401,3 +401,166 @@ func TestMCPGrantDeadlinesUseFirstClockBoundary(t *testing.T) {
 		t.Fatal("an MCP grant must stop as soon as either deadline is reached")
 	}
 }
+
+func TestMCPRegrantRefusesWhenExactSourceLeavesRetentionBeforeConfirmation(t *testing.T) {
+	g, owner := mcpIssuedFixture(t)
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	g.mu.Lock()
+	start := g.now()
+	now := start
+	g.now = func() time.Time { return now }
+	g.mu.Unlock()
+	move := func(offset time.Duration) {
+		g.mu.Lock()
+		now = start.Add(offset)
+		g.mu.Unlock()
+	}
+
+	req := MCPGrantRequest{Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: 60}
+	plan, err := g.PreviewMCPGrant(owner, req, audience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := g.ExecuteMCPGrant(owner, plan.ID, "mcp-live-source-issue", audience)
+	if err != nil || original.Secret == nil {
+		t.Fatal("original grant not issued", err)
+	}
+	req.SourceGrantID = original.Receipt.GrantID
+	if _, err := g.PreviewMCPGrant(owner, req, audience); err == nil || err.Error() != "mcp_invalidated" {
+		t.Fatal("active source became regrantable", err)
+	}
+	if _, err := g.RevokeMCPGrant(owner, req.SourceGrantID, "mcp-live-source-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.PreviewMCPGrant(owner, req, "http://127.0.0.1:19988/api/mcp/read"); err == nil || err.Error() != "mcp_invalidated" {
+		t.Fatal("new audience was accepted for the old grant", err)
+	}
+	move(15*time.Minute - time.Second)
+	review, err := g.PreviewMCPGrant(owner, req, audience)
+	if err != nil || review.SourceGrantID != req.SourceGrantID {
+		t.Fatal("retained exact ended scope not reviewable", err)
+	}
+	move(15*time.Minute + time.Second)
+	if !now.Before(review.Expires) {
+		t.Fatal("fixture must preserve the fresh review window")
+	}
+	result, err := g.ExecuteMCPGrant(owner, review.ID, "mcp-live-source-replace", audience)
+	if err == nil || err.Error() != "mcp_invalidated" || result.Secret != nil {
+		t.Fatal("confirmation after original scope disappeared must refuse", err)
+	}
+	result, err = g.ExecuteMCPGrant(owner, review.ID, "mcp-live-source-replace", audience)
+	if err == nil || err.Error() != "plan_missing" || result.Secret != nil {
+		t.Fatal("retired review remained executable", err)
+	}
+}
+
+func mcpEndedSourceFixture(t *testing.T) (*Gateway, Principal, MCPGrantRequest, string) {
+	t.Helper()
+	g, owner := mcpIssuedFixture(t)
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	req := MCPGrantRequest{Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: 60}
+	plan, err := g.PreviewMCPGrant(owner, req, audience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := g.ExecuteMCPGrant(owner, plan.ID, "mcp-reservation-original", audience)
+	if err != nil || issued.Secret == nil {
+		t.Fatal("original grant", err)
+	}
+	token := issued.Secret.Take()
+	if _, err := g.RevokeMCPGrant(owner, issued.Receipt.GrantID, "mcp-reservation-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	req.SourceGrantID = issued.Receipt.GrantID
+	return g, owner, req, token
+}
+
+func TestMCPRegrantReservesOneReviewAndConsumesOnFirstConfirmation(t *testing.T) {
+	g, owner, req, oldToken := mcpEndedSourceFixture(t)
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	type previewResult struct {
+		plan MCPGrantPlan
+		err  error
+	}
+	start := make(chan struct{})
+	previews := make(chan previewResult, 2)
+	for range 2 {
+		go func() {
+			<-start
+			plan, err := g.PreviewMCPGrant(owner, req, audience)
+			previews <- previewResult{plan, err}
+		}()
+	}
+	close(start)
+	first, denied := <-previews, <-previews
+	if first.err != nil {
+		first, denied = denied, first
+	}
+	if first.err != nil || denied.err == nil || denied.err.Error() != "mcp_invalidated" || denied.plan.ID != "" {
+		t.Fatal("two live reviews for one original source", first.err, denied.err)
+	}
+	if err := g.CancelMCPGrant(owner, first.plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := g.PreviewMCPGrant(owner, req, audience)
+	if err != nil || second.ID == first.plan.ID {
+		t.Fatal("cancel did not release the unused reservation", err)
+	}
+	if old, err := g.ExecuteMCPGrant(owner, first.plan.ID, "mcp-cancelled-regrant", audience); err == nil || old.Secret != nil {
+		t.Fatal("cancelled old plan minted a credential", err)
+	}
+
+	type outcome struct {
+		grant MCPGrantOutcome
+		err   error
+	}
+	start = make(chan struct{})
+	confirmations := make(chan outcome, 2)
+	for _, key := range []string{"mcp-confirm-one", "mcp-confirm-two"} {
+		go func() {
+			<-start
+			grant, err := g.ExecuteMCPGrant(owner, second.ID, key, audience)
+			confirmations <- outcome{grant, err}
+		}()
+	}
+	close(start)
+	winner, loser := <-confirmations, <-confirmations
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	if winner.err != nil || winner.grant.Secret == nil || loser.err == nil || loser.grant.Secret != nil {
+		t.Fatal("confirmation did not mint exactly one distinct replacement", winner.err, loser.err)
+	}
+	if _, err := g.PreviewMCPGrant(owner, req, audience); err == nil {
+		t.Fatal("consumed source admitted another review")
+	}
+	if _, err := g.ReadMCPGrant(context.Background(), oldToken, audience); err == nil {
+		t.Fatal("old credential became usable")
+	}
+}
+
+func TestMCPRegrantUncertainSaveConsumesOriginalSource(t *testing.T) {
+	g, owner, req, _ := mcpEndedSourceFixture(t)
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	plan, err := g.PreviewMCPGrant(owner, req, audience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.writer = mcpFaultWriter{base: g.writer, after: true}
+	g.mu.Unlock()
+	out, err := g.ExecuteMCPGrant(owner, plan.ID, "mcp-regrant-unknown", audience)
+	if err == nil || err.Error() != "outcome_unknown" || out.Secret != nil {
+		t.Fatal("uncertain replacement returned a bearer", err)
+	}
+	g.mu.Lock()
+	source := g.mcp.grants[req.SourceGrantID]
+	spent := source != nil && source.view.ReplacementStarted && source.pendingReplacement == ""
+	g.mu.Unlock()
+	if !spent {
+		t.Fatal("uncertain replacement did not consume the original")
+	}
+	if _, err := g.PreviewMCPGrant(owner, req, audience); err == nil {
+		t.Fatal("uncertain replacement reopened issuing authority")
+	}
+}

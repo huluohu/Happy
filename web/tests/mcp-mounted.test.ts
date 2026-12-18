@@ -24,7 +24,7 @@ function setup(opts: any = {}) {
     id,
     operation: "mcp.grant.create",
     configVersion: 4,
-    names: ["alpha"],
+    names: opts.planNames ?? ["alpha"],
     ttlSeconds: 300,
     audience: "http://127.0.0.1:16666/api/mcp/read",
     expires: "2099-01-01T00:00:00Z",
@@ -110,7 +110,9 @@ function setup(opts: any = {}) {
         opts.secondCredential && issuedCount === 1
           ? { ...plan, id: "1".repeat(48) }
           : plan;
-      return activePlan;
+      return body.sourceGrantId
+        ? { ...activePlan, sourceGrantId: body.sourceGrantId }
+        : activePlan;
     }
     if (action === "cancel") {
       if (opts.cancelFailure) throw Error("cancel response lost");
@@ -1793,4 +1795,101 @@ test("resuming the owner window with unverified authority scrubs without publish
   assert.ok(!text(x).includes(mcpMessages.en.credentialRetired));
   assert.equal(x.calls.length, calls);
   assert.deepEqual(x.copied, []);
+});
+
+test("a terminal native grant can start a new exact-scope review without minting or expanding it", async (t) => {
+  const original = {
+    id: "7".repeat(48),
+    planId: "8".repeat(48),
+    configVersion: 4,
+    names: ["alpha", "beta"],
+    expires: expiry,
+    status: "revoked",
+  };
+  for (const ending of [
+    "current",
+    "scope-changed",
+    "disappeared",
+    "new-process",
+  ] as const) {
+    await t.test(ending, async (t) => {
+      const x = setup({ items: [original], planNames: ["alpha", "beta"] });
+      t.after(() => x.mounted.app.unmount());
+      await flush();
+      await click(x.host.id("mcp-review-same-" + original.id));
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list", "preview"],
+      );
+      assert.deepEqual(JSON.parse(JSON.stringify(x.calls.at(-1)?.body)), {
+        version: 4,
+        names: original.names,
+        ttlSeconds: 300,
+        sourceGrantId: original.id,
+      });
+      assert.equal(x.recoveries.length, 0);
+      assert.ok(!text(x).includes(x.credential.token));
+      assert.ok(x.host.id("mcp-review"));
+      if (ending === "scope-changed")
+        x.setItems([{ ...original, names: ["alpha"] }]);
+      if (ending === "disappeared") x.setItems([]);
+      if (ending === "new-process") x.setPID("6".repeat(48));
+      await execute(x);
+      const mutation = x.calls.filter((c) => c.action === "execute");
+      if (ending === "current") {
+        assert.equal(mutation.length, 1);
+        assert.equal(mutation[0].body.planId, x.plan.id);
+        assert.notEqual(mutation[0].body.planId, original.planId);
+        assert.ok(text(x).includes(x.credential.token));
+      } else {
+        assert.deepEqual(mutation, []);
+        assert.ok(!text(x).includes(x.credential.token));
+      }
+      assert.equal(x.calls.filter((c) => c.action === "revoke").length, 0);
+    });
+  }
+});
+
+test("only exact current terminal service rows offer a same-scope review", async (t) => {
+  const original = {
+    id: "7".repeat(48),
+    planId: "8".repeat(48),
+    configVersion: 4,
+    names: ["alpha"],
+    expires: expiry,
+  };
+  for (const [name, input, visible] of [
+    ["active", { ...original, status: "active" }, false],
+    ["expired", { ...original, status: "expired" }, true],
+    ["invalidated", { ...original, status: "invalidated" }, false],
+    [
+      "spent source",
+      { ...original, status: "revoked", replacementStarted: true },
+      false,
+    ],
+    [
+      "old configuration",
+      { ...original, status: "revoked", configVersion: 3 },
+      false,
+    ],
+    [
+      "missing service",
+      { ...original, status: "revoked", names: ["gamma"] },
+      false,
+    ],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const x = setup({ items: [input] });
+      t.after(() => x.mounted.app.unmount());
+      await flush();
+      const action = x.host
+        .nodes()
+        .find((n) => n.props.id === "mcp-review-same-" + original.id);
+      assert.equal(!!action, visible);
+      assert.deepEqual(
+        x.calls.map((c) => c.action),
+        ["list"],
+      );
+    });
+  }
 });

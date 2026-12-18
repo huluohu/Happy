@@ -11,6 +11,7 @@ export interface MCPGrant {
   expires: string;
   configVersion: number;
   status: "active" | "revoked" | "expired" | "invalidated";
+  replacementStarted?: true;
 }
 export interface MCPList {
   processId: string;
@@ -29,6 +30,7 @@ export interface MCPPlan {
   audience: string;
   expires: string;
   grantExpires: string;
+  sourceGrantId?: string;
 }
 export interface MCPReceipt {
   id: string;
@@ -131,20 +133,20 @@ export function validMCPCredential(v: unknown): v is MCPCredential {
   }
 }
 export function decodeMCPGrant(value: unknown): MCPGrant {
-  const v = mcpObject(value, [
-    "id",
-    "planId",
-    "names",
-    "expires",
-    "configVersion",
-    "status",
-  ]);
+  const v = mcpObject(
+    value,
+    ["id", "planId", "names", "expires", "configVersion", "status"],
+    ["replacementStarted"],
+  );
   if (
     !id(v.id) ||
     !id(v.planId) ||
     !names(v.names) ||
     !instant(v.expires) ||
     !version(v.configVersion) ||
+    (Object.hasOwn(v, "replacementStarted") &&
+      (v.replacementStarted !== true ||
+        (v.status !== "expired" && v.status !== "revoked"))) ||
     !["active", "revoked", "expired", "invalidated"].includes(
       v.status as string,
     )
@@ -157,6 +159,9 @@ export function decodeMCPGrant(value: unknown): MCPGrant {
     expires: v.expires,
     configVersion: v.configVersion,
     status: v.status as MCPGrant["status"],
+    ...(v.replacementStarted === true
+      ? { replacementStarted: true as const }
+      : {}),
   };
 }
 export function decodeMCPList(value: unknown): MCPList {
@@ -204,18 +209,23 @@ export function decodeMCPList(value: unknown): MCPList {
   };
 }
 export function decodeMCPPlan(value: unknown): MCPPlan {
-  const v = mcpObject(value, [
-    "id",
-    "operation",
-    "configVersion",
-    "names",
-    "ttlSeconds",
-    "audience",
-    "expires",
-    "grantExpires",
-  ]);
+  const v = mcpObject(
+    value,
+    [
+      "id",
+      "operation",
+      "configVersion",
+      "names",
+      "ttlSeconds",
+      "audience",
+      "expires",
+      "grantExpires",
+    ],
+    ["sourceGrantId"],
+  );
   if (
     !id(v.id) ||
+    (Object.hasOwn(v, "sourceGrantId") && !id(v.sourceGrantId)) ||
     v.operation !== "mcp.grant.create" ||
     !version(v.configVersion) ||
     !names(v.names) ||
@@ -238,6 +248,7 @@ export function decodeMCPPlan(value: unknown): MCPPlan {
     audience: v.audience,
     expires: v.expires,
     grantExpires: v.grantExpires,
+    ...(id(v.sourceGrantId) ? { sourceGrantId: v.sourceGrantId } : {}),
   };
 }
 export function decodeMCPReceipt(value: unknown): MCPReceipt {
@@ -334,9 +345,14 @@ export function validateMCPRequest(action: MCPAction, value: unknown): void {
     return;
   }
   if (action === "preview") {
-    const v = mcpObject(value, ["version", "names", "ttlSeconds"]);
+    const v = mcpObject(
+      value,
+      ["version", "names", "ttlSeconds"],
+      ["sourceGrantId"],
+    );
     if (
       !version(v.version) ||
+      (Object.hasOwn(v, "sourceGrantId") && !id(v.sourceGrantId)) ||
       !names(v.names) ||
       typeof v.ttlSeconds !== "number" ||
       !Number.isInteger(v.ttlSeconds) ||

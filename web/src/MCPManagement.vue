@@ -124,6 +124,10 @@ const credentialActions = computed(() => {
     discard: () => (same() ? discard() : undefined),
   };
 });
+const sameScopeReview = shallowRef<{
+  planId: string;
+  original: MCPGrant;
+} | null>(null);
 const renderedReview = ref(0);
 const reviewActions = computed(() => {
   const epoch = renderedReview.value;
@@ -239,15 +243,19 @@ const noCredentialNotice = computed(() => {
     : "noCredential";
 });
 const names = computed(() => props.state.services.map((s) => s.name).sort());
+const validTTL = computed(
+  () =>
+    /^\d+$/.test(ttl.value) &&
+    Number(ttl.value) >= 60 &&
+    Number(ttl.value) <= 600,
+);
 const invalid = computed(
   () =>
     !selected.value.length ||
     selected.value.length > 32 ||
     new Set(selected.value).size !== selected.value.length ||
     selected.value.some((s) => !names.value.includes(s)) ||
-    !/^\d+$/.test(ttl.value) ||
-    Number(ttl.value) < 60 ||
-    Number(ttl.value) > 600,
+    !validTTL.value,
 );
 // The native inventory can advance before the management state is refreshed.
 // In that interval it is neither this configuration's scope nor risk evidence.
@@ -473,6 +481,7 @@ async function read() {
   // A manual refresh supersedes the prior observation even when a
   // concurrent owner state read makes its replacement unusable.
   list.value = null;
+  sameScopeReview.value = null;
   approval.invalidate();
   reduction.invalidate();
   reading.value = true;
@@ -511,14 +520,30 @@ function choose(name: string, event: Event) {
     ? [...selected.value, name].sort()
     : selected.value.filter((n) => n !== name);
 }
-async function preview() {
-  if (held.value || approval.review || approval.revokeGrant) return;
+function sameScopeAvailable(item: MCPGrant) {
+  return (
+    (item.status === "expired" || item.status === "revoked") &&
+    !item.replacementStarted &&
+    scopedInventory.value?.available === true &&
+    scopedInventory.value.items.includes(item) &&
+    item.configVersion === props.context.configVersion &&
+    item.names.every((name) => names.value.includes(name))
+  );
+}
+async function preview(source?: MCPGrant) {
+  if (
+    held.value ||
+    approval.review ||
+    approval.revokeGrant ||
+    (source && !sameScopeAvailable(source))
+  )
+    return;
   tried.value = true;
-  if (invalid.value) {
+  if (source ? !validTTL.value : invalid.value) {
     await nextTick();
     document
       .getElementById(
-        !selected.value.length || selected.value.length > 32
+        !source && (!selected.value.length || selected.value.length > 32)
           ? "mcp-services"
           : "mcp-ttl",
       )
@@ -532,13 +557,18 @@ async function preview() {
   error.value = false;
   notice.value = "";
   emit("pending", true);
-  const wanted = [...selected.value].sort(),
+  const wanted = [...(source ? source.names : selected.value)].sort(),
     seconds = Number(ttl.value);
   try {
     const plan = decodeMCPPlan(
       await invoke(
         "preview",
-        { version: s.c.configVersion, names: wanted, ttlSeconds: seconds },
+        {
+          version: s.c.configVersion,
+          names: wanted,
+          ttlSeconds: seconds,
+          ...(source ? { sourceGrantId: source.id } : {}),
+        },
         s,
       ),
     );
@@ -546,6 +576,7 @@ async function preview() {
     if (
       plan.configVersion !== s.c.configVersion ||
       plan.ttlSeconds !== seconds ||
+      plan.sourceGrantId !== source?.id ||
       JSON.stringify(plan.names) !== JSON.stringify(wanted)
     )
       throw Error("mcp_invalid_response");
@@ -560,6 +591,9 @@ async function preview() {
       return;
     }
     approval.preview(plan);
+    sameScopeReview.value = source
+      ? { planId: plan.id, original: source }
+      : null;
     renderedReview.value++;
     await nextTick();
     if (valid(s) && focusEpoch === epoch)
@@ -619,6 +653,7 @@ async function cancel() {
   // acknowledge cleanup. Never reveal a withheld credential past its expiry.
   retireElapsedCredential();
   target.invalidate();
+  if (target === approval) sameScopeReview.value = null;
   emit("pending", true);
   try {
     if (plan) await invoke("cancel", { planId: plan.id }, s);
@@ -683,6 +718,10 @@ async function execute() {
     l = lease(),
     plan = target.review,
     grant = target.revokeGrant,
+    source =
+      plan?.id === sameScopeReview.value?.planId
+        ? sameScopeReview.value?.original
+        : null,
     process = list.value.processId,
     credentialLease = secretGeneration,
     key = crypto.randomUUID().replaceAll("-", "");
@@ -705,6 +744,7 @@ async function execute() {
     )
       throw Error("authentication_superseded");
     target.dispatch(key, process);
+    if (plan) sameScopeReview.value = null;
     // The active row was observed before this revoke. Once dispatched it
     // cannot answer a later service lookup, even if the receipt is lost.
     if (grant) {
@@ -744,6 +784,12 @@ async function execute() {
         fresh.configVersion !== s.c.configVersion ||
         (plan &&
           mcpNanoseconds(fresh.observedAt) >= mcpNanoseconds(plan.expires)) ||
+        (plan?.sourceGrantId &&
+          (!source ||
+            source.id !== plan.sourceGrantId ||
+            !fresh.items.some(
+              (row) => JSON.stringify(row) === JSON.stringify(source),
+            ))) ||
         (grant &&
           (reviewed?.status !== "active" ||
             JSON.stringify(reviewed) !== JSON.stringify(grant)))
@@ -982,6 +1028,7 @@ watch(
     generation++;
     clearSecret();
     confirmed.value = null;
+    sameScopeReview.value = null;
     approval.invalidate();
     reduction.invalidate();
     list.value = null;
@@ -1009,6 +1056,7 @@ watch(
   (value) => {
     if (value) {
       reviewGeneration++;
+      sameScopeReview.value = null;
       approval.invalidate();
       reduction.invalidate();
       clearSecret();
@@ -1091,7 +1139,7 @@ onUnmounted(() => {
       <form
         v-if="scopedInventory?.available"
         novalidate
-        @submit.prevent="preview"
+        @submit.prevent="preview()"
       >
         <fieldset
           :disabled="held || approval.canExecute || reduction.canExecute"
@@ -1358,7 +1406,7 @@ onUnmounted(() => {
               <th>{{ copy.names }}</th>
               <th>{{ t("status") }}</th>
               <th>{{ copy.grantExpiry }}</th>
-              <th>{{ copy.revoke }}</th>
+              <th>{{ t("action") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -1385,6 +1433,14 @@ onUnmounted(() => {
                   @click="prepareRevoke(item)"
                 >
                   {{ copy.revoke }}
+                </button>
+                <button
+                  v-if="sameScopeAvailable(item)"
+                  :id="'mcp-review-same-' + item.id"
+                  :disabled="held || reviewer.canExecute"
+                  @click="preview(item)"
+                >
+                  {{ copy.sameScopeReview }}
                 </button>
               </td>
             </tr>

@@ -18,6 +18,7 @@ const en = {
   endpoint: "Local endpoint",
   grantExpiry: "Access expires",
   revoke: "Revoke access",
+  sameScopeReview: "Review new grant for this scope",
   revokeReview:
     "Revoke this exact grant. Access is denied even if saving its audit later fails; an uncertain audit is not a confirmed success.",
   grantId: "Grant ID",
@@ -93,6 +94,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     endpoint: "本机端点",
     grantExpiry: "访问到期时间",
     revoke: "撤销访问",
+    sameScopeReview: "按原范围审阅新授权",
     revokeReview:
       "撤销这一项授权。即使随后保存审计失败，访问也会被拒绝；审计不确定不等于已确认成功。",
     grantId: "授权 ID",
@@ -159,6 +161,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     endpoint: "本機端點",
     grantExpiry: "存取到期時間",
     revoke: "撤銷存取",
+    sameScopeReview: "按原範圍審閱新授權",
     revokeReview:
       "撤銷此項授權。即使後續儲存稽核失敗，存取仍被拒絕；稽核未確認並非成功。",
     grantId: "授權 ID",
@@ -225,6 +228,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     endpoint: "本機端點",
     grantExpiry: "權限止時",
     revoke: "撤權",
+    sameScopeReview: "依原界更審新授",
     revokeReview: "撤此一權。縱稽核存證失敗，亦拒存取；未確之稽核不得稱成。",
     grantId: "授權之識",
     credential: "僅示一次之憑證",
@@ -290,6 +294,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     endpoint: "Point d’accès local",
     grantExpiry: "Expiration de l’accès",
     revoke: "Révoquer l’accès",
+    sameScopeReview: "Examiner une nouvelle autorisation de même portée",
     revokeReview:
       "Révoquez cette autorisation précise. L’accès est refusé même si l’enregistrement de l’audit échoue ; un audit incertain n’est pas une réussite confirmée.",
     grantId: "Identifiant de l’autorisation",
@@ -365,6 +370,7 @@ export const mcpMessages: Record<Locale, Copy> = {
     endpoint: "Loka finpunkto",
     grantExpiry: "Aliro eksvalidiĝas",
     revoke: "Revoki aliron",
+    sameScopeReview: "Revizii novan permeson por la sama amplekso",
     revokeReview:
       "Revoku ĉi tiun permeson. Aliro ĉesas eĉ se posta aŭdita konservado malsukcesas; necerta aŭdito ne estas konfirmita sukceso.",
     grantId: "Permesidentigilo",

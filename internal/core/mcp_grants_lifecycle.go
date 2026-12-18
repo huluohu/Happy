@@ -22,18 +22,21 @@ type mcpReview struct {
 	principal       Principal
 	identityVersion uint64
 	specs           []Spec
+	source          *mcpRecord
+	sourceStatus    string
 }
 type mcpRecord struct {
-	retainUntil     time.Time
-	grantDeadline   time.Time
-	view            MCPGrantView
-	principal       Principal
-	identityVersion uint64
-	specs           []Spec
-	audience        string
-	token           [32]byte
-	revokeKey       string
-	revokeReceipt   MCPGrantReceipt
+	retainUntil        time.Time
+	grantDeadline      time.Time
+	view               MCPGrantView
+	principal          Principal
+	identityVersion    uint64
+	specs              []Spec
+	audience           string
+	token              [32]byte
+	pendingReplacement string
+	revokeKey          string
+	revokeReceipt      MCPGrantReceipt
 }
 type mcpReceipt struct {
 	receipt MCPGrantReceipt
@@ -82,7 +85,9 @@ func (s *mcpGrantStore) observeClock(now time.Time) bool {
 	backward := !s.observedWall.IsZero() && wall.Before(s.observedWall)
 	s.observedWall = wall
 	if backward {
-		clear(s.plans)
+		for id := range s.plans {
+			s.dropPlan(id)
+		}
 		for _, record := range s.grants {
 			if record.view.Status == "active" {
 				record.view.Status = "invalidated"
@@ -100,6 +105,14 @@ func mcpBeforeDeadline(now, deadline, wallExpiry time.Time) bool {
 	return now.Before(deadline) && now.UTC().Before(wallExpiry)
 }
 
+// Dropping an unused review releases its reservation, never a started replacement.
+func (s *mcpGrantStore) dropPlan(id string) {
+	if review, ok := s.plans[id]; ok && review.source != nil && review.source.pendingReplacement == id {
+		review.source.pendingReplacement = ""
+	}
+	delete(s.plans, id)
+}
+
 func (g *Gateway) mcpStoreLocked() *mcpGrantStore { return g.mcpStoreAtLocked(g.now()) }
 func (g *Gateway) mcpStoreAtLocked(now time.Time) *mcpGrantStore {
 	if g.mcp == nil {
@@ -108,7 +121,7 @@ func (g *Gateway) mcpStoreAtLocked(now time.Time) *mcpGrantStore {
 	g.mcp.observeClock(now)
 	for id, r := range g.mcp.plans {
 		if !mcpBeforeDeadline(now, r.reviewDeadline, r.plan.Expires) {
-			delete(g.mcp.plans, id)
+			g.mcp.dropPlan(id)
 		}
 	}
 	for id, r := range g.mcp.grants {
@@ -146,6 +159,21 @@ func (g *Gateway) mcpSpecsLocked(names []string) ([]Spec, error) {
 	return out, nil
 }
 func cloneMCPPlan(p MCPGrantPlan) MCPGrantPlan { p.Names = append([]string{}, p.Names...); return p }
+
+// An ended grant is evidence of scope, never an authority or a token source.
+func (g *Gateway) mcpRegrantSourceLocked(record *mcpRecord, p Principal, names []string, specs []Spec, audience string) bool {
+	return record != nil && !record.view.ReplacementStarted &&
+		(record.view.Status == "expired" || record.view.Status == "revoked") &&
+		record.principal.Actor == p.Actor &&
+		record.principal.IdentityEpoch == p.IdentityEpoch &&
+		record.principal.AuthVersion == p.AuthVersion &&
+		record.identityVersion == g.state.Identity.Version() &&
+		record.view.ConfigVersion == g.state.Version &&
+		record.audience == audience &&
+		reflect.DeepEqual(record.view.Names, names) &&
+		reflect.DeepEqual(record.specs, specs)
+}
+
 func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience string) (MCPGrantPlan, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -174,6 +202,16 @@ func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience str
 	}
 	now := g.now()
 	store := g.mcpStoreAtLocked(now)
+	var source *mcpRecord
+	if req.SourceGrantID != "" {
+		source = store.grants[req.SourceGrantID]
+		if !ValidMCPSourceGrantID(req.SourceGrantID) {
+			return MCPGrantPlan{}, fail("invalid_input")
+		}
+		if !g.mcpRegrantSourceLocked(source, p, names, specs, audience) || source.pendingReplacement != "" {
+			return MCPGrantPlan{}, fail("mcp_invalidated")
+		}
+	}
 	if len(store.plans) >= 128 {
 		return MCPGrantPlan{}, fail("mcp_capacity")
 	}
@@ -198,8 +236,13 @@ func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience str
 	if !mcpBeforeDeadline(now, reviewDeadline, reviewExpiry) {
 		return MCPGrantPlan{}, fail("mcp_expired")
 	}
-	plan := MCPGrantPlan{ID: NewID(), Operation: mcpGrantCreateOperation, ConfigVersion: req.Version, Names: names, TTLSeconds: req.TTLSeconds, Audience: audience, Expires: reviewExpiry, GrantExpires: grantExpiry}
-	store.plans[plan.ID] = mcpReview{plan: plan, reviewDeadline: reviewDeadline, grantDeadline: grantDeadline, principal: p, identityVersion: g.state.Identity.Version(), specs: specs}
+	plan := MCPGrantPlan{ID: NewID(), Operation: mcpGrantCreateOperation, ConfigVersion: req.Version, Names: names, TTLSeconds: req.TTLSeconds, Audience: audience, Expires: reviewExpiry, GrantExpires: grantExpiry, SourceGrantID: req.SourceGrantID}
+	review := mcpReview{plan: plan, reviewDeadline: reviewDeadline, grantDeadline: grantDeadline, principal: p, identityVersion: g.state.Identity.Version(), specs: specs, source: source}
+	if source != nil {
+		review.sourceStatus = source.view.Status
+		source.pendingReplacement = plan.ID
+	}
+	store.plans[plan.ID] = review
 	return cloneMCPPlan(plan), nil
 }
 func (g *Gateway) mcpLiveAtLocked(r *mcpRecord, now time.Time) bool {
@@ -282,6 +325,14 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	if e != nil || !reflect.DeepEqual(specs, review.specs) {
 		return MCPGrantOutcome{}, fail("config_conflict")
 	}
+	if review.source != nil {
+		source := store.grants[review.plan.SourceGrantID]
+		if source != review.source || source.pendingReplacement != id || source.view.Status != review.sourceStatus ||
+			!g.mcpRegrantSourceLocked(source, p, review.plan.Names, specs, audience) {
+			store.dropPlan(id)
+			return MCPGrantOutcome{}, fail("mcp_invalidated")
+		}
+	}
 	m := &MCPGrantAudit{GrantID: NewID(), Names: append([]string{}, review.plan.Names...), Expires: review.plan.GrantExpires, ConfigVersion: g.state.Version}
 	next, job := g.mcpNextAuditLocked(p, id, mcpGrantCreateOperation, m)
 	if e = stateCapacity(next); e != nil {
@@ -295,7 +346,12 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	clear(random[:])
 	defer clear(secret)
 	token := sha256.Sum256(secret)
-	delete(store.plans, id)
+	if review.source != nil {
+		// Consume before I/O. Even a lost or uncertain receipt cannot reopen
+		// the original ended grant as a further replacement source.
+		review.source.view.ReplacementStarted = true
+	}
+	store.dropPlan(id)
 	receipt := MCPGrantReceipt{ID: job.ID, PlanID: id, GrantID: m.GrantID, Operation: job.Operation, Status: "succeeded", Expires: m.Expires}
 	if e = g.writer.Save(next); e != nil {
 		g.fence(next)
@@ -337,7 +393,7 @@ func (g *Gateway) CancelMCPGrant(p Principal, id string) error {
 	if r.principal.authority != p.authority {
 		return fail("approval_binding")
 	}
-	delete(s.plans, id)
+	s.dropPlan(id)
 	return nil
 }
 func (g *Gateway) MCPGrantReceipt(p Principal, id, key string) (MCPGrantReceipt, error) {

@@ -11,10 +11,24 @@ const mcpGrantCreateOperation = "mcp.grant.create"
 const mcpGrantRevokeOperation = "mcp.grant.revoke"
 const mcpGrantAuditSchema = 34
 
+// ValidMCPSourceGrantID accepts only the canonical spelling emitted by NewID.
+func ValidMCPSourceGrantID(id string) bool {
+	if len(id) != 48 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if !('0' <= id[i] && id[i] <= '9' || 'a' <= id[i] && id[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 type MCPGrantRequest struct {
-	Version    uint64   `json:"version"`
-	Names      []string `json:"names"`
-	TTLSeconds uint32   `json:"ttlSeconds"`
+	Version       uint64   `json:"version"`
+	Names         []string `json:"names"`
+	TTLSeconds    uint32   `json:"ttlSeconds"`
+	SourceGrantID string   `json:"sourceGrantId,omitempty"`
 }
 type MCPGrantPlan struct {
 	ID            string    `json:"id"`
@@ -25,6 +39,7 @@ type MCPGrantPlan struct {
 	Audience      string    `json:"audience"`
 	Expires       time.Time `json:"expires"`
 	GrantExpires  time.Time `json:"grantExpires"`
+	SourceGrantID string    `json:"sourceGrantId,omitempty"`
 }
 type MCPGrantReceipt struct {
 	ID        string    `json:"id"`
@@ -35,12 +50,13 @@ type MCPGrantReceipt struct {
 	Expires   time.Time `json:"expires"`
 }
 type MCPGrantView struct {
-	PlanID        string    `json:"planId"`
-	ID            string    `json:"id"`
-	Names         []string  `json:"names"`
-	Expires       time.Time `json:"expires"`
-	ConfigVersion uint64    `json:"configVersion"`
-	Status        string    `json:"status"`
+	PlanID             string    `json:"planId"`
+	ID                 string    `json:"id"`
+	Names              []string  `json:"names"`
+	Expires            time.Time `json:"expires"`
+	ConfigVersion      uint64    `json:"configVersion"`
+	Status             string    `json:"status"`
+	ReplacementStarted bool      `json:"replacementStarted,omitempty"`
 }
 type MCPGrantList struct {
 	ObservedAt    time.Time      `json:"observedAt"`

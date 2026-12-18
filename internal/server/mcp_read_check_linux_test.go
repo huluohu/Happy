@@ -89,7 +89,7 @@ func TestMCPReadCheckExactRosterAndRevocation(t *testing.T) {
 	})}
 	go func() { _ = loopback.Serve(listener) }()
 	t.Cleanup(func() { _ = loopback.Close() })
-	control := func(method, path string, body, target any) {
+	requestControl := func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -101,6 +101,11 @@ func TestMCPReadCheckExactRosterAndRevocation(t *testing.T) {
 		r.AddCookie(owner)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
+		return w
+	}
+	control := func(method, path string, body, target any) {
+		t.Helper()
+		w := requestControl(method, path, body)
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), target) != nil {
 			t.Fatalf("%s: unexpected reply status %d", path, w.Code)
 		}
@@ -136,7 +141,7 @@ func TestMCPReadCheckExactRosterAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(want bool, requests int32, names ...string) {
+	check := func(path string, want bool, requests int32, names ...string) {
 		t.Helper()
 		args := []string{runner, "--credential", path}
 		for _, name := range names {
@@ -163,15 +168,65 @@ func TestMCPReadCheckExactRosterAndRevocation(t *testing.T) {
 		}
 	}
 	// The native tools/list checks access once before a single tools/call.
-	check(true, 2, "beta", "alpha")
-	check(false, 2, "alpha")
-	check(false, 2, "alpha", "gamma")
-	check(false, 2, "alpha", "beta", "gamma")
+	check(path, true, 2, "beta", "alpha")
+	check(path, false, 2, "alpha")
+	check(path, false, 2, "alpha", "gamma")
+	check(path, false, 2, "alpha", "beta", "gamma")
 	var revoked core.MCPGrantReceipt
 	control("POST", "/api/mcp/grants/revoke", map[string]any{"grantId": issued.Receipt.GrantID, "key": "mcp-roster-revoke", "confirm": true}, &revoked)
 	if revoked.GrantID != issued.Receipt.GrantID || revoked.Status != "succeeded" {
 		t.Fatal("native revoke did not confirm the original grant")
 	}
 	// A revoked token never gets a tool: only the first access check runs.
-	check(false, 1, "alpha", "beta")
+	check(path, false, 1, "alpha", "beta")
+	for _, malformed := range []string{"", "not-a-grant", strings.Repeat("A", 48), strings.Repeat("a", 49)} {
+		w := requestControl("POST", "/api/mcp/grants/preview", map[string]any{
+			"version": inventory.ConfigVersion, "names": []string{"alpha", "beta"},
+			"ttlSeconds": 600, "sourceGrantId": malformed,
+		})
+		if w.Code != http.StatusBadRequest {
+			t.Fatal("noncanonical source ID was not rejected at the HTTP boundary", w.Code)
+		}
+	}
+	w := requestControl("POST", "/api/mcp/grants/preview", core.MCPGrantRequest{
+		Version: inventory.ConfigVersion, Names: []string{"alpha"}, TTLSeconds: 600,
+		SourceGrantID: issued.Receipt.GrantID,
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatal("changed source scope was not refused", w.Code)
+	}
+	var next core.MCPGrantPlan
+	control("POST", "/api/mcp/grants/preview", core.MCPGrantRequest{
+		Version: inventory.ConfigVersion, Names: []string{"alpha", "beta"}, TTLSeconds: 600,
+		SourceGrantID: issued.Receipt.GrantID,
+	}, &next)
+	if next.ID == review.ID || next.SourceGrantID != issued.Receipt.GrantID || next.Audience != review.Audience {
+		t.Fatal("replacement review did not bind the exact original scope")
+	}
+	// Merely reviewing does not re-enable the original connector.
+	check(path, false, 1, "alpha", "beta")
+	var newGrant struct {
+		Receipt    core.MCPGrantReceipt `json:"receipt"`
+		Credential json.RawMessage      `json:"credential"`
+	}
+	control("POST", "/api/mcp/grants/execute", map[string]any{
+		"planId": next.ID, "key": "mcp-roster-regrant", "confirm": true,
+	}, &newGrant)
+	if newGrant.Receipt.GrantID == issued.Receipt.GrantID || len(newGrant.Credential) == 0 ||
+		string(newGrant.Credential) == "null" || string(newGrant.Credential) == string(issued.Credential) {
+		t.Fatal("replacement must be a separate grant and new one-time credential")
+	}
+	newPath := filepath.Join(dir, "new.credential")
+	if err := os.WriteFile(newPath, newGrant.Credential, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(newPath, true, 2, "alpha", "beta")
+	check(newPath, false, 2, "alpha", "beta", "gamma")
+	check(path, false, 1, "alpha", "beta")
+	control("POST", "/api/mcp/grants/execute", map[string]any{
+		"planId": review.ID, "key": "mcp-roster-issue", "confirm": true,
+	}, &newGrant)
+	if string(newGrant.Credential) != "null" || newGrant.Receipt.GrantID != issued.Receipt.GrantID {
+		t.Fatal("recovering the old receipt reissued a credential or replaced its history")
+	}
 }

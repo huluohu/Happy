@@ -161,7 +161,9 @@ func (s *Server) serveMCPGrants(w http.ResponseWriter, r *http.Request, p core.P
 	switch r.URL.Path {
 	case "/api/mcp/grants/preview":
 		var v core.MCPGrantRequest
-		if !scheduleRemovalJSON(raw, []string{"version", "names", "ttlSeconds"}, false, &v) {
+		if !scheduleRemovalJSON(raw, []string{"version", "names", "ttlSeconds"}, false, &v) &&
+			(!scheduleRemovalJSON(raw, []string{"version", "names", "ttlSeconds", "sourceGrantId"}, false, &v) ||
+				!core.ValidMCPSourceGrantID(v.SourceGrantID)) {
 			problem(w, 400, "invalid_input")
 			return
 		}
