@@ -139,6 +139,7 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 		return cmd
 	}
 	const retained = "independent original Happy file contents"
+	var originalReadReview string
 	run := func(path string, prep, previous, seed bool) {
 		t.Helper()
 		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
@@ -280,10 +281,14 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 		}
 		var capability cloudstorage.BrowserStatus
 		if json.Unmarshal([]byte(status), &capability) != nil || !capability.Available || !capability.Directory ||
-			capability.Connected || capability.Authorized || capability.Ready || capability.Awaiting || capability.BaiduPendingURL != "" {
+			capability.Connected || capability.Authorized || capability.Ready || capability.Awaiting || capability.BaiduPendingURL != "" ||
+			capability.BaiduReviewID != "" || capability.BaiduGrantID != "" {
 			t.Fatal("native directory did not advertise unconnected startup without old consent", status)
 		}
 		writer := path == writeProfile
+		if !writer && !prep && originalReadReview != "" && strings.Contains(status, originalReadReview) {
+			t.Fatal("new read-only process returned the old callback review")
+		}
 		mode, custody := "managed-read-only", "not-applicable"
 		if writer {
 			mode, custody = "managed-sync", "ready"
@@ -321,7 +326,19 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 			}
 			call("POST", base+"directory/finish", "{}", 409)
 			setup(mode, custody, "pending", true)
-			if writer {
+			if !writer {
+				// A pending startup grant has no connected revision to approve.
+				// Keep it pending for the process restart instead of revoking
+				// another view's lease through the original unreviewed wire.
+				raw := call("POST", base+"disconnect", "{}", 409)
+				var refusal map[string]string
+				if json.Unmarshal([]byte(raw), &refusal) != nil || len(refusal) != 1 ||
+					refusal["code"] != "baidu_disconnect_review_required" {
+					t.Fatal("pending grant did not refuse unreviewed disconnect")
+				}
+				setup(mode, custody, "pending", true)
+			}
+			{
 				// Receive an owned same-host callback without allowing any
 				// exchange. The next native process must not recover it.
 				localCallback, err := url.Parse(callback)
@@ -358,23 +375,25 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 				}
 				var pending cloudstorage.BrowserStatus
 				raw := call("GET", base+"status", "", 200)
-				if json.Unmarshal([]byte(raw), &pending) != nil || !pending.Ready || pending.Connected || pending.BaiduPendingURL != "" ||
-					strings.Contains(raw, "owned-fixture-unexchanged-code") {
+				if json.Unmarshal([]byte(raw), &pending) != nil || !pending.Ready || pending.Connected || pending.Authorized ||
+					len(pending.BaiduReviewID) != 43 || pending.BaiduPendingURL != "" || strings.Contains(raw, "owned-fixture-unexchanged-code") {
 					t.Fatal("received synthetic callback was not private and unexchanged")
 				}
 				setup(mode, custody, "review-required", true)
-				// Deliberately leave it pending. No finish call with a code.
-			} else {
-				// A pending startup grant has no connected revision to approve.
-				// Keep it pending for the process restart instead of revoking
-				// another view's lease through the original unreviewed wire.
-				raw := call("POST", base+"disconnect", "{}", 409)
-				var refusal map[string]string
-				if json.Unmarshal([]byte(raw), &refusal) != nil || len(refusal) != 1 ||
-					refusal["code"] != "baidu_disconnect_review_required" {
-					t.Fatal("pending grant did not refuse unreviewed disconnect")
+				if !writer {
+					originalReadReview = pending.BaiduReviewID
+					for _, route := range []string{"upload-schedule/status", "pair-schedule/status"} {
+						call("GET", base+route, "", 404)
+					}
+					again := call("GET", base+"status", "", 200)
+					if again != raw {
+						t.Fatal("read-only status advanced or replaced the original unexchanged review")
+					}
+					if got := list(); len(got.Items) != 1 || got.Items[0].ID != item.ID || got.Items[0].SHA256 != item.SHA256 {
+						t.Fatal("read-only callback or status changed the original local file")
+					}
 				}
-				setup(mode, custody, "pending", true)
+				// Deliberately leave it pending. No finish call with a code.
 			}
 		} else {
 			call("POST", base+"directory/finish", "{}", 409)
