@@ -43,11 +43,12 @@ type mcpReceipt struct {
 	until   time.Time
 }
 type mcpGrantStore struct {
-	processID    string
-	observedWall time.Time
-	plans        map[string]mcpReview
-	grants       map[string]*mcpRecord
-	receipts     map[string]mcpReceipt
+	ownerOffUnknown bool
+	processID       string
+	observedWall    time.Time
+	plans           map[string]mcpReview
+	grants          map[string]*mcpRecord
+	receipts        map[string]mcpReceipt
 }
 
 func mcpOperation(op string) bool {
@@ -180,7 +181,7 @@ func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience str
 	if e := g.mcpOwnerLocked(p); e != nil {
 		return MCPGrantPlan{}, e
 	}
-	if !validMCPAudience(audience) {
+	if g.state.NativeMCPOwnerMode == nativeMCPOwnerOff || !validMCPAudience(audience) {
 		return MCPGrantPlan{}, fail("mcp_unavailable")
 	}
 	if req.Version != g.state.Version {
@@ -292,6 +293,9 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	}
 	if !mcpValidKey(key) {
 		return MCPGrantOutcome{}, fail("invalid_key")
+	}
+	if g.state.NativeMCPOwnerMode == nativeMCPOwnerOff {
+		return MCPGrantOutcome{}, fail("mcp_unavailable")
 	}
 	now := g.now()
 	store := g.mcpStoreAtLocked(now)
@@ -416,7 +420,12 @@ func (g *Gateway) ListMCPGrants(p Principal) (MCPGrantList, error) {
 	}
 	now := g.now()
 	s := g.mcpStoreAtLocked(now)
-	out := MCPGrantList{ObservedAt: now.UTC(), ProcessID: s.processID, Available: true, ConfigVersion: g.state.Version, Items: []MCPGrantView{}}
+	out := MCPGrantList{ObservedAt: now.UTC(), ProcessID: s.processID, Available: g.state.NativeMCPOwnerMode != nativeMCPOwnerOff, ConfigVersion: g.state.Version, Items: []MCPGrantView{}}
+	if s.ownerOffUnknown {
+		out.Reason = "mcp_owner_off_unknown"
+	} else if !out.Available {
+		out.Reason = "mcp_disabled_by_owner"
+	}
 	for _, r := range s.grants {
 		if r.principal.Actor != p.Actor {
 			continue
@@ -500,7 +509,7 @@ func (g *Gateway) ReadMCPGrant(ctx context.Context, token, audience string) (MCP
 		return MCPReadResult{}, fail("mcp_busy")
 	}
 	defer g.mu.Unlock()
-	if g.mcp == nil || g.closed {
+	if g.mcp == nil || g.closed || g.state.NativeMCPOwnerMode == nativeMCPOwnerOff {
 		return MCPReadResult{}, fail("unauthorized")
 	}
 	now := g.now()

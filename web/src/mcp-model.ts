@@ -17,7 +17,11 @@ export interface MCPList {
   processId: string;
   observedAt: string;
   available: boolean;
-  reason?: "mcp_native_local_required";
+  reason?:
+    | "mcp_native_local_required"
+    | "mcp_disabled_by_owner"
+    | "mcp_owner_off_unknown";
+  ownerOffAvailable?: true;
   configVersion: number;
   items: MCPGrant[];
 }
@@ -61,7 +65,8 @@ export type MCPAction =
   | "execute"
   | "cancel"
   | "receipt"
-  | "revoke";
+  | "revoke"
+  | "retire";
 export interface MCPContext {
   owner: string;
   session: string;
@@ -168,8 +173,13 @@ export function decodeMCPList(value: unknown): MCPList {
   const v = mcpObject(
     value,
     ["processId", "observedAt", "available", "configVersion", "items"],
-    ["reason"],
+    ["reason", "ownerOffAvailable"],
   );
+  const reason = v.reason,
+    supported =
+      reason === "mcp_native_local_required" ||
+      reason === "mcp_disabled_by_owner" ||
+      reason === "mcp_owner_off_unknown";
   if (
     !id(v.processId) ||
     !instant(v.observedAt) ||
@@ -177,9 +187,8 @@ export function decodeMCPList(value: unknown): MCPList {
     !version(v.configVersion) ||
     !Array.isArray(v.items) ||
     v.items.length > 256 ||
-    (Object.hasOwn(v, "reason") && v.reason !== "mcp_native_local_required") ||
-    (v.available && Object.hasOwn(v, "reason")) ||
-    (!v.available && v.reason !== "mcp_native_local_required")
+    (Object.hasOwn(v, "ownerOffAvailable") && v.ownerOffAvailable !== true) ||
+    (v.available ? Object.hasOwn(v, "reason") : !supported)
   )
     return bad();
   const items = v.items.map(decodeMCPGrant);
@@ -192,6 +201,9 @@ export function decodeMCPList(value: unknown): MCPList {
     observedAt = mcpNanoseconds(v.observedAt);
   if (
     active.length > 64 ||
+    ((reason === "mcp_disabled_by_owner" ||
+      reason === "mcp_owner_off_unknown") &&
+      active.length !== 0) ||
     active.some(
       (i) =>
         i.configVersion !== v.configVersion ||
@@ -205,7 +217,10 @@ export function decodeMCPList(value: unknown): MCPList {
     available: v.available,
     configVersion: v.configVersion,
     items,
-    ...(v.reason ? { reason: "mcp_native_local_required" as const } : {}),
+    ...(supported ? { reason } : {}),
+    ...(v.ownerOffAvailable === true
+      ? { ownerOffAvailable: true as const }
+      : {}),
   };
 }
 export function decodeMCPPlan(value: unknown): MCPPlan {
@@ -342,6 +357,11 @@ export function sameMCPContext(a: MCPContext, b: MCPContext | null): boolean {
 export function validateMCPRequest(action: MCPAction, value: unknown): void {
   if (action === "list") {
     if (value !== undefined) return bad();
+    return;
+  }
+  if (action === "retire") {
+    const v = mcpObject(value, ["version", "confirm"]);
+    if (!version(v.version) || v.confirm !== true) return bad();
     return;
   }
   if (action === "preview") {
@@ -518,6 +538,7 @@ export interface MCPRecoveryState {
   pending: MCPRecovery | null;
   reduction: MCPRecovery | null;
   history: MCPRecovery[];
+  retirementPending?: true;
 }
 export function cloneMCPRecovery(
   value: MCPRecovery | null,
@@ -527,11 +548,23 @@ export function cloneMCPRecovery(
   return a.recovery();
 }
 export function decodeMCPRecoveryState(value: unknown): MCPRecoveryState {
-  const v = mcpObject(value, ["pending", "reduction", "history"]);
-  if (!Array.isArray(v.history) || v.history.length > 64) return bad();
+  const v = mcpObject(
+    value,
+    ["pending", "reduction", "history"],
+    ["retirementPending"],
+  );
+  if (
+    !Array.isArray(v.history) ||
+    v.history.length > 64 ||
+    (Object.hasOwn(v, "retirementPending") && v.retirementPending !== true)
+  )
+    return bad();
   return {
     pending: cloneMCPRecovery(v.pending as MCPRecovery | null),
     reduction: cloneMCPRecovery(v.reduction as MCPRecovery | null),
+    ...(v.retirementPending === true
+      ? { retirementPending: true as const }
+      : {}),
     history: v.history.map((x) => {
       if (!x) return bad();
       return cloneMCPRecovery(x)!;

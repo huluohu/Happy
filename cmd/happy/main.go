@@ -1479,6 +1479,7 @@ func run() error {
 		return e
 	}
 	h.ConfigureMCPNativeLocal(mcpNativeAvailable(*listen, l.Addr().String(), *containerBind, *managementNetwork, managementTLS != nil))
+	h.ConfigureMCPNativeOwnerOff(mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork))
 	httpServer := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(aiStartupContext, os.Interrupt, syscall.SIGTERM)
 	defer stop()

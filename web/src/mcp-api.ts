@@ -21,6 +21,7 @@ const statuses: Record<string, number> = {
   forbidden: 403,
   host_denied: 403,
   origin_denied: 403,
+  owner_denied: 403,
   plan_missing: 404,
   mcp_receipt_missing: 404,
   mcp_grant_missing: 404,
@@ -55,7 +56,7 @@ export async function mcpRequest(
   if (tracked["X-Happy-Session"] !== c.session)
     throw new APIError("mcp_invalid_response");
   if (
-    (action === "execute" || action === "revoke") &&
+    (action === "execute" || action === "revoke" || action === "retire") &&
     typeof onDispatch !== "function"
   )
     throw new APIError("mcp_invalid_response");
@@ -186,6 +187,10 @@ export async function mcpRequest(
       if (action === "execute") return decodeMCPOutcome(value);
       if (action === "receipt" || action === "revoke")
         return decodeMCPReceipt(value);
+      if (action === "retire") {
+        if (mcpObject(value, ["mode"]).mode !== "off") throw Error();
+        return { mode: "off" };
+      }
       const cancelled = mcpObject(value, ["previewCancelled"]);
       if (cancelled.previewCancelled !== true) throw Error();
       return { previewCancelled: true };

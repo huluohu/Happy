@@ -59,12 +59,13 @@ type MCPGrantView struct {
 	ReplacementStarted bool      `json:"replacementStarted,omitempty"`
 }
 type MCPGrantList struct {
-	ObservedAt    time.Time      `json:"observedAt"`
-	ProcessID     string         `json:"processId"`
-	Available     bool           `json:"available"`
-	Reason        string         `json:"reason,omitempty"`
-	ConfigVersion uint64         `json:"configVersion"`
-	Items         []MCPGrantView `json:"items"`
+	ObservedAt        time.Time      `json:"observedAt"`
+	ProcessID         string         `json:"processId"`
+	Available         bool           `json:"available"`
+	Reason            string         `json:"reason,omitempty"`
+	OwnerOffAvailable bool           `json:"ownerOffAvailable,omitempty"`
+	ConfigVersion     uint64         `json:"configVersion"`
+	Items             []MCPGrantView `json:"items"`
 }
 type MCPGrantAudit struct {
 	GrantID       string    `json:"grantId"`

@@ -143,6 +143,7 @@ type State struct {
 
 // diskState retains idempotency keys without exposing them to API consumers.
 type diskState struct {
+	NativeMCPOwnerMode   string                   `json:"nativeMCPOwnerMode,omitempty"`
 	AutoDNS              *privateAutoDNS          `json:"autoDNS,omitempty"`
 	DeviceAuthorizations *deviceAuthorizationDisk `json:"deviceAuthorizations,omitempty"`
 	Passkeys             *passkeyDisk             `json:"passkeyData,omitempty"`

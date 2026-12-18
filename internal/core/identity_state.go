@@ -69,6 +69,9 @@ func (s *diskState) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 	}
+	if s.NativeMCPOwnerMode != "" && (s.NativeMCPOwnerMode != nativeMCPOwnerOff || s.Identity == nil) {
+		return fail("invalid_state")
+	}
 	return validateStateFeatureSchema(*s)
 }
 
@@ -88,7 +91,7 @@ func validateDiskEnvelope(raw []byte) error {
 			return fail("invalid_state")
 		}
 		key, ok := token.(string)
-		if !ok || (!allowed[key] && key != "tlsListeners" && key != "frontendPairRenewal" && key != "frontendDeviceCerts" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS") {
+		if !ok || (!allowed[key] && key != "tlsListeners" && key != "frontendPairRenewal" && key != "frontendDeviceCerts" && key != "privateFiles" && key != "oidcData" && key != "dlna" && key != "rclone" && key != "webdavResources" && key != "wafBindings" && key != "ftp" && key != "passkeyData" && key != "terminal" && key != "deviceAuthorizations" && key != "cloudflared" && key != "docker" && key != "autoDNS" && key != "nativeMCPOwnerMode") {
 			return fail("invalid_state")
 		}
 		if _, ok := seen[key]; ok {
@@ -116,6 +119,12 @@ func validateDiskEnvelope(raw []byte) error {
 	}
 	if value, exists := seen["frontendPairRenewal"]; exists && (schema < 5 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) || len(seen["identity"]) == 0) {
 		return fail("frontend_acme_control_invalid")
+	}
+	if value, exists := seen["nativeMCPOwnerMode"]; exists {
+		var mode string
+		if !enrolledStateSchema(schema) || json.Unmarshal(value, &mode) != nil || mode != nativeMCPOwnerOff {
+			return fail("invalid_state")
+		}
 	}
 	if value, exists := seen["autoDNS"]; exists && (schema != autoDNSSchema || bytes.Equal(bytes.TrimSpace(value), []byte("null"))) {
 		return fail("auto_state_invalid")

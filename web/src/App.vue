@@ -3611,7 +3611,7 @@ const mcpTransport = computed<MCPRequest>(() => {
         body === undefined
           ? undefined
           : parsePasskeyJSON(JSON.stringify(body), 8192);
-    const writing = ["preview", "execute", "revoke"].includes(action);
+    const writing = ["preview", "execute", "revoke", "retire"].includes(action);
     const current = () =>
       workspace.accepts(ticket) &&
       view === sessionViewKey.value &&

@@ -71,10 +71,11 @@ function setup(t: test.TestContext, opts: any = {}) {
       value = {
         processId: pid,
         observedAt: "2026-11-18T00:00:00Z",
-        available: opts.available ?? true,
-        ...(opts.available === false
-          ? { reason: "mcp_native_local_required" }
+        available: opts.retirementReadback ? false : (opts.available ?? true),
+        ...(opts.retirementReadback || opts.available === false
+          ? { reason: opts.retirementReadback ?? "mcp_native_local_required" }
           : {}),
+        ...(opts.ownerOff ? { ownerOffAvailable: true } : {}),
         configVersion: opts.version ?? 0,
         items: opts.items ?? [],
       };
@@ -95,6 +96,34 @@ function setup(t: test.TestContext, opts: any = {}) {
       if (opts.waitRevoke) await new Promise((r) => (release = r));
       if (opts.lose) throw Error("unconfirmed");
       value = revoked;
+    } else if (action === "retire") {
+      assert.equal(path, "/api/mcp/grants/retire");
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        version: 0,
+        confirm: true,
+      });
+      if (opts.retirementLost) {
+        return new Response(JSON.stringify({ code: "outcome_unknown" }), {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          },
+        });
+      }
+      if (opts.retirementRefused) {
+        return new Response(JSON.stringify({ code: "owner_denied" }), {
+          status: 403,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          },
+        });
+      }
+      if (!opts.retirementAckOnly)
+        opts.retirementReadback = "mcp_disabled_by_owner";
+      value = { mode: "off" };
     } else if (action === "receipt")
       value = opts.waitRevoke ? revoked : receipt;
     else throw Error("unexpected MCP action");
@@ -703,4 +732,109 @@ test("a detached direct-list click must not re-open an old grant after a newer s
     x.calls.map((c) => c.action),
     ["list", "list"],
   );
+});
+
+async function openNativePermissions(x: ReturnType<typeof setup>) {
+  await flush();
+  x.root().prefs.locale = "en";
+  x.root().navigate("mcp");
+  await flush();
+}
+const offPosts = (x: ReturnType<typeof setup>) =>
+  x.calls.filter((c) => c.action === "retire").length;
+const shows = (x: ReturnType<typeof setup>, name: string) =>
+  x.h.nodes().some((n) => n.props.id === name);
+test("App native MCP close uses explicit capability, exact owner confirmation and observed durable status", async (t) => {
+  // HTTPS is qualified to withdraw, not to authorize a native grant.
+  const x = setup(t, { ownerOff: true, available: false });
+  await openNativePermissions(x);
+  assert(!shows(x, "mcp-preview"));
+  assert(!shows(x, "mcp-owner-off-closed"));
+  await click(x.h.id("mcp-owner-off"));
+  assert.equal(offPosts(x), 0);
+  await click(x.h.id("mcp-owner-off-cancel"));
+  assert.equal(offPosts(x), 0);
+  await click(x.h.id("mcp-owner-off"));
+  await click(x.h.id("mcp-owner-off-confirm"));
+  await until(() => shows(x, "mcp-owner-off-closed"));
+  assert.equal(offPosts(x), 1);
+  assert(!shows(x, "mcp-owner-off"));
+  assert(!shows(x, "mcp-owner-off-unknown"));
+  assert.equal(x.root().mcpRecovery.value, null);
+  await click(x.h.id("mcp-refresh"));
+  assert.equal(offPosts(x), 1);
+  assert(shows(x, "mcp-owner-off-closed"));
+});
+
+test("App native MCP close keeps an ambiguous save across visits, does not resend and resolves only by read", async (t) => {
+  const opts: any = {
+    ownerOff: true,
+    retirementLost: true,
+    retirementReadback: "mcp_owner_off_unknown",
+  };
+  const x = setup(t, opts);
+  await openNativePermissions(x);
+  assert(shows(x, "mcp-owner-off-unknown"));
+  // This fixture reports an unresolved save only after dispatch.
+  delete opts.retirementReadback;
+  await click(x.h.id("mcp-refresh"));
+  await until(() => shows(x, "mcp-owner-off"));
+  await click(x.h.id("mcp-owner-off"));
+  opts.retirementReadback = "mcp_owner_off_unknown";
+  await click(x.h.id("mcp-owner-off-confirm"));
+  await until(() => shows(x, "mcp-owner-off-unknown"));
+  assert.equal(offPosts(x), 1);
+  assert(!shows(x, "mcp-owner-off-closed"));
+  assert.equal(x.root().mcpRecovery.value.retirementPending, true);
+  x.root().navigate("overview");
+  await flush();
+  x.root().navigate("mcp");
+  await flush();
+  assert(shows(x, "mcp-owner-off-unknown"));
+  assert(!shows(x, "mcp-owner-off"));
+  assert(!shows(x, "mcp-owner-off-closed"));
+  opts.retirementReadback = "mcp_disabled_by_owner";
+  await click(x.h.id("mcp-refresh"));
+  await until(() => shows(x, "mcp-owner-off-closed"));
+  assert.equal(x.root().mcpRecovery.value, null);
+  assert.equal(offPosts(x), 1);
+});
+
+test("App native MCP close never claims an acknowledgement, a denied request or an unsupported deployment was saved", async (t) => {
+  for (const type of ["ack alone", "denied", "unsupported", "viewer"] as const)
+    await t.test(type, async (t) => {
+      const x = setup(t, {
+        ownerOff: type !== "unsupported",
+        retirementAckOnly: type === "ack alone",
+        retirementRefused: type === "denied",
+        viewer: type === "viewer",
+      });
+      await openNativePermissions(x);
+      if (type === "viewer" || type === "unsupported") {
+        assert(!shows(x, "mcp-owner-off"));
+        assert.equal(offPosts(x), 0);
+        return;
+      }
+      await click(x.h.id("mcp-owner-off"));
+      await click(x.h.id("mcp-owner-off-confirm"));
+      await flush();
+      assert.equal(offPosts(x), 1);
+      assert(!shows(x, "mcp-owner-off-closed"));
+      assert.equal(shows(x, "mcp-owner-off-unknown"), type === "ack alone");
+      assert.equal(shows(x, "mcp-owner-off"), type === "denied");
+    });
+});
+test("a detached native owner OFF confirmation cannot dispatch a later review", async (t) => {
+  const x = setup(t, { ownerOff: true });
+  await openNativePermissions(x);
+  await click(x.h.id("mcp-owner-off"));
+  const detached = x.h.id("mcp-owner-off-confirm").props.onClick;
+  await click(x.h.id("mcp-owner-off-cancel"));
+  await click(x.h.id("mcp-owner-off"));
+  await detached();
+  await flush();
+  assert.equal(offPosts(x), 0);
+  await click(x.h.id("mcp-owner-off-confirm"));
+  await until(() => shows(x, "mcp-owner-off-closed"));
+  assert.equal(offPosts(x), 1);
 });

@@ -104,6 +104,8 @@ type Server struct {
 	window                  time.Time
 	static                  http.Handler
 	dockerControls          chan struct{}
+
+	mcpNativeOwnerOffAvailable bool
 }
 
 func New(g *core.Gateway, token, host string, assets fs.FS) *Server {
@@ -389,7 +391,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveGRPCUpstreamHealth(w, r, p)
 	case "/api/storage/capacity":
 		s.serveStorageCapacity(w, r, p, s.gateway.ReadStorageCapacity)
-	case "/api/mcp/grants", "/api/mcp/grants/preview", "/api/mcp/grants/execute", "/api/mcp/grants/receipt", "/api/mcp/grants/cancel", "/api/mcp/grants/revoke":
+	case "/api/mcp/grants", "/api/mcp/grants/preview", "/api/mcp/grants/execute", "/api/mcp/grants/receipt", "/api/mcp/grants/cancel", "/api/mcp/grants/revoke", "/api/mcp/grants/retire":
 		s.serveMCPGrants(w, r, p)
 	case "/api/state":
 		if r.Method != "GET" {

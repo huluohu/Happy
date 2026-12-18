@@ -35,6 +35,7 @@ import {
   type MCPRecoveryState,
   decodeMCPRecoveryState,
   mcpNanoseconds,
+  mcpObject,
   mcpRiskEnded,
   mcpReductionMatches,
   type MCPRequest,
@@ -65,11 +66,13 @@ const t = (k: MessageKey) => messages[props.locale][k];
 const approval = reactive(new MCPApproval()),
   reduction = reactive(new MCPApproval());
 const history = ref<MCPRecoveryState["history"]>([]);
+const retirementPending = ref(false);
 if (props.recovery) {
   const r = decodeMCPRecoveryState(props.recovery);
   approval.restore(r.pending);
   reduction.restore(r.reduction);
   history.value = r.history;
+  retirementPending.value = r.retirementPending === true;
 }
 const reviewer = computed(() => (reduction.canExecute ? reduction : approval));
 
@@ -208,6 +211,8 @@ const held = computed(
     approval.unknown ||
     reduction.unknown ||
     history.value.length >= 63 ||
+    retirementPending.value ||
+    !!retirementReview.value ||
     !!secret.value ||
     list.value?.available !== true ||
     list.value.configVersion !== props.context.configVersion,
@@ -264,6 +269,140 @@ const scopedInventory = computed(() =>
     ? list.value
     : null,
 );
+type OwnerOffReview = { inventory: MCPList };
+const retirementReview = shallowRef<OwnerOffReview | null>(null);
+const retirementAvailable = computed(() => {
+  const v = scopedInventory.value;
+  return (
+    v?.ownerOffAvailable === true &&
+    v.reason !== "mcp_disabled_by_owner" &&
+    v.reason !== "mcp_owner_off_unknown" &&
+    !retirementPending.value &&
+    !props.blocked &&
+    !props.state.writeBlocked &&
+    !props.assistantExternal &&
+    !serviceFilter.value &&
+    !reading.value &&
+    !busy.value &&
+    !copying.value
+  );
+});
+const retirementClosed = computed(
+  () =>
+    scopedInventory.value?.ownerOffAvailable === true &&
+    scopedInventory.value.reason === "mcp_disabled_by_owner",
+);
+const retirementUncertain = computed(
+  () =>
+    current() &&
+    !retirementClosed.value &&
+    (retirementPending.value ||
+      (scopedInventory.value?.ownerOffAvailable === true &&
+        scopedInventory.value.reason === "mcp_owner_off_unknown")),
+);
+const retirementActions = computed(() => {
+  const reviewed = retirementReview.value;
+  const same = () => reviewed !== null && retirementReview.value === reviewed;
+  return {
+    confirm: () => (same() ? retireOwnerMCP(reviewed) : undefined),
+    cancel: () => {
+      if (same()) retirementReview.value = null;
+    },
+  };
+});
+function reviewRetirement() {
+  if (!retirementAvailable.value || !scopedInventory.value) return;
+  approval.invalidate();
+  reduction.invalidate();
+  sameScopeReview.value = null;
+  retirementReview.value = { inventory: scopedInventory.value };
+  error.value = false;
+  void nextTick(() => {
+    if (
+      retirementAvailable.value &&
+      retirementReview.value?.inventory === scopedInventory.value
+    )
+      document.getElementById("mcp-owner-off-review")?.focus();
+  });
+}
+const knownRetirementDenials = new Set([
+  "unauthorized",
+  "forbidden",
+  "owner_denied",
+  "origin_denied",
+  "host_denied",
+  "invalid_input",
+  "confirmation_required",
+  "config_conflict",
+  "mcp_unavailable",
+  "storage_limit",
+]);
+async function retireOwnerMCP(reviewed: OwnerOffReview | null) {
+  if (
+    !reviewed ||
+    !retirementAvailable.value ||
+    reviewed.inventory !== scopedInventory.value ||
+    reviewed !== retirementReview.value
+  )
+    return;
+  const s = capture(),
+    l = lease("mcp-owner-off-review");
+  let dispatched = false;
+  retirementReview.value = null;
+  busy.value = true;
+  error.value = false;
+  notice.value = "";
+  emit("pending", true);
+  try {
+    const result = await invoke(
+      "retire",
+      { version: s.c.configVersion, confirm: true },
+      s,
+      () => {
+        if (
+          !valid(s) ||
+          props.blocked ||
+          props.state.writeBlocked ||
+          reviewed.inventory !== scopedInventory.value ||
+          retirementPending.value
+        )
+          throw Error("authentication_superseded");
+        dispatched = true;
+        retirementPending.value = true;
+        approval.invalidate();
+        reduction.invalidate();
+        clearSecret();
+        confirmed.value = null;
+        publish();
+      },
+    );
+    if (!dispatched || mcpObject(result, ["mode"]).mode !== "off")
+      throw Error("mcp_invalid_response");
+    // A mutation response alone never establishes durable OFF in this view.
+    // Leave recovery pending until an authorized inventory read confirms it.
+  } catch (e) {
+    if (valid(s)) {
+      if (
+        !dispatched ||
+        (e instanceof APIError && knownRetirementDenials.has(e.code))
+      ) {
+        retirementPending.value = false;
+        publish();
+        report(e, s);
+      }
+    }
+  } finally {
+    if (owns(s)) {
+      busy.value = false;
+      emit("pending", false);
+    }
+  }
+  if (dispatched && valid(s) && retirementPending.value) {
+    await read();
+    await restore(l, "mcp-refresh", s);
+  }
+}
+
 const observedService = computed(
   () =>
     !!serviceFilter.value &&
@@ -355,11 +494,12 @@ function publish() {
     extra = reduction.recovery();
   emit(
     "recovery",
-    pending || extra || history.value.length
+    pending || extra || history.value.length || retirementPending.value
       ? decodeMCPRecoveryState({
           pending,
           reduction: extra,
           history: history.value,
+          ...(retirementPending.value ? { retirementPending: true } : {}),
         })
       : null,
   );
@@ -450,6 +590,15 @@ function applyList(value: MCPList, s: ReturnType<typeof capture>) {
     void restore(l, "mcp-heading", s);
   } else if (notice.value === "notCurrent") notice.value = "";
   list.value = value;
+  if (
+    retirementPending.value &&
+    value.ownerOffAvailable === true &&
+    value.configVersion === s.c.configVersion &&
+    value.reason === "mcp_disabled_by_owner"
+  ) {
+    retirementPending.value = false;
+    publish();
+  }
   page.value = Math.min(
     page.value,
     Math.max(1, Math.ceil(inventory.value.length / 10)),
@@ -459,6 +608,8 @@ function deliveredCredentialRetired(value: MCPList): boolean {
   const delivered = secret.value;
   if (!delivered) return false;
   if (
+    value.reason === "mcp_disabled_by_owner" ||
+    value.reason === "mcp_owner_off_unknown" ||
     value.processId !== delivered.processId ||
     value.configVersion !== delivered.configVersion ||
     mcpNanoseconds(value.observedAt) >= mcpNanoseconds(delivered.expires)
@@ -481,6 +632,7 @@ async function read() {
   // A manual refresh supersedes the prior observation even when a
   // concurrent owner state read makes its replacement unusable.
   list.value = null;
+  retirementReview.value = null;
   sameScopeReview.value = null;
   approval.invalidate();
   reduction.invalidate();
@@ -612,6 +764,8 @@ function canRevoke(item: MCPGrant) {
   return (
     current() &&
     item.status === "active" &&
+    !retirementPending.value &&
+    !retirementReview.value &&
     inventory.value.includes(item) &&
     list.value?.available === true &&
     list.value.configVersion === props.context.configVersion &&
@@ -1019,6 +1173,8 @@ watch(
       list.value?.available === true &&
       list.value.configVersion === oldVersion;
     if (!active || changedScope) clearFilter();
+    retirementReview.value = null;
+    if (changedAuthority) retirementPending.value = false;
     if (changedContext) {
       // Matching labels need not identify the same service in a new scope.
       selected.value = [];
@@ -1055,6 +1211,7 @@ watch(
   () => props.blocked || props.state.writeBlocked,
   (value) => {
     if (value) {
+      retirementReview.value = null;
       reviewGeneration++;
       sameScopeReview.value = null;
       approval.invalidate();
@@ -1133,9 +1290,55 @@ onUnmounted(() => {
           </dd>
         </dl>
       </details>
-      <p v-if="scopedInventory && !scopedInventory.available" role="status">
+      <p v-if="retirementClosed" id="mcp-owner-off-closed" role="status">
+        {{ copy.ownerOffClosed }}
+      </p>
+      <p
+        v-else-if="retirementUncertain"
+        id="mcp-owner-off-unknown"
+        role="status"
+      >
+        {{ copy.ownerOffUnknown }}
+      </p>
+      <p
+        v-else-if="scopedInventory && !scopedInventory.available"
+        role="status"
+      >
         {{ copy.unavailable }}
       </p>
+      <button
+        v-if="retirementAvailable && !retirementReview"
+        id="mcp-owner-off"
+        type="button"
+        @click="reviewRetirement"
+      >
+        {{ copy.ownerOff }}
+      </button>
+      <section
+        v-if="retirementReview && retirementAvailable"
+        id="mcp-owner-off-review"
+        aria-labelledby="mcp-owner-off-title"
+        tabindex="-1"
+      >
+        <h3 id="mcp-owner-off-title">{{ copy.ownerOff }}</h3>
+        <p>{{ copy.ownerOffReview }}</p>
+        <div class="actions">
+          <button
+            id="mcp-owner-off-confirm"
+            type="button"
+            :onClick="retirementActions.confirm"
+          >
+            {{ copy.ownerOffConfirm }}
+          </button>
+          <button
+            id="mcp-owner-off-cancel"
+            type="button"
+            :onClick="retirementActions.cancel"
+          >
+            {{ t("cancel") }}
+          </button>
+        </div>
+      </section>
       <form
         v-if="scopedInventory?.available"
         novalidate

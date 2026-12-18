@@ -5,6 +5,13 @@ const en = {
     "Authorize one local MCP client to read only selected service names, kinds, enabled state and runtime. No configuration changes, files, logs, passwords or model/cloud connection.",
   availability:
     "Available only on the same native loopback management instance. Docker, HTTPS management and remote HTTP MCP are not supported here.",
+  ownerOff: "Turn off native MCP access",
+  ownerOffReview:
+    "Withdraw all current native MCP access and pending grant reviews. No new grants will be allowed across normal restarts. This page cannot turn access back on. Management and forwarding continue.",
+  ownerOffConfirm: "Confirm turning off native MCP",
+  ownerOffClosed: "Native MCP access is off. The saved setting was verified.",
+  ownerOffUnknown:
+    "The saved setting is not confirmed. Refresh to check it. Do not send the request again.",
   names: "Services to share",
   ttl: "Grant lifetime (seconds)",
   requestedLifetime: "Requested access lifetime (seconds)",
@@ -82,6 +89,12 @@ export const mcpMessages: Record<Locale, Copy> = {
       "授权一个本机 MCP 客户端仅查看所选服务的名称、类型、启用状态与运行状态。不允许修改配置、读取文件、日志或密码，也不会连接模型或云端。",
     availability:
       "仅支持同一原生回环管理实例；此入口不支持 Docker、HTTPS 管理或远程 HTTP MCP。",
+    ownerOff: "关闭原生 MCP 读取授权",
+    ownerOffReview:
+      "关闭会立即撤回当前令牌和待审核的授权，正常重启后也不再发放新授权。不能从网页重新启用。管理和转发照常运行。",
+    ownerOffConfirm: "确认关闭原生 MCP",
+    ownerOffClosed: "原生 MCP 读取授权已关闭，已核实保存状态。",
+    ownerOffUnknown: "尚未确认是否保存。请刷新核对状态，不要重发关闭请求。",
     names: "允许读取的服务",
     ttl: "授权时长（秒）",
     requestedLifetime: "请求的授权时长（秒）",
@@ -149,6 +162,12 @@ export const mcpMessages: Record<Locale, Copy> = {
       "授權本機 MCP 用戶端僅查看所選服務的名稱、類型、啟用及執行狀態。不允許修改設定、讀取檔案、日誌或密碼，也不會連接模型或雲端。",
     availability:
       "僅支援同一原生回環管理實例；不支援 Docker、HTTPS 管理或遠端 HTTP MCP。",
+    ownerOff: "關閉原生 MCP 讀取授權",
+    ownerOffReview:
+      "關閉會立即撤銷有效權杖和待審核的授權，正常重新啟動後也不發放新授權。無法從網頁重新啟用。管理和轉送照常運作。",
+    ownerOffConfirm: "確認關閉原生 MCP",
+    ownerOffClosed: "原生 MCP 讀取授權已關閉，已核實儲存狀態。",
+    ownerOffUnknown: "尚未確認是否儲存。請重新整理核對狀態，不要重送關閉請求。",
     names: "允許讀取的服務",
     ttl: "授權時間（秒）",
     requestedLifetime: "請求的授權時長（秒）",
@@ -216,6 +235,12 @@ export const mcpMessages: Record<Locale, Copy> = {
       "許本機 MCP 客戶端察所選服務之名、類、啟用及運行。不得改配置、讀檔案、日誌、密碼，亦不連模型雲端。",
     availability:
       "限同一原生回環管理實例；Docker、HTTPS 管理與遠端 HTTP MCP 皆未支援。",
+    ownerOff: "停原生 MCP 讀權",
+    ownerOffReview:
+      "停之則現行令牌、待審之授權俱廢，常態重啟亦不新授。網頁不可復啟；管理、轉送如常。",
+    ownerOffConfirm: "確認停原生 MCP",
+    ownerOffClosed: "原生 MCP 讀權已停，存錄已驗。",
+    ownerOffUnknown: "存錄未得核實。宜刷新查之，勿重送停令。",
     names: "可讀服務",
     ttl: "授權時限（秒）",
     requestedLifetime: "所請授權時限（秒）",
@@ -281,6 +306,14 @@ export const mcpMessages: Record<Locale, Copy> = {
       "Autorisez un client MCP local à lire uniquement le nom, le type, l’activation et l’état d’exécution des services sélectionnés. Ni modification, fichier, journal, mot de passe, modèle ni cloud.",
     availability:
       "Uniquement sur la même instance native de gestion en boucle locale. Docker, la gestion HTTPS et MCP HTTP distant ne sont pas pris en charge.",
+    ownerOff: "Désactiver l’accès MCP natif",
+    ownerOffReview:
+      "Retire immédiatement les jetons actifs et les demandes en attente. Aucun nouvel accès ne sera accordé après un redémarrage normal. Cette page ne peut pas le réactiver. La gestion et le transfert continuent.",
+    ownerOffConfirm: "Confirmer la désactivation du MCP natif",
+    ownerOffClosed:
+      "L’accès MCP natif est désactivé. L’enregistrement du réglage a été vérifié.",
+    ownerOffUnknown:
+      "L’enregistrement n’est pas confirmé. Actualisez pour vérifier l’état. Ne renvoyez pas la demande.",
     names: "Services à partager",
     ttl: "Durée de l’autorisation (secondes)",
     requestedLifetime: "Durée d’autorisation demandée (secondes)",
@@ -357,6 +390,14 @@ export const mcpMessages: Record<Locale, Copy> = {
       "Permesu al unu loka MCP-kliento legi nur nomojn, tipojn, ebligon kaj rulstaton de elektitaj servoj. Neniu ŝanĝo, dosiero, protokolo, pasvorto, modelo aŭ nubo.",
     availability:
       "Nur en la sama denaska loka administra instanco. Docker, HTTPS-administrado kaj fora HTTP MCP ne estas subtenataj.",
+    ownerOff: "Malŝalti denaskan MCP-aliron",
+    ownerOffReview:
+      "Tuj revokas aktualajn ĵetonojn kaj atendantajn rajtigpetojn. Post normala restartigo ne eblos doni novajn rajtojn. Ĉi tiu paĝo ne povas reŝalti la aliron. Mastrumado kaj plusendado daŭras.",
+    ownerOffConfirm: "Konfirmi malŝalton de denaska MCP",
+    ownerOffClosed:
+      "Denaska MCP-aliro estas malŝaltita. La konservita agordo estas kontrolita.",
+    ownerOffUnknown:
+      "Konservo ne estas konfirmita. Aktualigu por kontroli la staton. Ne resendu la peton.",
     names: "Kunhavigotaj servoj",
     ttl: "Daŭro de permeso (sekundoj)",
     requestedLifetime: "Petita alira daŭro (sekundoj)",

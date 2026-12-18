@@ -20,6 +20,30 @@ func (s *Server) ConfigureMCPNativeLocal(available bool) {
 	host, _, e := net.SplitHostPort(s.host)
 	s.mcpNativeLocalAvailable = available && e == nil && host == "127.0.0.1" && !s.requireTLS
 }
+
+// ConfigureMCPNativeOwnerOff permits a restrictive owner control on native
+// loopback only. It does not enable any grant, TLS transport, or host policy.
+func (s *Server) ConfigureMCPNativeOwnerOff(available bool) {
+	host, _, e := net.SplitHostPort(s.host)
+	s.mcpNativeOwnerOffAvailable = available && e == nil && (host == "127.0.0.1" || s.requireTLS && host == "localhost")
+}
+
+func (s *Server) nativeOwnerOffPermitted(r *http.Request, p core.Principal) bool {
+	host, _, e := net.SplitHostPort(r.RemoteAddr)
+	if !s.mcpNativeOwnerOffAvailable || e != nil || host != "127.0.0.1" {
+		return false
+	}
+	for _, header := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Proxy-Authorization"} {
+		if len(r.Header.Values(header)) != 0 {
+			return false
+		}
+	}
+	h := r.Header.Values("X-Happy-Session")
+	o := r.Header.Values("X-Happy-Owner")
+	return len(h) == 1 && h[0] != "" && s.trackedSessionMatches(r, p) &&
+		len(o) == 1 && o[0] != "" && o[0] == s.ownerStamp(p)
+}
+
 func (s *Server) mcpAudience() string { return "http://" + s.host + "/api/mcp/read" }
 func mcpBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
@@ -137,8 +161,11 @@ func (s *Server) serveMCPGrants(w http.ResponseWriter, r *http.Request, p core.P
 			s.mcpError(w, e)
 			return
 		}
-		result.Available = s.mcpNativeLocalAvailable
-		if !result.Available {
+		result.Available = result.Available && s.mcpNativeLocalAvailable
+		// Advertise owner control only in this exact local authenticated
+		// context. Do not infer it from grant transport availability.
+		result.OwnerOffAvailable = s.nativeOwnerOffPermitted(r, p)
+		if !result.Available && result.Reason == "" {
 			result.Reason = "mcp_native_local_required"
 		}
 		write(w, 200, result)
@@ -152,6 +179,16 @@ func (s *Server) serveMCPGrants(w http.ResponseWriter, r *http.Request, p core.P
 		problem(w, 403, "origin_denied")
 		return
 	}
+	if r.URL.Path == "/api/mcp/grants/retire" {
+		if !s.mcpNativeOwnerOffAvailable {
+			problem(w, 409, "mcp_unavailable")
+			return
+		}
+		if !s.nativeOwnerOffPermitted(r, p) {
+			problem(w, 403, "owner_denied")
+			return
+		}
+	}
 	raw, ok := mcpBody(w, r)
 	if !ok {
 		return
@@ -159,6 +196,23 @@ func (s *Server) serveMCPGrants(w http.ResponseWriter, r *http.Request, p core.P
 	var result any
 	var e error
 	switch r.URL.Path {
+	case "/api/mcp/grants/retire":
+		var v struct {
+			Version uint64 `json:"version"`
+			Confirm bool   `json:"confirm"`
+		}
+		if !scheduleRemovalJSON(raw, []string{"version", "confirm"}, false, &v) {
+			problem(w, 400, "invalid_input")
+			return
+		}
+		if !v.Confirm {
+			problem(w, 400, "confirmation_required")
+			return
+		}
+		e = s.gateway.RetireNativeMCPAsOwner(p, v.Version)
+		result = struct {
+			Mode string `json:"mode"`
+		}{"off"}
 	case "/api/mcp/grants/preview":
 		var v core.MCPGrantRequest
 		if !scheduleRemovalJSON(raw, []string{"version", "names", "ttlSeconds"}, false, &v) &&
