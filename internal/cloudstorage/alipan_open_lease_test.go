@@ -211,47 +211,56 @@ type alipanFinalLockCaller struct {
 	context.Context
 	errReads atomic.Int32
 	sampled  chan struct{}
+	resume   chan struct{}
+	sampleAt int32
 }
 
 func (c *alipanFinalLockCaller) Err() error {
 	err := c.Context.Err()
-	if c.errReads.Add(1) == 2 {
-		// The post-callback cancellation check has already seen a live caller.
+	if c.errReads.Add(1) == c.sampleAt {
 		close(c.sampled)
+		<-c.resume
 	}
 	return err
 }
 
 func TestOfficialAlipanCallerCanceledAtFinalLock(t *testing.T) {
-	base, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	caller := &alipanFinalLockCaller{Context: base, sampled: make(chan struct{})}
-	lease := &browserLease{ctx: t.Context(), expires: time.Now().Add(time.Minute)}
-	conn := &BrowserConnection{lease: lease, clock: time.Now}
-	conn.mu.Lock()
-	finished := make(chan error, 1)
-	go func() {
-		finished <- conn.runOfficialAlipanReader(caller, base, lease, nil, func(context.Context, BinaryReader) error { return nil })
-	}()
-	select {
-	case <-caller.sampled:
-		// The second Err has captured nil. Cancellation happens before
-		// the final lease lock can be acquired, not before that read.
-		cancel()
-	case <-time.After(5 * time.Second):
-		conn.mu.Unlock()
-		t.Fatal("post-callback caller check was not reached")
-	}
-	conn.mu.Unlock()
-	select {
-	case err := <-finished:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("got %v, want caller cancellation", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("review did not return")
-	}
-	if conn.lease != lease {
-		t.Fatal("caller cancellation retired the grant")
+	for _, tc := range []struct {
+		name     string
+		sampleAt int32
+	}{{"before_scope_check", 2}, {"before_final_lock", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			caller := &alipanFinalLockCaller{Context: base, sampled: make(chan struct{}), resume: make(chan struct{}), sampleAt: tc.sampleAt}
+			lease := &browserLease{ctx: t.Context(), expires: time.Now().Add(time.Minute)}
+			conn := &BrowserConnection{lease: lease, clock: time.Now}
+			conn.mu.Lock()
+			finished := make(chan error, 1)
+			go func() {
+				finished <- conn.runOfficialAlipanReader(caller, base, lease, nil, func(context.Context, BinaryReader) error { return nil })
+			}()
+			select {
+			case <-caller.sampled:
+				cancel()
+			case <-time.After(5 * time.Second):
+				close(caller.resume)
+				conn.mu.Unlock()
+				t.Fatal("caller boundary not reached")
+			}
+			close(caller.resume)
+			conn.mu.Unlock()
+			select {
+			case err := <-finished:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("got %v, want caller cancellation", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("review did not return")
+			}
+			if conn.lease != lease {
+				t.Fatal("caller cancellation retired the grant")
+			}
+		})
 	}
 }

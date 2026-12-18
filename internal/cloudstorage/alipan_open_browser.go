@@ -125,6 +125,9 @@ func (c *BrowserConnection) runOfficialAlipanReader(caller, parent context.Conte
 		return callerErr
 	}
 	if !officialAlipanReadAllowed(caller) {
+		if err := caller.Err(); err != nil {
+			return err
+		}
 		return ErrScope
 	}
 	c.mu.Lock()
