@@ -20,8 +20,9 @@ HERE = Path(__file__).resolve().parent
 contract = runpy.run_path(str(HERE / "feed-client-contract.py"))
 ARCH, VERSION = contract["ARCH"], contract["VERSION"]
 require, package_name = contract["require"], contract["package_name"]
-public_der, require_apk_keys = contract["public_der"], contract["require_apk_keys"]
+public_der = contract["public_der"]
 usign_key_id = contract["usign_key_id"]
+PUBLIC_ASSETS = contract["PUBLIC_ASSETS"]
 
 ROOT = HERE.parents[2]
 BOARDS = {"amd64": "x86/64", "arm64": "armsr/armv8"}
@@ -211,6 +212,26 @@ def receipt(text, title, path):
     return digest
 
 
+def release_apk_public_keys(apk, index):
+    normalized = []
+    for raw in (apk, index):
+        der = public_der(raw)
+        payload = base64.b64decode(b"".join(raw.splitlines()[1:-1]), validate=True)
+        # The public-key parser may ignore bytes after the parsed DER.
+        # Artifacts preserve original public-file bytes, so refuse extras.
+        require(bool(der) and payload == der, "OpenWrt release PEM must contain exact public DER")
+        normalized.append(der)
+    require(normalized[0] != normalized[1], "package and index public keys must be distinct")
+
+
+def release_usign_public_key(key):
+    # Publish the stock public-file form only. usign permits operator
+    # comments that can contain unrelated information; never export them.
+    key_id = usign_key_id(key)
+    require(key.splitlines()[0] == ("untrusted comment: public key " + key_id).encode("ascii"),
+            "OpenWrt IPK release key requires the stock public-key comment")
+
+
 def signing_options(keys, raw):
     require(len(set(raw.values())) == 3 and len({os.environ[k+"_PIN"] for k in KEYS}) == 3,
             "APK, index and IPK require independent key pairs")
@@ -225,8 +246,8 @@ def signing_options(keys, raw):
 
     # A byte pin does not identify a signer: LF and CRLF can encode the
     # same public key. Enforce the client contract before writing any key.
-    require_apk_keys(inputs["APK"][0], inputs["INDEX"][0])
-    usign_key_id(inputs["IPK"][0])
+    release_apk_public_keys(inputs["APK"][0], inputs["INDEX"][0])
+    release_usign_public_key(inputs["IPK"][0])
     options = {}
     for role, (material, secret, pin) in inputs.items():
         public = keys/role/("operator.pub" if role == "IPK" else "operator.pem")
@@ -235,6 +256,20 @@ def signing_options(keys, raw):
         write(private, secret)
         options[role] = (private, ["--public-key", public, "--public-key-sha256", pin])
     return options
+
+
+def approved_public_assets(keys):
+    # Read only the public argument already used to build/verify each
+    # repository. Never open, serialize, or expose the private tuple member.
+    rows = {}
+    for role, name in PUBLIC_ASSETS.items():
+        args = keys[role][1]
+        raw = contract["read_input"](args[1], 65536)
+        require(sha256(raw) == args[3], "OpenWrt public key changed during signing")
+        rows[name] = raw
+    release_apk_public_keys(rows[PUBLIC_ASSETS["APK"]], rows[PUBLIC_ASSETS["INDEX"]])
+    release_usign_public_key(rows[PUBLIC_ASSETS["IPK"]])
+    return rows
 
 
 def signed_packages(work, tools, common, build, tree, programs, keys):
@@ -280,10 +315,12 @@ def package(tmp, version, sha, signed, raw):
     build = ["--native-version", version, "--relocated-product-pins",
              ",".join(pins[a+"-product.json"] for a in ARCH)]
     common = [*pair, "--version", version[1:]+"-r0"]
+    public_assets = {}
     if signed:
         with tempfile.TemporaryDirectory(dir=work) as directory:
-            apk, ipk = signed_packages(work, tools, common, build, tree, programs,
-                                       signing_options(Path(directory), raw))
+            keys = signing_options(Path(directory), raw)
+            apk, ipk = signed_packages(work, tools, common, build, tree, programs, keys)
+            public_assets = approved_public_assets(keys)
     else:
         fresh = work/"fresh"
         run("build-from-source.py", "--stage-native-pair", *pair, *build, "--output", fresh)
@@ -309,6 +346,11 @@ def package(tmp, version, sha, signed, raw):
                 write(feed/family/label/name, data)
                 for item in indexes:
                     write(feed/family/label/item, regular(folder/item, 8 << 20))
+    # GitHub Release carries the public bytes; the existing feed tree
+    # records the same signer-approved pins without changing its layout.
+    for name, data in public_assets.items():
+        write(release/name, data)
+        hashes[name] = sha256(data)
     manifest = json.dumps(dict(version=version, sourceCommit=sha, sourceTree=tree, products=products,
                                files=hashes, signed=signed), sort_keys=True).encode()+b"\n"
     write(release/"openwrt.json", manifest)
@@ -325,12 +367,19 @@ def bundle(feed, version, sha):
     files = {name: regular(feed/name) for name in names}
     hashes = {name: sha256(data) for name, data in files.items()}
     manifest = json.loads(files["openwrt.json"])
+    package_pins = {Path(k).name: h for k, h in hashes.items() if k.endswith((".apk", ".ipk"))}
+    assets = manifest["files"]
+    require(isinstance(assets, dict) and set(assets) == package_pins.keys() | set(PUBLIC_ASSETS.values())
+            and all(isinstance(assets[n], str) and re.fullmatch(r"[a-f0-9]{64}", assets[n])
+                    and assets[n] != "0"*64 for n in PUBLIC_ASSETS.values())
+            and len({assets[n] for n in PUBLIC_ASSETS.values()}) == len(PUBLIC_ASSETS),
+            "Invalid OpenWrt public key inventory")
     require(set(manifest) == {"version", "sourceCommit", "sourceTree", "products", "files", "signed"} and
             manifest["version"] == version and manifest["signed"] is True and manifest["sourceCommit"] == sha
             and manifest["sourceTree"] == git("rev-parse", "HEAD^{tree}")
             and set(manifest["products"]) == set(ARCH)
             and all(re.fullmatch("[0-9a-f]{64}", pin) for pin in manifest["products"].values())
-            and manifest["files"] == {Path(k).name: h for k, h in hashes.items() if k.endswith((".apk", ".ipk"))},
+            and all(assets[n] == pin for n, pin in package_pins.items()),
             "Feed differs from signed release")
     return sha256(json.dumps(hashes, sort_keys=True).encode()), files
 
@@ -464,6 +513,15 @@ def require_sealed_download_packages(downloads, seal, files):
         require(doc["files"].get(name) == rows.get(name) == pin
                 and sha256(regular(downloads/name)) == pin,
                 "OpenWrt package differs between sealed downloads and feed: "+name)
+
+    key_names = set(PUBLIC_ASSETS.values())
+    require({n for n in doc["files"] if n.startswith("happy-openwrt-")} == key_names
+            and {n for n in rows if n.startswith("happy-openwrt-")} == key_names,
+            "OpenWrt public key roster differs from the signer receipt")
+    for name in sorted(key_names):
+        require(router["files"].get(name) == doc["files"][name] == rows[name]
+                == sha256(regular(downloads/name, 65536)),
+                "OpenWrt public key differs from the signer receipt: "+name)
 
 
 def prepare_publication(tmp, version, sha):

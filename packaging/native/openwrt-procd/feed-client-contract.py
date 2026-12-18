@@ -8,6 +8,7 @@ import subprocess
 
 
 ARCH = {"amd64": "x86_64", "arm64": "aarch64_generic"}
+PUBLIC_ASSETS = {"APK": "happy-openwrt-apk.pem", "INDEX": "happy-openwrt-index.pem", "IPK": "happy-openwrt-ipk.pub"}
 
 
 VERSION = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")

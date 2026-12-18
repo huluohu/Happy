@@ -47,8 +47,11 @@ Variable 分别是公钥文件原始字节的单行 Base64 和独立批准的公
 | `armsr/armv8` | `aarch64_generic` | `25.12/aarch64_generic/packages.adb` | `24.10/aarch64_generic/Packages.gz` |
 
 例如 ARM 目标上 `apk --print-arch` 可能显示 `aarch64`，不能用它代替 `/etc/apk/arch`。
-再从运营方取得**公钥文件**，通过独立可信渠道核准每个文件的
-SHA-256，不能把刚下载的文件自行算出的摘要当成批准值。导入公钥会影响设备包管理器对其他源的
+从同版 GitHub Release 附件取得**公钥文件**：25.12 下载 `happy-openwrt-apk.pem`（包）
+及 `happy-openwrt-index.pem`（索引）；24.10 下载 `happy-openwrt-ipk.pub`。
+发布只接受原厂 usign 默认公钥注释（仅公钥 ID），不会随附件公开自定义注释。
+通过独立可信渠道核准每个文件的 SHA-256；刚下载的文件、同一 Release 的校验清单或软件源回执
+提供的摘要都不能代替这份批准。导入公钥会影响设备包管理器对其他源的
 信任，不是只为 Happy 授权；不能确认时不要导入。
 
 Linux 原生发行包中的同版 OpenWrt 离线帮助目录包含[软件源准备工具](prepare-feed-client.py)、

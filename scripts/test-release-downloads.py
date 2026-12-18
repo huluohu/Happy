@@ -362,7 +362,7 @@ class NasDownloads(unittest.TestCase):
         tag = identity["version"]
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            names = m["linux_names"](tag) | m["router_names"](tag) | m["nas_names"](tag, 41) | {"SHA256SUMS"}
+            names = m["linux_names"](tag) | m["router_names"](tag, signed=True) | m["nas_names"](tag, 41) | {"SHA256SUMS"}
             for name in names:
                 (root/name).write_text(name)
             manifest = dict(**identity, files={n:m["sha"](root/n) for n in names}, mode="release",
@@ -547,7 +547,7 @@ class Release(unittest.TestCase):
             (root/name).write_bytes(support["fixture"]["png"](pixels))
         for folder, names, receipt, fields in (
             (self.desktop, m["linux_names"](tag)|{"SHA256SUMS"}, "desktop.json", dict(webDistSHA256="5"*64)),
-            (self.router, m["router_names"](tag), "openwrt.json", dict(signed=True)),
+            (self.router, m["router_names"](tag, signed=True), "openwrt.json", dict(signed=True)),
         ):
             for name in names:
                 (folder/name).write_bytes(bundles.get(name, name.encode()))
@@ -724,7 +724,7 @@ class Release(unittest.TestCase):
         self.assertEqual(commands,list(m["ARCHES"]))
         seal = self.gather(True,
                            stcp=(root/"HappySTCP",pins))
-        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),24)
+        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),27)
 
     def test_stcp_dependencies_require_original_locks(self):
         build = runpy.run_path(str(Path(__file__).with_name("release-stcp.py")))
@@ -760,7 +760,7 @@ class Release(unittest.TestCase):
             gather(pins.rsplit(":",1)[0]+":"+m["sha"](archive))
         saved.replace(archive)
         seal = gather()
-        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),24)
+        self.assertEqual(len(m["sealed"](self.identity,self.out,seal,stcp=True)),27)
         note = m["record"](self.out/"release.json")["stcp"]
         self.assertEqual(note,dict(signed=False,pairingSHA256=pins[:64]))
         with self.assertRaises(ValueError):
@@ -837,7 +837,7 @@ class Release(unittest.TestCase):
     def test_all_downloads(self):
         seal = self.gather()
         files = m["sealed"](self.identity, self.out, seal)
-        self.assertEqual(len(files),22)
+        self.assertEqual(len(files),25)
         self.assertNotIn("nas-status.json",files)
         manifest = m["record"](self.out/"release.json")
         self.assertIs(manifest["nasSigned"], False)
@@ -949,9 +949,16 @@ class Release(unittest.TestCase):
                         path.write_bytes(original)
                         status["reviews"]["dsm"][arch] = approved
 
+    def ordinary_router_preview(self):
+        path = self.router/"openwrt.json"
+        router = m["record"](path)
+        for name in m["OPENWRT_PUBLIC"]:
+            router["files"].pop(name)
+            (self.router/name).unlink()
+        path.write_text(json.dumps(dict(router, signed=False)))
+
     def test_dry_run_requires_dsm_proposals_only_when_packaged(self):
-        router = self.router/"openwrt.json"
-        router.write_text(json.dumps(dict(m["record"](router), signed=False)))
+        self.ordinary_router_preview()
         status = self.nas/"nas-status.json"
         summary = m["record"](status)
         status.write_text(json.dumps(dict(summary, reviews={})))
@@ -1035,10 +1042,7 @@ class Release(unittest.TestCase):
                 file.unlink()
         with self.assertRaises(ValueError):
             self.gather()
-        path = self.router/"openwrt.json"
-        row = m["record"](path)
-        row["signed"] = False
-        path.write_text(json.dumps(row))
+        self.ordinary_router_preview()
         status = self.nas/"nas-status.json"
         status.write_text(json.dumps(dict(m["record"](status), artifacts={}, state="blocked")))
         seal = self.gather(False)
@@ -1179,7 +1183,7 @@ class Release(unittest.TestCase):
             for name in (*pair["names"](self.tag).values(), pair["RECEIPT"]):
                 self.assertEqual(state["body"].count("]("+m["download_url"](self.tag,name)+")"), int(https))
             base = "https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag
-            for name in (m["nas_names"](self.tag,22) | m["linux_names"](self.tag) | m["router_names"](self.tag)
+            for name in (m["nas_names"](self.tag,22) | m["linux_names"](self.tag) | m["router_names"](self.tag, signed=True)
                          | {"release.json", "SHA256SUMS.release"}):
                 url = f"https://github.com/huluohu/Happy/releases/download/{self.tag}/{name}"
                 self.assertEqual(state["body"].count("]("+url+")"), 1, name)

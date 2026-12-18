@@ -16,14 +16,21 @@ feed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(feed)
 
 
+def fixture_public_keys():
+    return {name: ("fixture:"+name).encode() for name in feed.PUBLIC_ASSETS.values()}
+
+
+def fixture_feed_pins(files):
+    packages = {Path(n).name:raw for n,raw in files.items() if n.endswith((".apk", ".ipk"))}
+    return {n:feed.sha256(raw) for n,raw in (packages | fixture_public_keys()).items()}
+
+
 def closed_downloads(root, feed_files, *, substitute=None):
     downloads = root/"downloads"
     meta = json.loads(feed_files["openwrt.json"])
     pins = {}
-    for path, raw in feed_files.items():
-        if not path.endswith((".apk", ".ipk")):
-            continue
-        name = Path(path).name
+    packages = {Path(path).name:raw for path,raw in feed_files.items() if path.endswith((".apk", ".ipk"))}
+    for name, raw in (packages | fixture_public_keys()).items():
         data = raw if name != substitute else raw+b"reviewed as part of a different download set"
         feed.write(downloads/name, data)
         pins[name] = feed.sha256(data)
@@ -55,6 +62,79 @@ class PublicFeedReadback(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not match"):
                 feed.public_feed_copies(version, commit, files, feed.time.monotonic()+360)
             self.assertEqual(bad.call_count, 5*30)
+
+    def test_sealed_downloads_cannot_substitute_or_add_signer_public_keys(self):
+        # The release and its own seal may agree on a substituted public
+        # file; compare them to the independent signer receipt in the feed.
+        files = {name: name.encode() for name in feed.layout("v1.2.3")}
+        key = "happy-openwrt-index.pem"
+        public = {name: (name+" fixture").encode() for name in (
+            "happy-openwrt-apk.pem", key, "happy-openwrt-ipk.pub")}
+        packages = {Path(n).name: raw for n, raw in files.items() if n.endswith((".apk", ".ipk"))}
+        meta = dict(version="v1.2.3", sourceCommit="a"*40, sourceTree="b"*40, signed=True,
+                    products={"amd64":"1"*64, "arm64":"2"*64},
+                    files={n:feed.sha256(raw) for n,raw in (packages | public).items()})
+        files["openwrt.json"] = json.dumps(meta).encode()
+
+        def check(actual):
+            data = {n:feed.sha256(raw) for n,raw in (packages | actual).items()}
+            release = json.dumps({**meta, "mode":"release", "openwrtSigned":True, "files":data}).encode()
+            raw_files = packages | actual | {"release.json":release}
+            checksums = "".join(f"{feed.sha256(raw)}  {n}\n" for n,raw in sorted(raw_files.items())).encode()
+            with patch.object(feed, "regular", side_effect=lambda path, *args: checksums
+                              if path.name == "SHA256SUMS.release" else raw_files[path.name]):
+                feed.require_sealed_download_packages(Path("/owned-download-fixture"), feed.sha256(checksums), files)
+
+        check(public)
+        apk = "happy-openwrt-apk.pem"
+        for changed in ({**public, key: b"substituted"}, {**public, key:public[apk], apk:public[key]},
+                        {n:b for n,b in public.items() if n != key},
+                        {**public, "happy-openwrt-extra.key": b"not an allowed role"}):
+            with self.subTest(names=list(changed)), self.assertRaisesRegex(ValueError, "OpenWrt public key"):
+                check(changed)
+        with self.assertRaisesRegex(ValueError, "Invalid Release checksum row"):
+            check({**public, "happy-openwrt-../wrong.pem": b"not a safe asset name"})
+
+    def test_exported_public_roles_never_open_private_signing_paths(self):
+        # Generate ephemeral public PEM bytes through pipes. No signing.
+        import base64
+
+        def pem():
+            generated = subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519"],
+                                       capture_output=True, check=True)
+            return subprocess.check_output(["openssl", "pkey", "-pubout"], input=generated.stdout)
+
+        fixture = {"APK":pem(), "INDEX":pem(),
+                   "IPK":b"untrusted comment: public key 0001020304050607\n"+base64.b64encode(b"Ed"+bytes(range(40)))+b"\n"}
+        paths = {Path("/owned-public")/role:raw for role,raw in fixture.items()}
+        keys = {role:(Path("/must-not-read")/role,
+                      ["--public-key", Path("/owned-public")/role, "--public-key-sha256", feed.sha256(raw)])
+                for role,raw in fixture.items()}
+        with patch.dict(feed.contract, read_input=lambda path, limit: paths[path]):
+            self.assertEqual(feed.approved_public_assets(keys),
+                             {feed.PUBLIC_ASSETS[role]:raw for role,raw in fixture.items()})
+            hidden = b"untrusted comment: private/operator/fixture\n" + fixture["IPK"].splitlines()[1] + b"\n"
+            path = Path("/owned-public/IPK")
+            paths[path] = hidden
+            ipk = (keys["IPK"][0], ["--public-key", path, "--public-key-sha256", feed.sha256(hidden)])
+            with self.assertRaisesRegex(ValueError, "stock public-key comment"):
+                feed.approved_public_assets({**keys, "IPK":ipk})
+            paths[path] = fixture["IPK"]
+            for role in ("APK", "INDEX"):
+                original = fixture[role]
+                payload = base64.b64decode(b"".join(original.splitlines()[1:-1]), validate=True)
+                appended = (b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(payload + b"fixture-extra")
+                            + b"\n-----END PUBLIC KEY-----\n")
+                self.assertEqual(feed.public_der(appended), feed.public_der(original))
+                path = Path("/owned-public") / role
+                paths[path] = appended
+                args = ["--public-key", path, "--public-key-sha256", feed.sha256(appended)]
+                with self.assertRaisesRegex(ValueError, "exact public DER"):
+                    feed.approved_public_assets({**keys, role:(keys[role][0], args)})
+                paths[path] = original
+            paths[Path("/owned-public/INDEX")] = fixture["APK"]
+            with self.assertRaisesRegex(ValueError, "changed during signing"):
+                feed.approved_public_assets(keys)
 
     def test_historical_public_copies_include_both_versioned_manifests_but_not_stable(self):
         version, commit = "v1.2.3", "7"*40
@@ -356,8 +436,7 @@ class ReleaseFeed(unittest.TestCase):
         folder = self.root/"openwrt-feed"
         meta = dict(sourceCommit=source, sourceTree=tree, signed=True, version=self.v,
                     products={"amd64":"1"*64, "arm64":"2"*64},
-                    files={Path(n).name:feed.sha256(b) for n,b in self.files.items()
-                           if n.endswith((".apk", ".ipk"))})
+                    files=fixture_feed_pins(self.files))
         self.files["openwrt.json"] = json.dumps(meta).encode()
         for name, data in self.files.items():
             feed.write(folder/name, data)
@@ -490,7 +569,7 @@ class ReleaseFeed(unittest.TestCase):
         tree = feed.git("rev-parse", "HEAD^{tree}")
         self.files["openwrt.json"] = json.dumps(dict(version=self.v,sourceCommit=source,
             sourceTree=tree,signed=True,products={"amd64":"1"*64,"arm64":"2"*64},
-            files={Path(n).name:feed.sha256(b) for n,b in self.files.items() if n.endswith((".apk",".ipk"))})).encode()
+            files=fixture_feed_pins(self.files))).encode()
         for name, raw in self.files.items():
             feed.write(self.root/"openwrt-feed"/name, raw)
         feed.write(self.root/"router"/"openwrt.json", self.files["openwrt.json"])
@@ -533,7 +612,7 @@ class ReleaseFeed(unittest.TestCase):
         router = self.root/"router"
         meta = dict(version=self.v,sourceCommit=source,sourceTree=tree,signed=True,
                     products={"amd64":"1"*64,"arm64":"2"*64},
-                    files={Path(n).name:feed.sha256(b) for n,b in self.files.items() if n.endswith((".apk",".ipk"))})
+                    files=fixture_feed_pins(self.files))
         self.files["openwrt.json"] = json.dumps(meta).encode()
         for name, raw in self.files.items():
             feed.write(folder/name,raw)
@@ -651,8 +730,7 @@ class ReleaseFeed(unittest.TestCase):
         root = self.root/"openwrt-feed"
         meta = {"sourceTree": "b"*40, "sourceCommit": sha, "version": self.v, "signed": True,
                 "products": {"amd64":"1"*64, "arm64":"2"*64},
-                "files": {Path(n).name:feed.sha256(b) for n,b in self.files.items()
-                          if n.endswith((".apk", ".ipk"))}}
+                "files": fixture_feed_pins(self.files)}
         self.files["openwrt.json"] = json.dumps(meta).encode()
         for name, data in self.files.items():
             feed.write(root/name, data)

@@ -17,6 +17,9 @@ import zlib
 
 SHA = re.compile("[0-9a-f]{64}")
 ARCHES = ("amd64", "arm64")
+OPENWRT = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                            "packaging/native/openwrt-procd/feed-client-contract.py"))
+OPENWRT_PUBLIC = frozenset(OPENWRT["PUBLIC_ASSETS"].values())
 
 
 def require(ok, message):
@@ -83,10 +86,11 @@ def check_desktop_checksums(tag, files):
             "Desktop archive checksums differ")
 
 
-def router_names(tag):
+def router_names(tag, *, signed=False):
     v = numeric(tag)
-    return {name for arch in ("x86_64", "aarch64_generic")
-            for name in (f"happy-{v}-r0-{arch}.apk", f"happy_{v}-r0_{arch}.ipk")}
+    packages = {name for arch in ("x86_64", "aarch64_generic")
+                for name in (f"happy-{v}-r0-{arch}.apk", f"happy_{v}-r0_{arch}.ipk")}
+    return packages | OPENWRT_PUBLIC if signed else packages
 
 
 def inventory(identity, packages):
@@ -275,7 +279,7 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
     check_desktop_checksums(tag, base["files"])
     helpers = linux_helper_review(identity, base["files"], linux_handoff, directory=desktop, products=products)
     packages = record(router/"openwrt.json")
-    require(set(packages["files"]) == router_names(tag) and packages["signed"] is publish
+    require(set(packages["files"]) == router_names(tag, signed=publish) and packages["signed"] is publish
             and packages == dict(**identity, products=products, files=packages["files"], signed=publish),
             "OpenWrt source, products, signing mode or roster differs")
     match_receipt(router, "openwrt.json", packages)
@@ -322,7 +326,7 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
     require(manifest["mode"] == "release" and manifest["openwrtSigned"] is True
             and manifest.get("nasSigned") is False and manifest.get("qnapFreshOnly") is True
             and all(manifest[k] == identity[k] for k in identity), "Wrong source, release mode or NAS policy")
-    expected = linux_names(identity["version"]) | router_names(identity["version"]) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
+    expected = linux_names(identity["version"]) | router_names(identity["version"], signed=True) | nas_names(identity["version"], manifest["dsmBuild"]) | {"SHA256SUMS"}
     require(("stcp" in manifest) == stcp, "Changed STCP selection")
     if stcp:
         note = manifest["stcp"]
@@ -712,7 +716,7 @@ def download_url(tag, name):
 def native_downloads(tag, files):
     """Direct Release assets, not package repository or installation claims."""
     v = numeric(tag)
-    expected = linux_names(tag) | router_names(tag) | {"SHA256SUMS.release", "release.json"}
+    expected = linux_names(tag) | router_names(tag, signed=True) | {"SHA256SUMS.release", "release.json"}
     require(expected <= files.keys(), "Missing sealed native download")
 
     def link(name):
@@ -728,6 +732,8 @@ def native_downloads(tag, files):
         f"| macOS portable | {link(f'happy-{tag}-darwin-amd64.tar.gz')} | {link(f'happy-{tag}-darwin-arm64.tar.gz')} |\n"
         f"| OpenWrt 25.12 APK | {link(f'happy-{v}-r0-x86_64.apk')} | {link(f'happy-{v}-r0-aarch64_generic.apk')} |\n"
         f"| OpenWrt 24.10 IPK | {link(f'happy_{v}-r0_x86_64.ipk')} | {link(f'happy_{v}-r0_aarch64_generic.ipk')} |\n\n"
+        "OpenWrt public keys (approve each fingerprint through an independent trusted channel before import): "
+        + " · ".join(link(name) for name in sorted(OPENWRT_PUBLIC)) + ".\n"
         "IPK authenticity is verified through the signed feed index. "
         f"Verify downloads against {link('SHA256SUMS.release')} for this tag. Release manifest: {link('release.json')}. "
         "Its Linux installer helper checksums are build observations, not independent installation approval."
