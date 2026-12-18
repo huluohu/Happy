@@ -43,7 +43,7 @@ print(json.dumps(out))
 
 
 class CLI(TestCase):
-    def run_cli(self, subject, run=RUN):
+    def run_cli(self, subject, run=RUN, hub="owner/happy", expect_failure=False):
         with TemporaryDirectory() as tmp:
             p=Path(tmp)
             gh=p/"gh"
@@ -55,9 +55,12 @@ class CLI(TestCase):
             env=os.environ | {
                 "PATH":str(p)+os.pathsep+os.environ["PATH"], "FAKE_LOG":str(log), "SUBJECT":subject,
                 "GITHUB_EVENT_PATH":str(event), "GITHUB_REPOSITORY":"huluohu/Happy",
-                "GITHUB_EVENT_NAME":"workflow_run",
+                "GITHUB_EVENT_NAME":"workflow_run", "HUB":hub,
             }
-            x=subprocess.run([sys.executable,"-IBS",str(SCRIPT)], env=env, check=True, capture_output=True, text=True)
+            x=subprocess.run([sys.executable,"-IBS",str(SCRIPT)], env=env, check=not expect_failure, capture_output=True, text=True)
+            if expect_failure:
+                self.assertNotEqual(x.returncode, 0)
+                self.assertIn("DOCKERHUB_REPOSITORY", x.stderr)
             return x.stdout.strip(), [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
 
     def test_explicit_release_subject_creates_and_dispatches(self):
@@ -65,8 +68,14 @@ class CLI(TestCase):
         self.assertEqual(out, "Release v0.1.0 dispatched")
         self.assertEqual([row[1].rsplit("/",1)[-1] for row in calls if row[0]=="POST"], ["refs","dispatches"])
 
+    def test_release_without_configured_hub_destination_never_creates_tag(self):
+        for hub in ("", "https://hub.docker.com/r/owner/happy"):
+            with self.subTest(hub=hub):
+                _, calls = self.run_cli("Release v0.1.0", hub=hub, expect_failure=True)
+                self.assertFalse(any(row[0] != "GET" for row in calls))
+
     def test_ordinary_commit_does_not_write(self):
-        _, calls=self.run_cli("Fix sync")
+        _, calls=self.run_cli("Fix sync", hub="")
         self.assertFalse(any(row[0]!="GET" for row in calls))
 
     def test_untrusted_pull_request_does_not_even_read_release_intent(self):

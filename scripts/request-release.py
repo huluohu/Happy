@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 REPO = "repos/huluohu/Happy"
@@ -79,6 +80,8 @@ def main():
     version = subject.removeprefix("Release ")
     if not VERSION.fullmatch(version):
         return
+    validate_hub = runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"]
+    validate_hub(os.environ.get("HUB", ""))
     print("Release", version, request(run, sha, version, gh))
 
 

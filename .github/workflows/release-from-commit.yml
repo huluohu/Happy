@@ -36,4 +36,5 @@ jobs:
       - name: Create and dispatch the requested release tag
         env:
           GH_TOKEN: ${{ github.token }}
+          HUB: ${{ vars.DOCKERHUB_REPOSITORY }}
         run: python3 -IBS scripts/request-release.py
