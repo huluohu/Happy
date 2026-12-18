@@ -109,3 +109,59 @@ func TestDiagnosticsAfterOrdinaryStopReportsStopped(t *testing.T) {
 	}
 	assertReadOnly(t, h)
 }
+
+func TestDiagnoseReportsInstallIDOnlyForVerifiedRetainedData(t *testing.T) {
+	ctx := context.Background()
+	observedID := func(out Outcome) string {
+		t.Helper()
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		switch v := result["retainedInstallID"].(type) {
+		case string:
+			return v
+		case nil:
+			return ""
+		default:
+			t.Fatalf("unexpected retained installation identifier type %T", v)
+			return ""
+		}
+	}
+	t.Run("retained", func(t *testing.T) {
+		h, _ := retainedFixture(t)
+		installID := publicGate(t, h.transitionHost).InstallID
+		removed, err := Uninstall(ctx, h)
+		if err != nil || removed.TransactionID == installID {
+			t.Fatal(removed, err)
+		}
+		h.events, h.actions, h.fs.events = nil, nil, nil
+		got, err := Diagnose(ctx, h)
+		if err != nil || got.Status != "removed_data_retained" || got.TransactionID != removed.TransactionID ||
+			observedID(got) != installID {
+			t.Fatal(got, err, "missing original install ID needed for --reuse-retained")
+		}
+		assertReadOnly(t, h)
+	})
+	t.Run("not removed", func(t *testing.T) {
+		h, _ := retainedFixture(t)
+		got, err := Diagnose(ctx, h)
+		if err != nil || observedID(got) != "" {
+			t.Fatal(got, err)
+		}
+		h.fail = ManagerReload
+		removed, err := Uninstall(ctx, h)
+		if err == nil || removed.TransactionID == "" {
+			t.Fatal(removed, err)
+		}
+		h.fail = ""
+		got, err = Diagnose(ctx, h)
+		if err != nil || !got.RetainedData || observedID(got) != "" {
+			t.Fatal("reported reuse ID before terminal removal", got, err)
+		}
+	})
+}

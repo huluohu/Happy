@@ -226,6 +226,13 @@ happy-native preflight --operation install --reuse-retained ORIGINAL_INSTALL_ID 
 happy-native install --reuse-retained ORIGINAL_INSTALL_ID --bundle RELEASE.tar.gz --bundle-sha256 SHA256 --service-user happy
 ```
 
+After a completed uninstall, run `happy-native diagnose`. Use
+`retainedInstallID` from a successful `removed_data_retained` result as
+`ORIGINAL_INSTALL_ID`, not the separate `transactionID`. An absent
+`retainedInstallID` does not authorize retained reuse. This only identifies
+the retained installation; run the pinned install preflight above and do
+not assume that application contents have been checked or restored.
+
 Settlement commands are alternatives with distinct preconditions, not a script to run in order. Use only the exact ID and action supported by the current observation. finish-install needs the same pinned bundle only if candidate input is missing; retained finish-install preserves its immutable removal-source marker. Terminal retries verify actual artifacts, source records and stopped/ready/boot observations rather than replay effects.
 
 Partial initial installation is directly cancellable only with complete original resource ownership and the complete verified candidate manifest (or already bound removal intent), no execution, and empty data. Missing/partial staging or incomplete original ownership is manual_recovery_required. Where original ownership is intact, finish-install with the original pinned bundle first, then explicitly uninstall. No successful installed receipt is invented to authorize initial cancellation. Uninstall never purges data, backups, history, tombstones, account or unknown files. Retained reuse requires the existing state lock and does not initialize previously uninitialized data.

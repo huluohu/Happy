@@ -245,6 +245,7 @@ type Outcome struct {
 	ManagementReady        bool               `json:"managementReady"`
 	BootEnabled            bool               `json:"bootEnabled"`
 	RetainedData           bool               `json:"retainedData"`
+	RetainedInstallID      string             `json:"retainedInstallID,omitempty"`
 	AllowedActions         []SettlementAction `json:"allowedActions"`
 }
 type SettleRequest struct {

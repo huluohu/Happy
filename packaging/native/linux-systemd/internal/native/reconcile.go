@@ -313,6 +313,12 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 		out.AllowedActions = append(out.AllowedActions, CompleteReady)
 		out.ManagementReady = true
 	}
+	// Publish the separate reuse identifier only after the archived removal,
+	// custody, and repeated host observations were all verified. Terminal
+	// bytes left in the active journal still need settlement, not reuse.
+	if ob.terminal && removalTransaction(ob.tx) && out.Status == "removed_data_retained" {
+		out.RetainedInstallID = ob.ownership.InstallID
+	}
 	return out, nil
 }
 func sameRaw(a, b []byte) bool { return bytes.Equal(a, b) }
