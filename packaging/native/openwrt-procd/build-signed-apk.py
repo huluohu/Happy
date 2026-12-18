@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and verify one offline Happy APK for OpenWrt 25.12 x86-64 or ARM64 generic."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import base64
 import sys
@@ -509,7 +509,7 @@ def build(binary, approved, version, host, key, public_key, output, target="linu
     return digest
 
 
-def verify_local_apk(args):
+def verify_local_apk(args, *, scratch_dir=None):
     """Read a retained local-file install, never infer the identity of a repository selection."""
     signed, host = args.apk, args.imagebuilder_host
     if (not VERSION.fullmatch(args.version) or signed.suffix != ".apk"
@@ -525,7 +525,7 @@ def verify_local_apk(args):
     public = STAGE.read_input(args.public_key, 1 << 16)
     if hashlib.sha256(public).hexdigest() != args.public_key_sha256:
         raise ValueError("operator public key mismatch")
-    with tempfile.TemporaryDirectory(prefix="happy-openwrt-local-") as work:
+    with tempfile.TemporaryDirectory(prefix="happy-openwrt-local-", dir=scratch_dir) as work:
         scratch = Path(work)
         root = scratch / "root"
         sizes, notices = stage_payload(args.binary, args.sha256, root, args.target)
@@ -656,7 +656,7 @@ def repository_row(raw, args, *, regenerated=False):
     return matches[0]
 
 
-def verify_repository_apk(args, *, exact_spec=None):
+def verify_repository_apk(args, *, exact_spec=None, scratch_dir=None):
     """Bind a retained signed repository index to a separately verified APK, offline."""
     tool = args.imagebuilder_host / "bin/apk"
     inputs = (tool, args.apk, args.binary, args.public_key, args.index, args.index_public_key)
@@ -674,10 +674,10 @@ def verify_repository_apk(args, *, exact_spec=None):
         raise ValueError("index key differs")
     # This performs the complete package signature and payload check. Its
     # local-file identity is never a substitute for the repository identity.
-    receipt = verify_local_apk(args)
+    receipt = verify_local_apk(args) if scratch_dir is None else verify_local_apk(args, scratch_dir=scratch_dir)
     del receipt["localFileQ1"]
     stable()
-    with tempfile.TemporaryDirectory(prefix="happy-openwrt-index-") as work:
+    with tempfile.TemporaryDirectory(prefix="happy-openwrt-index-", dir=scratch_dir) as work:
         scratch = Path(work)
         env = {"PATH": str(tool.parent) + ":/usr/bin:/bin", "STAGING_DIR_HOST": str(args.imagebuilder_host),
                "HOME": work, "LANG": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"}
@@ -739,18 +739,93 @@ def verify_repository_apk(args, *, exact_spec=None):
                 indexSha256=args.index_sha256, indexPublicKeySha256=args.index_public_key_sha256)
 
 
-def verify_local_main(argv, *, retain=False, repository=False):
+def verify_retained_apk(args, *, repository):
+    """Verify one published retention directory without re-running retention."""
+    root = args.retained_directory
+    parent = root.parent
+    if (sys.platform != "linux" or root == parent or not root.is_absolute()
+            or root.resolve(strict=True) != root or root.is_relative_to(args.imagebuilder_host)
+            or root.is_relative_to(REPO)):
+        raise ValueError("expected a canonical private APK retention directory")
+    leaves = {"happy.apk", "happy"} | ({"packages.adb"} if repository else set())
+    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    regular = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+    uid = os.geteuid()
+
+    def mounted_pin(fd):
+        value = inode_pin(os.fstat(fd))
+        rows = [row.split()[1:] for row in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+                if row.startswith("mnt_id:")]
+        if len(rows) != 1 or len(rows[0]) != 1 or not rows[0][0].isascii() or not rows[0][0].isdigit():
+            raise ValueError("cannot identify retention mount")
+        return rows[0][0], value
+
+    with ExitStack() as stack:
+        def opened(path, flags, *, dir_fd=None):
+            fd = os.open(path, flags, dir_fd=dir_fd)
+            stack.callback(os.close, fd)
+            return fd
+
+        anchor = opened(parent, directory)
+        held = opened(root.name, directory, dir_fd=anchor)
+        parent_pin, root_pin = mounted_pin(anchor), mounted_pin(held)
+        if (any(os.fstat(fd).st_uid != uid or stat.S_IMODE(os.fstat(fd).st_mode) != 0o700
+                for fd in (anchor, held)) or root_pin[0] != parent_pin[0] or set(os.listdir(held)) != leaves):
+            raise ValueError("unexpected private APK retention directory")
+        originals = {}
+        for name in sorted(leaves):
+            fd = opened(name, regular, dir_fd=held)
+            st = os.fstat(fd)
+            pin = mounted_pin(fd)
+            if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
+                    or st.st_uid != uid or st.st_nlink != 1 or pin[0] != root_pin[0]):
+                raise ValueError("unexpected retained APK member")
+            originals[name] = fd, pin
+
+        # Existing official signature, manifest, digest, and source-specific Q1
+        # verifiers; trust still comes from the independent original approvals.
+        inputs = argparse.Namespace(**vars(args))
+        inputs.apk, inputs.binary = root/"happy.apk", root/"happy"
+        if repository:
+            inputs.index = root/"packages.adb"
+        # Do not honor TMPDIR inside the retained tree or its private parent.
+        scratch = Path("/tmp").resolve(strict=True)
+        if scratch.is_relative_to(parent):
+            raise ValueError("verification scratch must be outside the retained directory")
+        proof = (verify_repository_apk if repository else verify_local_apk)(inputs, scratch_dir=scratch)
+
+        # Reopen fixed names from the original directory and compare held
+        # objects and mount IDs before accepting even identical replacement bytes.
+        def recheck(path, fd, pin, flags, *, dir_fd=None):
+            current = opened(path, flags, dir_fd=dir_fd)
+            if mounted_pin(fd) != pin or mounted_pin(current) != pin:
+                raise ValueError("retained APK directory or member changed")
+
+        recheck(parent, anchor, parent_pin, directory)
+        recheck(root.name, held, root_pin, directory, dir_fd=anchor)
+        for name, (fd, pin) in originals.items():
+            recheck(name, fd, pin, regular, dir_fd=held)
+        if (root.resolve(strict=True) != root or set(os.listdir(held)) != leaves
+                or mounted_pin(held) != root_pin):
+            raise ValueError("retained APK directory changed")
+    return dict(proof, retainedDirectoryVerified=True, originalInvocationVerified=False)
+
+
+def verify_local_main(argv, *, retain=False, repository=False, published=False):
     operation = retain_local_apk if retain else verify_local_apk
     if repository:
         operation = retain_repository_apk if retain else verify_repository_apk
-    parser = argparse.ArgumentParser(description=operation.__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=verify_retained_apk.__doc__ if published else operation.__doc__, allow_abbrev=False)
     if repository:
         for option in ("index", "index-public-key"):
-            parser.add_argument("--" + option, type=Path, required=True, action="append")
+            if not (published and option == "index"):
+                parser.add_argument("--" + option, type=Path, required=True, action="append")
             parser.add_argument("--" + option + "-sha256", required=True, action="append")
     if retain:
         parser.add_argument("--output", type=Path, required=True, action="append")
-    for name in ("apk", "binary", "imagebuilder-host", "public-key"):
+    paths = ("retained-directory",) if published else ("apk", "binary")
+    for name in (*paths, "imagebuilder-host", "public-key"):
         parser.add_argument("--" + name, type=Path, required=True, action="append")
     for name in ("apk-sha256", "sha256", "public-key-sha256", "version"):
         parser.add_argument("--" + name, required=True, action="append")
@@ -761,8 +836,10 @@ def verify_local_main(argv, *, retain=False, repository=False):
             parser.error("supply each path and approval exactly once")
         setattr(args, name, values[0])
     try:
-        receipt = operation(args)
+        receipt = verify_retained_apk(args, repository=repository) if published else operation(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if published:
+            parser.exit(1, "Retained OpenWrt APK directory not verified. Preserve it; do not rerun retention.\n")
         if repository and retain:
             parser.exit(1, "Repository APK retention refused or unconfirmed; inspect the destination separately.\n")
         if repository:
@@ -774,6 +851,10 @@ def verify_local_main(argv, *, retain=False, repository=False):
 
 
 def main():
+    if sys.argv[1:2] == ["--verify-retained-local-apk"]:
+        return verify_local_main(sys.argv[2:], published=True)
+    if sys.argv[1:2] == ["--verify-retained-repository-apk"]:
+        return verify_local_main(sys.argv[2:], repository=True, published=True)
     if sys.argv[1:2] == ["--retain-repository-apk"]:
         return verify_local_main(sys.argv[2:], retain=True, repository=True)
     if sys.argv[1:2] == ["--verify-repository-apk"]:

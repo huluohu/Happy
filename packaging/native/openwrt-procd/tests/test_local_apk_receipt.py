@@ -160,6 +160,60 @@ class LocalAPKReceipt(unittest.TestCase):
                 argv.extend(["--output", str(destination)])
                 if fault == "repeat":
                     argv.extend(["--target", target])
+            def readback_command(retained):
+                replay = argv[:-2]
+                replay[1] = "--verify-retained-repository-apk" if repository else "--verify-retained-local-apk"
+                for flag in ("--apk", "--binary") + (("--index",) if repository else ()):
+                    pos = replay.index(flag)
+                    del replay[pos:pos+2]
+                return replay + ["--retained-directory", str(retained)]
+
+            def verify_readback(receipt):
+                # Original APK/ELF/index are now offline. Only the fixed
+                # closed directory and separately pinned public trust remain.
+                before = {p.name:(p.lstat(), p.read_bytes()) for p in destination.iterdir()}
+                expected = dict(receipt, retainedDirectoryVerified=True, originalInvocationVerified=False)
+                with mock.patch.object(sys, "argv", readback_command(destination)), \
+                     mock.patch.object(apk.subprocess, "run", side_effect=verify), \
+                     mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
+                     mock.patch.object(apk, "read_signing_key", side_effect=AssertionError("no signing")), \
+                     contextlib.redirect_stdout(io.StringIO()) as report:
+                    apk.main()
+                    self.assertEqual(json.loads(report.getvalue()), expected)
+                self.assertEqual({p.name:(p.lstat()[1:7], p.read_bytes()) for p in destination.iterdir()},
+                                 {n:(st[1:7], body) for n, (st, body) in before.items()})
+                extra = destination/"unexpected"
+                extra.touch(mode=0o600)
+                with mock.patch.object(sys, "argv", readback_command(destination)), \
+                     mock.patch.object(apk.subprocess, "run", side_effect=AssertionError("unexpected verification")), \
+                     contextlib.redirect_stdout(io.StringIO()) as report, \
+                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as denied:
+                    apk.main()
+                self.assertEqual((denied.exception.code, report.getvalue()), (1, ""))
+                self.assertTrue(extra.is_file())
+                extra.unlink()
+                if not repository:
+                    def replace_after_proof(args, *, scratch_dir):
+                        proof = original(args, scratch_dir=scratch_dir)
+                        retired = root/"same-bytes-original"
+                        (destination/"happy").rename(retired)
+                        copy = destination/"happy"
+                        copy.write_bytes(retired.read_bytes())
+                        copy.chmod(0o600)
+                        return proof
+
+                    original = apk.verify_local_apk
+                    with mock.patch.object(sys, "argv", readback_command(destination)), \
+                         mock.patch.object(apk, "verify_local_apk", side_effect=replace_after_proof), \
+                         mock.patch.object(apk.subprocess, "run", side_effect=verify), \
+                         mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
+                         contextlib.redirect_stdout(io.StringIO()) as report, \
+                         contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as denied:
+                        apk.main()
+                    self.assertEqual((denied.exception.code, report.getvalue()), (1, ""))
+                    self.assertEqual((destination/"happy").read_bytes(), before["happy"][1])
+                    self.assertEqual(len(seen), 4)
+
             out = io.StringIO()
             with mock.patch.object(sys, "argv", argv), mock.patch.object(apk.subprocess, "run", side_effect=verify), \
                  mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
@@ -214,17 +268,7 @@ class LocalAPKReceipt(unittest.TestCase):
                     for p in (index, package, binary):
                         p.rename(root / ("old-" + p.name))
                     index, package, binary = (destination / name for name in ("packages.adb", "happy.apk", "happy"))
-                    replay = argv[:-2]
-                    replay[1] = "--verify-repository-apk"
-                    for option, path in (("--index", index), ("--apk", package), ("--binary", binary)):
-                        replay[replay.index(option)+1] = str(path)
-                    recorded = io.StringIO()
-                    with mock.patch.object(sys, "argv", replay), mock.patch.object(apk.subprocess, "run", side_effect=verify), \
-                         mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
-                         mock.patch.object(apk, "read_signing_key", side_effect=AssertionError("no signing")), \
-                         contextlib.redirect_stdout(recorded):
-                        apk.main()
-                    self.assertEqual(json.loads(recorded.getvalue()), receipt)
+                    verify_readback(receipt)
                     self.assertEqual(calls, ["index", "regenerate", "compare"] * 3)
                 return
             self.assertEqual(receipt["localFileQ1"], "Q1qqqqqqqqqqqqqqqqqqqqqqqqqqo=")
@@ -239,18 +283,8 @@ class LocalAPKReceipt(unittest.TestCase):
                 # product paths are offline. Public trust stays external.
                 package.rename(root/"offline.apk")
                 binary.rename(root/"offline-elf")
-                replay = argv[:-2]
-                replay[1] = "--verify-local-apk"
-                replay[replay.index("--apk")+1] = str(destination/"happy.apk")
-                replay[replay.index("--binary")+1] = str(destination/"happy")
-                recorded = io.StringIO()
-                with mock.patch.object(sys, "argv", replay), mock.patch.object(apk.subprocess, "run", side_effect=verify), \
-                     mock.patch.object(apk, "bounded_adbdump", side_effect=dump), \
-                     mock.patch.object(apk, "read_signing_key", side_effect=AssertionError("no signing")), \
-                     contextlib.redirect_stdout(recorded):
-                    apk.main()
-                self.assertEqual(json.loads(recorded.getvalue()), receipt)
-                self.assertEqual(len(seen), 3)
+                package, binary = destination/"happy.apk", destination/"happy"
+                verify_readback(receipt)
 
     def test_verified_local_package_both_targets(self):
         for target in apk.APK_ARCH:

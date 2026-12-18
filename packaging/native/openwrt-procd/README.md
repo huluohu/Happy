@@ -527,6 +527,14 @@ ARM64 请用 `--target linux-arm64`。工具仅在临时目录重建预期文件
 日后按 `--verify-repository-apk` 用这三件原件复核，取 `repositoryQ1`，不能改用 `localFileQ1`。
 这些三件材料不是应用盘和文件盘的冷备份。
 
+**留存回执丢失**：不要再次留存或修改残留目录。沿用原先独立批准的摘要、公钥、版本、架构和
+ImageBuilder，把留存命令改成 `--verify-retained-local-apk`；删除 `--apk`、`--binary`
+的路径参数，把 `--output` 换成 `--retained-directory "$ORIGINAL_PRIVATE_PAIR"`。
+软件源安装则用 `--verify-retained-repository-apk`，再删除 `--index` 的路径参数，**保留**
+原索引摘要和公钥参数。该命令只核对原路径中固定的 `happy.apk`、`happy`（及软件源安装的
+`packages.adb`）；多余文件、换件或不匹配时拒绝。成功表示当前目录里的原件一致，
+不证明当时的命令成功、写入已持久化或设备已经升级。不会重做留存、安装、回滚或启动。
+
 从签名源按固定版本首装的，允许原有 `happy=旧版本` 与已装版本完全一致，但仍须上面的
 `repositoryQ1`；旧版未绑定检查不接受该约束。版本范围、来源标签、重复约束或版本不一致时拒绝。
 不要从设备当前记录反填这个值，也不要轮试不同摘要；同名同版本也可能是不同的包。
