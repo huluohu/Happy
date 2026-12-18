@@ -512,6 +512,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], upgradeEnrolledMediaCheckCommand) {
 		return errUpgradeEnrolledMediaCheckUsage
 	}
+	if len(os.Args) > 1 && os.Args[1] == dockerPairRecoveryProjectCommand {
+		return runDockerPairRecoveryProjection(os.Args[2:], os.Stdin, os.Stdout)
+	}
+	if slices.Contains(os.Args[1:], dockerPairRecoveryProjectCommand) {
+		return fmt.Errorf("docker_pair_recovery_projection_refused")
+	}
 	if len(os.Args) > 1 && os.Args[1] == mountedCatalogCheckCommand {
 		return runMountedCatalogCheck(os.Args[2:], os.Stdin, os.Stdout)
 	}

@@ -1,0 +1,378 @@
+"""Owned cold pair prerequisite checks; no Docker or host root writes."""
+import base64
+import io
+import json
+import os
+import subprocess
+from types import SimpleNamespace
+from contextlib import contextmanager, redirect_stdout
+from getpass import GetPassWarning
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+import warnings
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+RESTORE = runpy.run_path(str(ROOT / "docker" / "paired-restore-hub.py"))
+PAIR = RESTORE["PAIR"]
+ARCHIVE = runpy.run_path(str(ROOT / "scripts" / "test-cold-storage-pair.py"))["archive"]
+ID = "sha256:" + "a" * 64
+SOURCE = "docker.io/example/happy@" + ID
+NEW_PROJECT = "isolated-restore"
+
+
+def wire(obj):
+    return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def save(path, data):
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+class HubPairedRestore(unittest.TestCase):
+    def test_exact_verified_pair_yields_only_new_owner_projection_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_app, source_files, next_files = (root / x for x in ("old-app", "old-files", "next-files"))
+            pair, receipt, staging = (root / x for x in (
+                "happy-pair.abcdefgh", "happy-storage-upgrade.abcdefgh", "staging"))
+            for dest in (source_app, source_files, next_files, pair, receipt, staging):
+                dest.mkdir(mode=0o700)
+            payload = b"private synthetic file"
+            item = "f-" + "c" * 32
+            blob = "b-" + "d" * 32
+            digest = RESTORE["sha"](payload)
+            bind = dict(store="fs-"+"a"*32, epoch="b"*64, owner="c"*64)
+            reg = json.dumps(dict(store=bind["store"], owner=bind["owner"], epoch=bind["epoch"], mediaRoot=PAIR.MEDIA), separators=(",", ":")).encode()
+            state = wire({"fixture": "old state"})
+            app_entries = dict(zip(("state.json", "state.json.identity-required", PAIR.APP_REGISTRATION,
+                                    "management-tls.json", "management-ca.pem", "password-policy.json"),
+                                   (state, b"happy-identity-required-v1\n", reg,
+                                    wire(dict(certificatePEM="old public cert", privateKeyPEM="old private key")), b"old public ca", b"old policy")))
+            a = ARCHIVE(pair/"app.tgz", [(".", None), *((f"./{k}", v) for k, v in app_entries.items())])
+            index = wire(dict(format="happy-owned-folders-v8",
+                index=dict(schema=1, storeId=bind["store"], generation=1, catalogVersion=0, stages=[],
+                           intents=[], receipts=[], records=[dict(ownerId=bind["owner"], ownerEpoch=bind["epoch"],
+                               blobId=blob, item=dict(id=item, name="test.txt", bytes=len(payload), sha256=digest,
+                                                      revision=1, trashed=False))]),
+                namespace=dict(binding=bind, files={item: {}})))
+            m = ARCHIVE(pair/"media.tgz", [(".", None), ("./private-files-v1", None),
+                ("./private-files-v1/index.json", index), ("./private-files-v1/"+blob, payload)])
+            manifest = wire(dict(version=1, generation="1"*32, app=a, media=m))
+            save(pair/"manifest.json", manifest)
+            plan = dict(version=2, source="3"*64, project="original", pair=pair.name, image=ID,
+                manifestSHA256=RESTORE["sha"](manifest), hub=dict(target=SOURCE, targetDescriptor=None),
+                app=dict(Source=str(source_app)), media=dict(Source=str(source_files)),
+                applicationIdentity=[1, 2], storageIdentity=[1, 3],
+                sourceStartedAt="2026-12-01T00:00:00Z", sourceFinishedAt="2026-12-02T00:00:00Z")
+            intent = wire(plan)
+            save(receipt/"intent.json", intent)
+            def chosen(path=next_files, reference=SOURCE):
+                return RESTORE["selected_pair"](str(receipt), RESTORE["sha"](intent), project=NEW_PROJECT,
+                                                media=str(path), reference=reference, arch="amd64")
+            with patch.dict(RESTORE["ST"], host_identity=lambda path: (2, 4)):
+                _, original, approved, chosen_pair, _ = chosen()
+                self.assertEqual((original, approved, chosen_pair), (intent, plan, pair))
+                with self.assertRaises(ValueError):
+                    chosen(source_files)
+                with self.assertRaises(ValueError):
+                    chosen(reference=SOURCE[:-1]+"e")
+            stage = PAIR.stage(str(chosen_pair), plan["manifestSHA256"], str(staging), verify_legacy_v8=True)
+            PAIR.verify_staged(str(pair), plan["manifestSHA256"], str(stage/"app"), str(stage/"media"),
+                               verify_legacy_v8=True)
+            self.assertEqual((stage/"media/private-files-v1"/blob).read_bytes(), payload)
+            media_transfer = io.BytesIO()
+            self.assertEqual(RESTORE["approved_media_transfer"](pair, plan["manifestSHA256"], media_transfer), m)
+            self.assertEqual(media_transfer.read(), (pair/"media.tgz").read_bytes())
+            observed_media = RESTORE["transfer_inventory"](media_transfer, "storage")
+            self.assertEqual(observed_media["private-files-v1/"+blob], ("file", len(payload), digest))
+
+            def projector(raw):
+                doc = json.loads(raw)
+                self.assertEqual(set(doc), {"state", "marker", "registration", "username", "password", "oldCert", "oldCA", "tls", "ca", "policy"})
+                self.assertEqual(base64.b64decode(doc["state"]), state)
+                self.assertEqual(base64.b64decode(doc["registration"]), reg)
+                self.assertEqual(base64.b64decode(doc["oldCert"]), b"old public cert")
+                self.assertEqual(base64.b64decode(doc["tls"]), b"new TLS")
+                self.assertNotIn(b"old private key", b" ".join(base64.b64decode(doc[k])
+                    for k in ("state", "marker", "registration", "oldCert", "oldCA", "tls", "ca")))
+                return b'{"fixture":"fresh state"}'
+            fresh, retained, old_digests = RESTORE["request_projection"](stage/"app", "owner", "fixture-only", b"new TLS", b"new CA", b"new policy", projector)
+            self.assertEqual(fresh, b'{"fixture":"fresh state"}')
+            self.assertEqual(set(retained), {"state.json.identity-required", PAIR.APP_REGISTRATION})
+            self.assertEqual(old_digests["management-tls.json"], RESTORE["sha"](app_entries["management-tls.json"]))
+            self.assertNotIn("management-tls.json", retained)
+            stream = io.BytesIO()
+            files = {"management-tls.json": b"new TLS", "management-ca.pem": b"new CA",
+                     "password-policy.json": b"new policy"}
+            produced = RESTORE["application_transfer"](stream, fresh, retained, files)
+            self.assertEqual(set(produced), set(app_entries))
+            self.assertEqual(produced["management-ca.pem"][2], RESTORE["sha"](b"new CA"))
+            self.assertNotEqual(produced["management-ca.pem"][2], old_digests["management-ca.pem"])
+            with self.assertRaises(ValueError):
+                RESTORE["application_transfer"](io.BytesIO(), fresh, {**retained, "state.json.lock": b"x"}, files)
+            save(stage/"app"/"unknown-provider-token", b"not portable")
+            with self.assertRaisesRegex(ValueError, "unsupported_application_archive"):
+                RESTORE["request_projection"](stage/"app", "owner", "fixture-only", b"new TLS", b"new CA", b"new policy", projector)
+            self.assertEqual((receipt/"intent.json").read_bytes(), intent)
+            self.assertEqual(list(source_app.iterdir()), [])
+            self.assertEqual(list(source_files.iterdir()), [])
+            self.assertEqual(list(next_files.iterdir()), [])
+
+            old_app = {"Source": str(source_app), "Name": "old_happy_data"}
+            old_media = {"Source": str(source_files)}
+            dst_app = {"Source": str(root/"new-volume"), "Name": NEW_PROJECT+"_happy_data"}
+            dst_media = {"Source": str(next_files)}
+            plan.update(app=old_app, media=old_media, engine="owned-engine", origin="https://localhost:16666")
+            intent = wire(plan)
+            save(receipt/"intent.json", intent)
+            args = SimpleNamespace(image=SOURCE, arch="amd64", project=NEW_PROJECT,
+                storage_dir=str(next_files), version="v1.2.3", commit="4"*40, file_sha256=digest, file_id=item,
+                port=18041, subnet="172.30.93.0/24", upgrade_receipt=receipt,
+                intent_sha256=RESTORE["sha"](intent), native_verifier=Path("/verified-native"),
+                native_verifier_sha256="5"*64)
+            test = self
+            cid = "6"*64
+
+            def phase_present(phase):
+                return (args.private_dir / f".happy-pair-restore-{NEW_PROJECT}-{phase}.json").is_file()
+
+            class Target:
+                engine, image, raw_model = "owned-engine", ID, b"verified-model"
+                docker, env, network = ["docker", "--host", "owned"], {}, "restore-network"
+                def __init__(self, *a):
+                    pass
+                def verify_target_base(self):
+                    pass
+                def no_target_project(self):
+                    test.assertFalse(effects)
+                def project_call(self, *op, **kw):
+                    test.assertEqual(op, ("create", "--no-build", "--pull", "never", "--no-recreate", "happy"))
+                    test.assertTrue(phase_present("prepare"))
+                    test.assertFalse(phase_present("created"))
+                    effects.append("create")
+                    if fault == "create":
+                        raise TimeoutError("synthetic create response lost")
+                def created_selection(self):
+                    return cid
+                def inspect(self, selected, status, **kw):
+                    test.assertEqual(selected, cid)
+                    test.assertEqual(status == "running", "start" in effects)
+                    return ({"Created": "original creation", "NetworkSettings": {"Networks": {
+                            self.network: {"NetworkID": "network"}}},
+                            "State": {"Health": {"Status": "healthy"}, "StartedAt": "start"}},
+                           dst_app, dst_media)
+                def backing(self, app, media):
+                    test.assertEqual((app, media), (dst_app, dst_media))
+                    return "volume", "network", ((2, 3), (2, 4))
+                def call(self, *op, **kw):
+                    if op == ("container", "start", cid):
+                        test.assertTrue(phase_present("starting"))
+                        test.assertEqual(effects[-2:], ["import-storage", "read-storage"])
+                        effects.append("start")
+                        if fault == "start":
+                            raise TimeoutError("synthetic start response lost")
+                    else:
+                        test.assertEqual(op[:3], ("container", "exec", cid))
+                        test.assertEqual(op[-1], digest)
+                        final_reads.append(op)
+                    return b""
+
+            class Import:
+                def __init__(self, docker, env, image, arch, mounts, verify):
+                    self.verify = verify
+                    test.assertEqual(mounts, {"application": dst_app["Source"], "storage": dst_media["Source"]})
+                def unpack(self, role, stream, identity):
+                    self.verify()
+                    test.assertTrue(phase_present("created"))
+                    test.assertFalse(phase_present("starting"))
+                    stream.seek(0)
+                    received[role] = stream.read()
+                    effects.append("import-" + role)
+                    if fault == "import":
+                        raise TimeoutError("synthetic import response lost")
+                    self.verify()
+                def readback(self, role, scratch, identity, inventory):
+                    self.verify()
+                    test.assertEqual(RESTORE["transfer_inventory"](io.BytesIO(received[role]), role), inventory)
+                    effects.append("read-" + role)
+                    self.verify()
+
+            def owner_status(c, image, *, execute, installation):
+                test.assertEqual(c, cid)
+                installation["verify_roots_and_tls"](((2, 3), (2, 4)))
+                return {"status": "owner_enrolled_login_not_checked"}
+
+            @contextmanager
+            def local(path, sha, arch, revision):
+                test.assertEqual((path, sha, arch, revision), (Path("/verified-native"), "5"*64, "amd64", "4"*40))
+                def project(request):
+                    projection_dispatches.append(True)
+                    if fault == "projection":
+                        raise TimeoutError("local projection response lost")
+                    if fault == "policy":
+                        raise ValueError("actual native policy refusal modeled")
+                    return projector(request)
+                yield project
+
+            def peers(*a):
+                new_peer = (fault == "peer" or (fault == "late-peer" and final_reads) or
+                            (fault == "after-observation" and (phase_present("observation") or phase_present("verified"))))
+                return (("7"*64, "unreviewed", "service",
+                         [{"Type": "bind", "Source": "/alias-looking-unrelated"}]),) if new_peer else ()
+
+            stable = ["create", "import-application", "read-application", "import-storage", "read-storage", "start"]
+            for fault, expected in ((None, stable), ("alias", []), ("projection", []), ("policy", []), ("late-peer", stable),
+                                    ("after-observation", stable),
+                                    ("peer", stable[:1]), ("create", stable[:1]), ("import", stable[:2]), ("start", stable)):
+                with self.subTest(fault=fault):
+                    effects, received, projection_dispatches, final_reads = [], {}, [], []
+                    private = root/("private-" + str(fault))
+                    private.mkdir(mode=0o700)
+                    args.private_dir = private
+                    for name, data in files.items():
+                        save(private/name, data)
+                    physical = lambda path: (1, 3) if fault == "alias" else (2, 4)
+                    def apply():
+                        return RESTORE["apply_restore"](args, "owner", "fixture-only")
+                    with patch.dict(RESTORE["apply_restore"].__globals__, RestoreTarget=Target, RestoreImport=Import),                             patch.dict(RESTORE["ST"], host_identity=physical, recovery_peer_snapshot=peers,
+                                       check_owner_status=owner_status,
+                                       running_storage_registration=lambda *a: (False, bytes.fromhex(RESTORE["sha"](reg)))),                             patch.dict(RESTORE["HUB"], check_management_port=lambda *a: None),                             patch.dict(RESTORE["apply_restore"].__globals__, local_projector=local):
+                        if fault is None:
+                            result = apply()
+                            self.assertEqual(result["status"], "isolated_restore_healthy")
+                            self.assertFalse(result["loginAndDownloadChecked"])
+                            self.assertTrue(phase_present("observation"))
+                            self.assertFalse(phase_present("verified"))
+                        elif fault == "after-observation":
+                            argv = ["paired-restore-hub.py", "--apply-new-restore"]
+                            for name, value in vars(args).items():
+                                argv += ["--" + name.replace("_", "-"), str(value)]
+                            output = io.StringIO()
+                            with patch("sys.argv", argv), redirect_stdout(output), \
+                                    patch("sys.stdin.isatty", return_value=True), \
+                                    patch("sys.stdout.isatty", return_value=True), \
+                                    patch("builtins.input", return_value="owner"), \
+                                    patch.dict(RESTORE["main"].__globals__, read_owner_password=lambda: "fixture-only"):
+                                with self.assertRaisesRegex(SystemExit, "Isolated restore not confirmed"):
+                                    RESTORE["main"]()
+                            self.assertEqual(output.getvalue(), "")
+                            self.assertFalse(phase_present("verified"), "an unfinished transaction kept a success receipt")
+                            path = private / f".happy-pair-restore-{NEW_PROJECT}-observation.json"
+                            body = json.loads(path.read_bytes())
+                            self.assertEqual(body["phase"], "restore_observation_before_final_fence")
+                            self.assertEqual(set(body), {"version", "phase", "starting", "container"})
+                        else:
+                            with self.assertRaises((ValueError, TimeoutError)):
+                                apply()
+                            self.assertFalse(phase_present("verified"))
+                        if expected:
+                            snapshot = {f.name: f.read_bytes() for f in private.iterdir()}
+                            with self.assertRaisesRegex(ValueError, "restore_already_attempted"):
+                                apply()
+                            self.assertEqual(snapshot, {f.name: f.read_bytes() for f in private.iterdir()})
+                            self.assertEqual(len(projection_dispatches), 1)
+                        else:
+                            self.assertFalse(phase_present("prepare"))
+                    self.assertEqual(effects, expected)
+                    self.assertEqual((receipt/"intent.json").read_bytes(), intent)
+                    self.assertEqual((pair/"manifest.json").read_bytes(), manifest)
+                    self.assertEqual(list(source_app.iterdir()), [])
+                    self.assertEqual(list(source_files.iterdir()), [])
+
+
+    @unittest.skipUnless(os.getenv("HAPPY_PAIR_NATIVE_FIXTURE"), "owned native helper transport fixture unavailable")
+    def test_sealed_local_native_helper_executes_exact_reviewed_elf(self):
+        path = Path(os.environ["HAPPY_PAIR_NATIVE_FIXTURE"])
+        digest = RESTORE["sha"](path.read_bytes())
+        with RESTORE["local_projector"](path, digest, "amd64", "4"*40) as projector:
+            self.assertEqual(json.loads(projector(b"x")), {"fixture": "projected"})
+        for sha, rev in (("a"*64, "4"*40), (digest, "5"*40)):
+            with self.assertRaisesRegex(ValueError, "(changed|revision_changed)"):
+                with RESTORE["local_projector"](path, sha, "amd64", rev):
+                    self.fail("unapproved verifier executed projection")
+
+    def test_terminal_fallback_does_not_read_an_echoed_password(self):
+        reads = []
+        def unsafe(prompt):
+            warnings.warn("echo would be enabled", GetPassWarning)
+            reads.append(prompt)
+            raise AssertionError("echoed password must not be read")
+        with patch.dict(RESTORE["read_owner_password"].__globals__, getpass=unsafe):
+            with self.assertRaises(GetPassWarning):
+                RESTORE["read_owner_password"]()
+        self.assertEqual(reads, [])
+
+    def test_mount_coordinate_rejects_aliases_and_subtrees(self):
+        roots = {"/original": ("8:9", "/nas/source"),
+                 "/alternate-name": ("8:9", "/nas/source"),
+                 "/path-looks-disjoint": ("8:9", "/nas/source/empty-child"),
+                 "/bind-parent": ("8:9", "/nas"),
+                 "/new-sibling": ("8:9", "/nas/new"),
+                 "/new-device": ("8:10", "/nas/source")}
+        with patch.dict(RESTORE["require_disjoint_mounts"].__globals__, mount_source=roots.__getitem__):
+            for location in ("/alternate-name", "/path-looks-disjoint", "/bind-parent"):
+                with self.assertRaisesRegex(ValueError, "restore_overlaps_original_root"):
+                    RESTORE["require_disjoint_mounts"](location, ["/original"])
+            for location in ("/new-sibling", "/new-device"):
+                self.assertEqual(RESTORE["require_disjoint_mounts"](location, ["/original"]), roots[location])
+
+    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "stock Compose renderer not selected")
+    def test_target_uses_only_canonical_standard_compose(self):
+        class StockRender(RESTORE["RestoreTarget"]):
+            def project_call(self, *args, timeout=15):
+                return subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *self.compose[1:], *args],
+                                               env=self.env, input=self.canonical, cwd=ROOT, timeout=timeout)
+        revision = "4"*40
+        def metadata(argv, env, timeout, **limits):
+            if argv[1] == "context":
+                return wire("unix:///var/run/docker.sock")
+            if argv[3:5] == ["info", "--format"]:
+                return b"owned-engine"
+            self.assertEqual(argv[3:5], ["image", "inspect"])
+            return wire([ID, [SOURCE], "10001:10001", "linux", "amd64", ["/usr/local/bin/happy"],
+                         "https://github.com/huluohu/Happy", "v1.2.3", revision])
+        target = StockRender(NEW_PROJECT, "/owned/new-media", 18041, "172.30.93.0/24", SOURCE, "amd64",
+                             "v1.2.3", revision, {"image": ID}, execute=metadata)
+        target.verify_target_base()
+        self.assertEqual(target.canonical, (ROOT/"docker-compose.yml").read_bytes())
+        model = target.model["services"]["happy"]
+        self.assertEqual([m["target"] for m in model["volumes"]], [PAIR.STATE, PAIR.MEDIA])
+        self.assertEqual(model["ports"][0]["published"], "18041")
+        self.assertEqual(model["image"], SOURCE)
+
+    def test_import_uses_two_independent_bind_roots_and_strict_readback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            effects = []
+            def spawn(argv, **kwargs):
+                self.assertTrue(kwargs["check"])
+                self.assertEqual(kwargs["stdin"].read(), b"archive")
+                self.assertIn("--network", argv)
+                self.assertIn("none", argv)
+                mount = argv[argv.index("--mount") + 1]
+                self.assertEqual(mount, "type=bind,src=/new/app,dst=/var/lib/happy")
+                self.assertIn('test -z "$(find', argv[argv.index("-c") + 1])
+                effects.append("import")
+            engine = RESTORE["RestoreImport"](["docker", "--host", "owned-fixture"], {}, ID, "amd64",
+                {"application": "/new/app", "storage": "/new/media"}, lambda: effects.append("verify"), spawn)
+            engine.unpack("application", io.BytesIO(b"archive"), "1:2")
+            path = Path(tmp)/"media.tgz"
+            ARCHIVE(path, [(".", None), ("./private-files-v1", None), ("./private-files-v1/index.json", b"{}")])
+            expected = RESTORE["transfer_inventory"](io.BytesIO(path.read_bytes()), "storage")
+            def capture(argv, env, out, limit, popen, timeout):
+                self.assertEqual(argv[argv.index("--mount") + 1],
+                                 "type=bind,src=/new/media,dst=/var/lib/happy-storage,readonly")
+                effects.append("readback")
+                out.write(path.read_bytes())
+            engine.readback("storage", tmp, "1:3", expected, capture=capture)
+            self.assertEqual(effects, ["verify", "import", "verify", "verify", "readback", "verify"])
+            ARCHIVE(path, [(".", None), ("./private-files-v1", None), ("./private-files-v1/index.json", b"{ }")])
+            with self.assertRaisesRegex(ValueError, "restore_mount_bytes_changed"):
+                engine.readback("storage", tmp, "1:3", expected, capture=capture)
+
+
+if __name__ == "__main__":
+    unittest.main()
