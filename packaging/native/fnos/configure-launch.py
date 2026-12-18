@@ -1282,6 +1282,53 @@ def check_enrollment(stack, edges, state, cfg, draft, binary, inputs, *, approvi
     return dict(action="check-enrollment", stopped=True, enabled=False, ownerState="enrolled_login_not_checked")
 
 
+def startup_inputs_before_approval(held, edges, state, cfg, draft, binary):
+    """Only the already reviewed native startup probes; never launch a worker."""
+    roots = draft["review"]["roots"]
+    uid, gid = p.actor()
+    data = roots["app"]["path"] + "/state"
+    private = roots["etc"]["path"] + "/happy"
+    policy = private + "/password-policy.json"
+    program = roots["target"]["path"] + "/bin/happy"
+    mounts = []
+    message = "missing or unsafe launch prerequisites"
+    for directory in (data, private):
+        fd = p.held_path(held, p.components(directory), uid, edges)
+        lifecycle["private_dir"](fd, uid, gid)
+        lifecycle["private_mount"](p, edges[-1], mounts)
+        if directory == private:
+            parent = edges[-1][0]
+            p.need(os.path.samestat(os.fstat(parent), os.fstat(cfg))
+                   and p.fd_mount_id(parent) == p.fd_mount_id(cfg), message)
+    for path, limit in ((data + "/management-ca.pem", 64 << 10),
+                        (data + "/management-tls.json", 96 << 10), (policy, 4 << 20)):
+        fd = p.held_path(held, p.components(path), uid, edges, regular=True)
+        info = os.fstat(fd)
+        p.need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit
+               and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, 0o600), message)
+        lifecycle["private_mount"](p, edges[-1], mounts)
+
+    def unchanged():
+        p.need(stopped_in_app(edges, state), message)
+        lifecycle["recheck_mounts"](p, mounts)
+        p.unchanged(edges)
+
+    with open(f"/proc/self/fd/{binary}", "rb") as product:
+        fd = product.fileno()
+        p.need(os.path.samestat(os.fstat(fd), os.fstat(binary))
+               and not os.fstatvfs(fd).f_flag & os.ST_NOEXEC
+               and os.fstat(fd).st_size == draft["payloadBytes"]
+               and hashlib.file_digest(product, "sha256").hexdigest() == draft["payloadSHA256"], message)
+        unchanged()
+        for command in ([program, "management-tls-check", "--data=" + data, "--listen=" + lifecycle["LISTEN"]],
+                        [program, "password-policy-check", "--file", policy]):
+            result = subprocess.run(command, executable=f"/proc/self/fd/{fd}", pass_fds=(fd, state), cwd="/",
+                                    timeout=3, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+            p.need(result.returncode == 0, message)
+            unchanged()
+
+
 def owner_before_approval(edges, state, cfg, draft, binary, inputs):
     # write_new stages a file in cfg before the last check. Keep the held
     # identity and mount, but allow its directory timestamp to be reobserved.
@@ -1292,6 +1339,10 @@ def owner_before_approval(edges, state, cfg, draft, binary, inputs):
             check_enrollment(held, observed, state, cfg, draft, binary, inputs, approving=True)
         except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
             raise ValueError("owner enrollment unconfirmed; complete or verify enrollment before approval") from None
+        try:
+            startup_inputs_before_approval(held, observed, state, cfg, draft, binary)
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            raise ValueError("launch prerequisites unconfirmed; check the private loopback TLS and password policy before approval") from None
 
 
 def owner_status(stack, edges, app_fd, state, binary, app_path, target_path, uid, gid):

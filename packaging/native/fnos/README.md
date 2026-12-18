@@ -307,6 +307,11 @@ does not create shares, add privileges or open an external management port.
   not need to be reconnected or granted to the package for this check.
   They neither migrate data nor remove files. The manager's own retention
   policy remains a separate deployment decision.
+* First launch approval checks the enrolled owner, installed loopback TLS
+  and private password policy with the reviewed executable before publishing
+  the launch records. If either startup input is missing or invalid, keep
+  the original state stopped and complete the corresponding setup step.
+  Approval does not start Happy or prove login.
 * `cmd/main start` is disabled without explicit private approval. It requires
   an existing enrolled owner, verified password policy and trusted loopback
   TLS. It does not initialize accounts. It verifies the pinned executable

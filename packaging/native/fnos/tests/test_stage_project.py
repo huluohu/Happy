@@ -1803,7 +1803,34 @@ class Project(unittest.TestCase):
                 self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
                 self.assertNotIn("candidate", out.getvalue() + err.getvalue())
 
+        tls, ca = "management-tls.json", "management-ca.pem"
+        policy = cfg/"happy/password-policy.json"
+        source = self.root/"approved-tls"
+        source.mkdir(mode=0o700)
+        pair = {tls: b"private-fixture-tls", ca: b"fixture-ca"}
+        for name, raw in pair.items():
+            write(source/name, raw)
+        fail_probe, replace_tls = None, False
+
         def inspect(argv, **options):
+            if argv[1] in ("management-tls-check", "password-policy-check"):
+                self.assertTrue(program.samefile(options["executable"]))
+                self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                self.assertEqual(options["stderr"], subprocess.DEVNULL)
+                self.assertEqual(options["env"], {"PATH": "/usr/bin:/bin", "LANG": "C"})
+                if argv[1] == "management-tls-check":
+                    root = Path(argv[2].removeprefix("--data="))
+                    self.assertIn(root, (data, source))
+                    self.assertEqual(argv[3:], ["--listen=127.0.0.1:16666"])
+                    self.assertEqual({name:(root/name).read_bytes() for name in pair}, pair)
+                    if replace_tls and root == data:
+                        previous = self.root/"same TLS bytes"
+                        (data/tls).rename(previous)
+                        write(data/tls, previous.read_bytes())
+                else:
+                    self.assertEqual(argv[2:], ["--file", str(policy)])
+                    self.assertEqual(policy.read_bytes(), b"private-fixture-policy")
+                return subprocess.CompletedProcess(argv, int(argv[1] == fail_probe))
             self.assertEqual(argv, [str(program), "--data=" + str(data), "--recovery-inspect=" + str(record),
                                     "--listen=deliberately-not-a-listener"])
             self.assertTrue(program.samefile(options["executable"]))
@@ -1824,7 +1851,7 @@ class Project(unittest.TestCase):
         def read_command(path, *args, **kwargs):
             return command if path == str(lib / "configure-launch.py") else loader(path, *args, **kwargs)
 
-        def approve(success=False):
+        def approve(success=False, message="owner enrollment unconfirmed"):
             argv = ["preflight", "setup", "approve", "--files", str(files),
                     "--lock", str(lock), "--lock-sha256", pin]
             with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", side_effect=read_command), \
@@ -1837,7 +1864,7 @@ class Project(unittest.TestCase):
                     with self.assertRaises(SystemExit) as result:
                         entry()
                     self.assertEqual(result.exception.code, 1)
-                    self.assertIn("owner enrollment unconfirmed", err.getvalue())
+                    self.assertIn(message, err.getvalue())
                     self.assertFalse(out.getvalue())
                 self.assertNotIn("private-fixture", out.getvalue() + err.getvalue())
 
@@ -1911,12 +1938,41 @@ class Project(unittest.TestCase):
             with patch.dict(report, enrolledFence=False):
                 approve()
             self.assertEqual(set(cfg.iterdir()), {cfg / "happy"})
+            write(policy, b"private-fixture-policy")
+            write(data/"state.json.lock", b"")
+            approve(message="launch prerequisites unconfirmed")
+            self.assertEqual(set(cfg.iterdir()), {cfg/"happy"})
+            self.assertEqual(lifecycle("status"), 3)
+            self.assertEqual(lifecycle("start"), 1)
+
+            argv = ["preflight", "setup", "install-management-tls", "--files", str(files),
+                    "--lock", str(lock), "--lock-sha256", pin, "--tls-directory", str(source),
+                    "--ca-sha256", sha(pair[ca]), "--tls-sha256", sha(pair[tls])]
+            with patch.object(sys, "argv", argv), patch.object(runpy, "run_path", side_effect=read_command), \
+                 patch.dict(command["setup"].__globals__, confirm=lambda _: True), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                entry()
+                self.assertEqual(json.loads(out.getvalue()), {"action": "install-management-tls",
+                                 "stopped": True, "enabled": False})
+            for fail_probe in ("management-tls-check", "password-policy-check"):
+                approve(message="launch prerequisites unconfirmed")
+                self.assertEqual(set(cfg.iterdir()), {cfg/"happy"})
+            fail_probe = None
+            (data/tls).chmod(0o644)
+            approve(message="launch prerequisites unconfirmed")
+            (data/tls).chmod(0o600)
+            self.assertEqual(set(cfg.iterdir()), {cfg/"happy"})
+            replace_tls = True
+            approve(message="launch prerequisites unconfirmed")
+            replace_tls = False
+            self.assertEqual(set(cfg.iterdir()), {cfg/"happy"})
             observations = 0
 
             def owner_disappears_after_review(*args, **kwargs):
                 nonlocal observations
-                observations += 1
                 result = inspect(*args, **kwargs)
+                if args[0][1].startswith("--data="):
+                    observations += 1
                 if observations == 2:
                     self.assertTrue((cfg / "launch-review.json").exists())
                     marker.unlink()
@@ -1932,7 +1988,7 @@ class Project(unittest.TestCase):
             proc.side_effect = inspect
             approve(True)
             self.assertTrue((cfg / "launch-approval.json").is_file())
-            self.assertEqual(set(data.iterdir()), {record, marker})
+            self.assertEqual(set(data.iterdir()), {record, marker, data/"state.json.lock", data/tls, data/ca})
             self.assertEqual(lifecycle("status"), 3)
 
     def test_stopped_install_policy_uses_the_installed_setup_entry(self):
