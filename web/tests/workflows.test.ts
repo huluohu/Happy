@@ -119,6 +119,37 @@ function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
   }
 }
 
+// This is an early dependency-free check, not a substitute for web-quality.
+function assertPreviewPlanContracts(source: string) {
+  const preview = jobs(source);
+  const checkout = "      - uses: actions/checkout@";
+  const exactSource = "          ref: ${{ github.sha }}";
+  const before = preview.plan.indexOf(
+    "      - name: Choose a preview-only build label (not a release tag)",
+  );
+  const gate = preview.plan.indexOf(
+    "      - name: Check workflow contracts before starting preview builds",
+  );
+  const checkedOut = preview.plan.indexOf(checkout);
+  const exact = preview.plan.indexOf(exactSource);
+  assert.ok(checkedOut >= 0 && checkedOut < exact && exact < before);
+  assert.ok(before < gate);
+  assert.equal(
+    preview.plan.slice(gate).trimEnd(),
+    [
+      "      - name: Check workflow contracts before starting preview builds",
+      "        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6",
+      "        with:",
+      "          node-version-file: .node-version",
+      "          package-manager-cache: false",
+      "      - run: node --experimental-strip-types --test tests/workflows.test.ts",
+      "        working-directory: web",
+    ].join("\n"),
+  );
+  assert.match(preview.native, /^ {4}needs: plan$/m);
+  assert.doesNotMatch(preview.native, /^ {4}if:/m);
+}
+
 test("every workflow keeps minimum permissions, fixed action commits and no PR-to-release credential path", () => {
   const files = readdirSync(root)
     .filter((v) => v.endsWith(".yml"))
@@ -189,7 +220,9 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
       file,
     );
   }
-  const preview = jobs(workflow("release-preview.yml"));
+  const previewSource = workflow("release-preview.yml");
+  assertPreviewPlanContracts(previewSource);
+  const preview = jobs(previewSource);
   assert.match(preview.workflow, /push:\n {4}branches: \[main\]/);
   assert.deepEqual(Object.keys(preview).sort(), [
     "docker-build",
@@ -411,6 +444,30 @@ test("short-lived trial image artifact follows successful Docker gates with exac
 });
 
 test("Docker trial workflow contract detects lost Compose checks or an expanded artifact", () => {
+  const previewSource = workflow("release-preview.yml");
+  const testStep =
+    "      - run: node --experimental-strip-types --test tests/workflows.test.ts";
+  const plan = jobs(previewSource).plan;
+  const gate = plan.slice(
+    plan.indexOf(
+      "      - name: Check workflow contracts before starting preview builds",
+    ),
+  );
+  const label = "      - name: Choose a preview-only build label";
+  for (const altered of [
+    previewSource.replace(gate, "").replace(label, gate + "\n" + label),
+    previewSource.replace(testStep, "      - run: npm test"),
+    previewSource.replace(
+      testStep,
+      testStep + "\n        continue-on-error: true",
+    ),
+    previewSource.replace("    needs: plan\n", "    needs: []\n"),
+  ]) {
+    assert.notEqual(altered, previewSource);
+    assert.throws(() => assertPreviewPlanContracts(altered), {
+      code: "ERR_ASSERTION",
+    });
+  }
   const source = workflow("ci.yml");
   const trial = jobs(source)["docker-preview"];
   assert.ok(trial);

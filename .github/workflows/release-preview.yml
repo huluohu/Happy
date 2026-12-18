@@ -70,6 +70,13 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
               output.write("version=" + label + "\n")
           PYTHON
+      - name: Check workflow contracts before starting preview builds
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node --experimental-strip-types --test tests/workflows.test.ts
+        working-directory: web
 
   native:
     needs: plan
