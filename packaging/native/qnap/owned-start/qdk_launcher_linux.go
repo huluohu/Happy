@@ -51,7 +51,9 @@ func runQDKActorLauncher(args []string, input io.Reader, output io.Writer) error
 			(s.uid != 0 && int(s.uid) != p.Identity.UID) {
 			return errors.New("QDK launcher package custody differs")
 		}
-		return launchQDKActorSession(args, pkg.Path, input, output, w, prepare)
+		return launchQDKActorSession(args, pkg.Path, input, output, w, prepare, func() error {
+			return preflightQDKRestart(args, p, prepare)
+		})
 	})
 }
 
@@ -91,8 +93,79 @@ func checkQDKLocalEntrypoints(pkg string) error {
 	return helper.Close()
 }
 
+// Unlike launching a second process, preflight uses only pinned, non-serving
+// check commands. Always repeat the normal authorization after stop.
+func preflightQDKRestart(args []string, p plan, prepare qnapPrepareCommand) error {
+	samePlan := func() error {
+		now, err := selectSupervisorPlan(args, func(plan) error { return nil })
+		if err != nil || now != p {
+			return errors.New("QDK restart approvals changed")
+		}
+		who, err := identity([3]string{p.Identity.Roots[0].Path, p.Identity.Roots[1].Path, p.Identity.Roots[2].Path})
+		if err != nil || who != p.Identity {
+			return errors.New("QDK restart storage custody changed")
+		}
+		return nil
+	}
+	if prepare == nil || samePlan() != nil {
+		return errors.New("QDK restart preflight not authorized")
+	}
+	cmd, release, err := prepare()
+	if release != nil {
+		defer release()
+	}
+	if err != nil || cmd == nil || cmd.Path != "/proc/self/fd/3" || len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == nil {
+		return errors.New("QDK restart cannot prepare the reviewed worker executable")
+	}
+	app := p.Identity.Roots[1]
+	data, err := openDir(app.Path)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	rows, err := mounts()
+	if err != nil {
+		return err
+	}
+	held, err := observe(data, app.Path, rows)
+	if err != nil || held != app {
+		return errors.New("QDK restart application state differs")
+	}
+	if err := withOwnerFiles(app.Path, data, p.Identity.UID,
+		ownerPins{State: p.StateSHA, Marker: p.MarkerSHA, Policy: p.PolicySHA}, func() error {
+			return checkQDKRestartInputs(p, cmd.ExtraFiles[0])
+		}); err != nil {
+		return err
+	}
+	return samePlan()
+}
+
+func checkQDKRestartInputs(p plan, exact *os.File) error {
+	app, media := p.Identity.Roots[1].Path, p.Identity.Roots[2].Path
+	if exact == nil || !canonical(app) || !canonical(media) || app == media {
+		return errors.New("QDK restart requires exact application and user-file paths")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	for _, arguments := range [][]string{
+		{"management-tls-check", "--data", app, "--listen", qnapLocalManagementAddress},
+		{"folders-enrollment-root-check", "--data", app, "--media-root", media},
+	} {
+		cmd := exec.CommandContext(ctx, "/proc/self/fd/3", arguments...)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/bin:/usr/bin", "LANG=C", "HOME=/nonexistent"}
+		cmd.ExtraFiles = []*os.File{exact}
+		var stdout, stderr boundBuffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil || stdout.Len() != 0 || stderr.Len() != 0 {
+			return errors.New("QDK restart TLS or enrolled user-file binding not confirmed")
+		}
+	}
+	return nil
+}
+
 func launchQDKActorSession(args []string, pkg string, input io.Reader, output io.Writer,
-	worker *retainedQNAPWorker, prepare qnapPrepareCommand) error {
+	worker *retainedQNAPWorker, prepare qnapPrepareCommand, restartPreflight func() error) error {
 	if len(args) != 4 || !canonical(pkg) || !shaRE.MatchString(args[1]) || !shaRE.MatchString(args[3]) ||
 		liveCustody(os.Geteuid(), os.Getegid()) != nil {
 		return errors.New("explicit nonroot QDK actor launcher custody required")
@@ -168,6 +241,19 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		}
 		return 1
 	}
+	checkRestart := func() error {
+		// Check the approved launcher files without executing their callbacks.
+		if err := checkQDKLocalEntrypoints(pkg); err != nil {
+			return err
+		}
+		if restartPreflight == nil {
+			return errors.New("missing QDK restart preflight")
+		}
+		if err := restartPreflight(); err != nil {
+			return err
+		}
+		return checkQDKLocalEntrypoints(pkg)
+	}
 	sc := bufio.NewScanner(input)
 	sc.Buffer(make([]byte, 64), 64)
 	sc.Split(qdkLauncherLines)
@@ -227,6 +313,14 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		if !qdkAction(action) {
 			return errors.New("unknown QDK launcher action")
 		}
+		if action == "restart" && !qdkRestartReady(worker, checkRestart) {
+			// No executable QDK callback was dispatched. Leave the original
+			// process and session unchanged, unlike an uncertain callback.
+			if err := emit("1\n"); err != nil {
+				return err
+			}
+			continue
+		}
 		if action == "start" {
 			// A duplicate start is an ordinary refusal, not a failed
 			// callback: disconnect cleanup would stop the original child.
@@ -256,6 +350,16 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		return err
 	}
 	return errors.New("QDK actor launcher disconnected without confirmed quit")
+}
+
+func qdkRestartReady(worker *retainedQNAPWorker, preflight func() error) bool {
+	before, err := worker.observeStatus()
+	if err != nil || (before.state != qnapWorkerRunning && before.state != qnapWorkerStopped) ||
+		preflight == nil || preflight() != nil {
+		return false
+	}
+	after, err := worker.observeStatus()
+	return err == nil && before == after
 }
 
 // Compound operations belong only to the serial foreground session.

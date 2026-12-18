@@ -1122,6 +1122,14 @@ stopping anything. The original session stays open; use `status` to check
 the child. Only confirmed stopped permits a start attempt. Unknown status
 ends the session with the usual disconnect handling; do not retry blindly.
 
+Before a foreground `restart` is dispatched, the launcher rechecks the
+reviewed owner, package and storage and uses the pinned Happy executable
+to inspect the fixed loopback TLS credentials and the exact enrolled
+user-files root. If these checks refuse, `1` leaves the original worker
+and session in place; use `status`. If the session ends after dispatch,
+the result is unconfirmed: do not retry. Passing the checks does not
+guarantee the replacement can start. This is not a vendor callback.
+
 This foreground launcher also accepts the following local commands without adding
 any vendor or wire actions. Send one line at a time and wait for its reply:
 

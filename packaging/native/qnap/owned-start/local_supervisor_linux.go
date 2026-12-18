@@ -18,6 +18,7 @@ import (
 )
 
 const localSlotName = ".happy-qnap-worker-slot-v1"
+const qnapLocalManagementAddress = "127.0.0.1:16666"
 
 func selectSupervisorPlan(args []string, verify func(plan) error) (plan, error) {
 	var selected plan
@@ -165,9 +166,9 @@ func prepareQNAPLocalWorker(p plan) (*exec.Cmd, func(), error) {
 // inspection is a separate non-serving product mode.
 func qnapWorkerCommand(p plan, exact *os.File) *exec.Cmd {
 	app, files := p.Identity.Roots[1], p.Identity.Roots[2]
-	cmd := exec.Command("/proc/self/fd/3", "-data", app.Path, "-listen", "127.0.0.1:16666",
+	cmd := exec.Command("/proc/self/fd/3", "-data", app.Path, "-listen", qnapLocalManagementAddress,
 		"-password-policy", filepath.Join(app.Path, "password-policy.json"),
-		"-management-origin", "https://127.0.0.1:16666",
+		"-management-origin", "https://"+qnapLocalManagementAddress,
 		"-management-tls-input", filepath.Join(app.Path, "management-tls.json"), "-management-trust-ca",
 		"--require-enrolled-media-root="+files.Path)
 	cmd.Dir = "/"

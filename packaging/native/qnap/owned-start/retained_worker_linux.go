@@ -94,13 +94,26 @@ func (c *retainedQNAPWorker) refresh() qnapWorkerStatus {
 	return qnapWorkerRunning
 }
 
-func (c *retainedQNAPWorker) status() (qnapWorkerStatus, error) {
+// The child is the supervisor's retained PIDFD record, not an OS PID or
+// a caller assertion. Compare this observation across a slow preflight.
+type qnapWorkerObservation struct {
+	state qnapWorkerStatus
+	child *qnapChild
+}
+
+func (c *retainedQNAPWorker) observeStatus() (qnapWorkerObservation, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.admitted(); err != nil {
-		return qnapWorkerUnknown, err
+		return qnapWorkerObservation{state: qnapWorkerUnknown}, err
 	}
-	return c.refresh(), nil
+	state := c.refresh()
+	return qnapWorkerObservation{state: state, child: c.child}, nil
+}
+
+func (c *retainedQNAPWorker) status() (qnapWorkerStatus, error) {
+	observed, err := c.observeStatus()
+	return observed.state, err
 }
 
 func (c *retainedQNAPWorker) start(cmd *exec.Cmd) error {

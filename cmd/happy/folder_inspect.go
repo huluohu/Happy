@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"runtime"
 
 	"happy.local/happy/internal/core"
 )
@@ -21,6 +22,23 @@ func runFolderEnrollmentInspect(args []string, out io.Writer) error {
 		Status string `json:"status"`
 	}{core.InspectFolderEnrollment(args[1])}); err != nil {
 		return errors.New("folders_enrollment_inspect_output_failed")
+	}
+	return nil
+}
+
+const folderEnrollmentRootCheckCommand = "folders-enrollment-root-check"
+
+var errFolderEnrollmentRootCheck = errors.New("folders_enrollment_root_check_refused")
+
+// Use exactly the same private registration comparison as native startup.
+// This mode never starts a listener, reads media files or prints a path.
+func runFolderEnrollmentRootCheck(args []string) error {
+	if runtime.GOOS != "linux" || len(args) != 4 || args[0] != "--data" || args[2] != "--media-root" ||
+		args[1] == "/" || args[3] == "/" {
+		return errFolderEnrollmentRootCheck
+	}
+	if core.RequireNativeFolderEnrollmentRoot(args[1], args[3]) != nil {
+		return errFolderEnrollmentRootCheck
 	}
 	return nil
 }

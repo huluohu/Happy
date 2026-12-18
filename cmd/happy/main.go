@@ -506,6 +506,12 @@ func run() error {
 	if slices.Contains(os.Args[1:], folderEnrollCommand) {
 		return fmt.Errorf("folders_enrollment_usage")
 	}
+	if len(os.Args) > 1 && os.Args[1] == folderEnrollmentRootCheckCommand {
+		return runFolderEnrollmentRootCheck(os.Args[2:])
+	}
+	if slices.Contains(os.Args[1:], folderEnrollmentRootCheckCommand) {
+		return errFolderEnrollmentRootCheck
+	}
 	if len(os.Args) > 1 && os.Args[1] == upgradeEnrolledMediaCheckCommand {
 		return runUpgradeEnrolledMediaCheck(os.Args[2:], os.Stdout)
 	}

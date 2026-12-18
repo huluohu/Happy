@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -26,6 +27,9 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 		{"running backup refused", "start\nbackup-begin\nstatus\nstop\nstatus\nquit\n", "ready\n0\nbackup-refused\n0\n0\n3\n", true},
 		{"invalid backup review", "start\nstop\nbackup-begin\nstatus\nquit\n", "ready\n0\n0\nbackup-refused\n3\n", true},
 		{"duplicate start", "start\nstart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n1\n0\n0\n3\n", true},
+		{"restart preflight denied", "start\nrestart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n1\n0\n0\n3\n", true},
+		{"restart preflight allowed", "start\nrestart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n0\n0\n0\n3\n", true},
+		{"restart dispatched failure", "start\nrestart\nstatus\nquit\n", "ready\n0\n1\n", false},
 		{"unknown before start", "start\n", "ready\n1\n", false},
 		{"maintenance", "start\ncheck-owner\nstatus\nquiesce\nstatus\nquiesce\nquit\n", "ready\n0\n1\n0\n0\n3\n0\n", true},
 		{"refused inspection", "start\nquiesce\ncheck-owner\nstatus\nquit\n", "ready\n0\n0\n1\n3\n", true},
@@ -50,6 +54,11 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			helper := "#!/bin/sh\nexport HAPPY_QDK_BRIDGE_FIXTURE=yes\nexec \"" + testExe + "\" -test.run='^TestQDKFixtureBridgeClient$' -- \"$@\"\n"
+			callbacks := filepath.Join(pkg, "callbacks")
+			if tc.name == "restart preflight denied" || tc.name == "restart preflight allowed" {
+				helper = strings.Replace(helper, "#!/bin/sh\n",
+					"#!/bin/sh\nprintf '%s\\n' \"$7\" >> '"+callbacks+"'\n", 1)
+			}
 			if tc.name == "unknown before start" {
 				helper = strings.Replace(helper, "#!/bin/sh\n", "#!/bin/sh\n[ \"$7\" != status ] || exit 1\n", 1)
 			}
@@ -68,7 +77,7 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			approved := []string{actor, actorPin, reviewFile, reviewPin}
 			w := retainedQNAPWorker{knownStopped: true, authorize: func() error { return checkSupervisorActor(approved, p) }}
 			var output bytes.Buffer
-			var child *exec.Cmd
+			var child, previous *exec.Cmd
 			input, caller, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
@@ -82,10 +91,26 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			}
 			err = launchQDKActorSession(approved, pkg, input, &output, &w, func() (*exec.Cmd, func(), error) {
 				if child != nil {
-					t.Error("unexpected second child preparation")
+					if tc.name == "restart preflight denied" || tc.name == "restart dispatched failure" {
+						return nil, nil, errors.New("replacement preparation not qualified")
+					}
+					if tc.name != "restart preflight allowed" || previous != nil || child.ProcessState == nil {
+						t.Error("unexpected second child preparation or original worker not reaped")
+					}
+					previous = child
 				}
 				child = exec.Command("/bin/sleep", "15")
 				return child, func() {}, nil
+			}, func() error {
+				if tc.name == "restart preflight denied" {
+					return errors.New("replacement preparation not qualified")
+				}
+				state, err := w.status()
+				if (tc.name != "restart preflight allowed" && tc.name != "restart dispatched failure") ||
+					child == nil || child.Process == nil || err != nil || state != qnapWorkerRunning {
+					t.Error("unexpected restart preflight or original worker not still running")
+				}
+				return nil
 			})
 			if (err == nil) != tc.clean || output.String() != tc.out {
 				t.Fatalf("session clean=%t output=%q err=%v", tc.clean, output.String(), err)
@@ -97,7 +122,116 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			if noStart && child != nil {
 				t.Fatal("unconfirmed operation started child")
 			}
+			if tc.name == "restart preflight allowed" &&
+				(previous == nil || previous.ProcessState == nil || previous.Process.Pid == child.Process.Pid) {
+				t.Fatal("did not restart exactly the original retained worker")
+			}
+			if tc.name == "restart preflight allowed" || tc.name == "restart preflight denied" {
+				trace, err := os.ReadFile(callbacks)
+				want := "status\nstart\nstatus\nstop\nstatus\n"
+				if tc.name == "restart preflight allowed" {
+					want = "status\nstart\nrestart\nstatus\nstop\nstatus\n"
+				}
+				if err != nil || string(trace) != want {
+					t.Fatalf("unexpected executable callbacks around restart: %q %v", trace, err)
+				}
+			}
 		})
+	}
+}
+
+func TestQDKRestartRequiresTheSameRetainedChildAcrossPreflight(t *testing.T) {
+	if liveCustody(os.Geteuid(), os.Getegid()) != nil || probeQNAPWorkerKernel() != nil {
+		t.Skip("real nonroot guarded Linux child required")
+	}
+	ctx := context.Background()
+	w := retainedQNAPWorker{knownStopped: true, authorize: func() error { return nil }}
+	first, next := exec.Command("/bin/sleep", "15"), exec.Command("/bin/sleep", "15")
+	if err := w.start(first); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		w.authorize = func() error { return nil }
+		_ = w.stop(ctx)
+	})
+	if !qdkRestartReady(&w, func() error { return nil }) {
+		t.Fatal("unchanged retained running child refused")
+	}
+	if qdkRestartReady(&w, func() error {
+		if err := w.stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.start(next); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}) {
+		t.Fatal("replacement PIDFD accepted on identical running status")
+	}
+	if status, err := w.status(); err != nil || status != qnapWorkerRunning ||
+		first.ProcessState == nil || next.Process == nil || next.Process.Pid == first.Process.Pid {
+		t.Fatalf("unexpected replacement fixture state: %v %v", status, err)
+	}
+	if qdkRestartReady(&w, func() error {
+		w.authorize = func() error { return errors.New("actor no longer approved") }
+		return nil
+	}) {
+		t.Fatal("lost actor authorization accepted after preflight")
+	}
+	w.authorize = func() error { return nil }
+}
+
+func TestQDKRestartChecksUseOnlyPinnedProgramAndFixedLocalInputs(t *testing.T) {
+	root := t.TempDir()
+	app, media := filepath.Join(root, "app"), filepath.Join(root, "files")
+	for _, path := range []string{app, media} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var p plan
+	p.Identity.Roots[1].Path, p.Identity.Roots[2].Path = app, media
+	// The helper may not supply arbitrary flags, paths, commands or output.
+	program := filepath.Join(root, "synthetic-pinned-program")
+	script := "#!/bin/sh\n" +
+		"[ \"$#\" = 5 ] && [ \"$2\" = --data ] && [ \"$3\" = " + app + " ] || exit 90\n" +
+		"case \"$1\" in\n" +
+		"management-tls-check) [ \"$4\" = --listen ] && [ \"$5\" = 127.0.0.1:16666 ] && [ -f \"$3/tls-ok\" ] ;;\n" +
+		"folders-enrollment-root-check) [ \"$4\" = --media-root ] && [ \"$5\" = " + media +
+		" ] && [ -f \"$3/media-ok\" ] ;;\n" +
+		"*) exit 91 ;;\nesac\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := os.Open(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	if err := os.Rename(program, program+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nexit 99\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkQDKRestartInputs(p, pinned); err == nil {
+		t.Fatal("missing TLS proof accepted")
+	}
+	if err := os.WriteFile(filepath.Join(app, "tls-ok"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkQDKRestartInputs(p, pinned); err == nil {
+		t.Fatal("missing exact media proof accepted")
+	}
+	if err := os.WriteFile(filepath.Join(app, "media-ok"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkQDKRestartInputs(p, pinned); err != nil {
+		t.Fatal(err)
+	}
+	p.Identity.Roots[2].Path = filepath.Join(root, "different")
+	if err := checkQDKRestartInputs(p, pinned); err == nil {
+		t.Fatal("different media path accepted")
 	}
 }
 
