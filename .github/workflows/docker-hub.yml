@@ -9,6 +9,9 @@ on:
         required: true
   workflow_call:
     inputs:
+      automated_release:
+        type: boolean
+        default: false
       version:
         type: string
         required: true
@@ -68,7 +71,7 @@ permissions:
 env:
   VERSION: ${{ inputs.version }}
   INDEX_DIGEST: ${{ inputs.digest }}
-  NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
+  NEW_RELEASE_TAG: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release))) }}
 
 jobs:
   build:
@@ -160,10 +163,10 @@ jobs:
           path: ${{ runner.temp }}/happy.oci.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
+          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 2 }}
 
   publish:
-    if: inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
+    if: inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release)))
     environment: happy-release
     permissions:
       contents: read

@@ -290,7 +290,13 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   }
   const hub = jobs(workflow("docker-hub.yml"));
   assert.doesNotMatch(hub.build, /secrets\./);
-  assert.ok(hub.publish.includes("if: inputs.publish && " + automatedTag));
+  const calledAutomatedTag = automatedTag.replace(
+    "github.event.inputs.automated == 'true'",
+    "inputs.automated_release",
+  );
+  assert.ok(
+    hub.publish.includes("if: inputs.publish && " + calledAutomatedTag),
+  );
   assert.match(hub.publish, /environment: happy-release/);
   const signing = jobs(workflow("openwrt.yml")).packages;
   assert.doesNotMatch(jobs(workflow("openwrt.yml")).native, /secrets\./);

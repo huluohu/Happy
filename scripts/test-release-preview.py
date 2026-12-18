@@ -246,6 +246,22 @@ class ReleasePreview(unittest.TestCase):
             self.assertIn(expr, sign)
             self.assertEqual(callee.count(expr), 1)
 
+    def test_automated_release_is_a_typed_input_of_reusable_dual_trigger_workflows(self):
+        caller_guard = "github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'"
+        reusable_guard = "github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release"
+        formal = jobs(self.formal)
+        for name in ("native", "docker-build", "docker-publish"):
+            self.assertIn("      automated_release: ${{ " + caller_guard + " }}\n", formal[name])
+            self.assertNotIn("automated_release:", self.blocks[name] if name in self.blocks else "")
+        for filename in ("release-candidate.yml", "docker-hub.yml"):
+            with self.subTest(filename=filename):
+                workflow = (WORKFLOWS / filename).read_text()
+                self.assertRegex(workflow, r"(?s)  workflow_call:\n    inputs:\n.*?      automated_release:\n        type: boolean\n        default: false\n")
+                self.assertNotIn("github.event.inputs.automated", workflow)
+                self.assertIn("github.ref_type == 'tag' && github.repository == 'huluohu/Happy'", workflow)
+                self.assertIn("github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced", workflow)
+                self.assertIn(reusable_guard, workflow)
+
     def test_native_artifacts_wait_for_every_same_run_core_lane(self):
         race = (WORKFLOWS / "core-race.yml").read_text()
         self.assertEqual(set(jobs(race)), {"race"})

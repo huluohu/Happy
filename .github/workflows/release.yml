@@ -96,6 +96,7 @@ jobs:
     needs: plan
     uses: ./.github/workflows/release-candidate.yml
     with:
+      automated_release: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true' }}
       version: ${{ needs.plan.outputs.version }}
       stcp: ${{ needs.plan.outputs.stcp == 'on' }}
       https_pair: ${{ needs.plan.outputs.https == 'on' }}
@@ -136,6 +137,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/docker-hub.yml
     with:
+      automated_release: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true' }}
       version: ${{ needs.plan.outputs.version }}
       publish: false
       use_native: true
@@ -522,6 +524,7 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     with:
+      automated_release: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true' }}
       version: ${{ needs.plan.outputs.version }}
       publish: true
       repository: ${{ needs.plan.outputs.hub }}
