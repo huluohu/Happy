@@ -251,6 +251,22 @@ with that stage, the same source and cache inputs, and a **different** new
 output. It verifies the Linux inputs again and regenerates the project
 before invoking fnpack. No signing profile or local configuration is needed.
 
+To consume the original flat output of `scripts/review-release-nas.py`,
+use it directly instead of rearranging the lock or either icon. Independently
+approve the original lock's SHA-256 first. Use the exact preview checkout,
+release label and original amd64 archive evidence, an approved executable
+fnpack, and a fresh private output outside the review and native cache:
+
+```sh
+python3 -IBS packaging/native/fnos/build-fpk.py \
+  --native-version "$PREVIEW_TAG" --fnpack "$FNPACK" \
+  --reviewed-preview "$NAS_REVIEW_OUTPUT" --lock-sha256 "$APPROVED_LOCK_SHA256" \
+  --native-archives "$CACHE" --native-inventory-sha256 "$INVENTORY_SHA256" \
+  --native-product-sha256 "$HAPPY_ELF_SHA256" --output "$NEW_OUTPUT"
+```
+
+This builds the same unsigned FPK. It is not an installation or launch approval.
+
 ## Installed commands
 
 The package runs as the dedicated non-root `happy_fnos` user and group.

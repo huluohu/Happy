@@ -195,13 +195,13 @@ def verify(path, lock):
 publish = project["publish"]
 
 
-def private_parent(output, icons, fnpack, approved_lock):
+def private_parent(output, icons, fnpack, approved_lock, reviewed_preview=None):
     # Rebuilds use a new destination, never the reviewed project, tool,
     # checkout, or an earlier set of FPK outputs as their working area.
     custody = project["custody"]
     parts = custody["components"](str(output))
     inputs = icons.resolve(strict=True)
-    if approved_lock is not None:
+    if approved_lock is not None and reviewed_preview is None:
         inputs = inputs.parent
     parent = output.parent
     need(len(parts) > 1 and not output.is_relative_to(ROOT)
@@ -309,7 +309,11 @@ def local_review_inputs(native, version, bundle):
 
 
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
-          approved_lock=None, output=None, received=None, stage_only=False):
+          approved_lock=None, output=None, received=None, stage_only=False, reviewed_preview=None):
+    if reviewed_preview is not None:
+        need(not stage_only and output is not None and icons == reviewed_preview and approved_lock is not None
+             and native_version == "v"+version, "reviewed preview requires its exact version, lock and a separate output")
+        preview_roster(reviewed_preview)
     if stage_only:
         need(fnpack is None and output is not None and approved_lock is None,
              "staging requires explicit inputs and output, no fnpack or reviewed stage")
@@ -335,7 +339,7 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
     if output is None:
         output = packages / f"happy-fnos-{native_version}-{version}"
     else:
-        destination = private_parent(output, icons, fnpack, approved_lock)
+        destination = private_parent(output, icons, fnpack, approved_lock, reviewed_preview)
     if os.path.lexists(output):
         raise FileExistsError("fnOS output already exists")
     with tempfile.TemporaryDirectory(prefix=".fnpack-", dir=output.parent) as temp:
@@ -363,6 +367,8 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
             return dict(status="review_required", **details, source=revision, tree=source["sourceTree"],
                         version=version, lockSHA256=project["digest"](lock_bytes),
                         nativeArchiveSHA256=sha256, happySHA256=product["sha256"])
+        if reviewed_preview is not None:
+            preview_roster(reviewed_preview)
         built = pack(fnpack, stage / "Happy")
         digest = verify(built, lock)
         need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
@@ -386,23 +392,50 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
             need(sidecar.read_bytes() == raw, "fnOS sidecar readback differs")
         need(cohort["sha"](path) == digest, "FPK changed before publication")
         if destination is not None:
-            need(private_parent(output, icons, fnpack, approved_lock) == destination,
+            need(private_parent(output, icons, fnpack, approved_lock, reviewed_preview) == destination,
                  "private output parent changed before publication")
         stable()
         publish(pending, output)
     return result
 
 
-def reviewed_inputs(directory, pin, fnpack):
+PREVIEW_FILES = {"Happy.lock.json", "amd64-review.json", "arm64-review.json",
+                 "ICON.PNG", "ICON_256.PNG", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG"}
+
+
+def preview_roster(directory):
+    base = directory.lstat()
+    need(stat.S_ISDIR(base.st_mode) and stat.S_IMODE(base.st_mode) == 0o700
+         and base.st_uid == os.geteuid() and set(os.listdir(directory)) == PREVIEW_FILES,
+         "expected an original private NAS preview review directory")
+    stamp = project["custody"]["stamp"]
+    members = {}
+    for name in PREVIEW_FILES:
+        info = (directory/name).lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+             and not info.st_mode & 0o022, "unsafe NAS preview review member")
+        members[name] = stamp(info)
+    return stamp(base), members
+
+
+def reviewed_inputs(directory, pin, fnpack, *, preview=False):
     need(directory.is_absolute() and directory.resolve(strict=True) == directory
          and not directory.is_relative_to(ROOT) and not ROOT.is_relative_to(directory)
          and not fnpack.is_relative_to(directory) and not directory.stat().st_mode & 0o022,
          "expected private canonical stage outside the checkout")
     need(re.fullmatch("[a-f0-9]{64}", pin), "expected independent lock SHA-256")
+    frozen = preview_roster(directory) if preview else None
     raw = project["reviewed"](directory/"Happy.lock.json", pin, 4 << 20)
     lock = json.loads(raw, object_pairs_hook=project["unique"])
     need(lock["format"] == "happy-fnos-project-v1", "unexpected fnOS project format")
-    icons = directory/"Happy"
+    icons = directory if preview else directory/"Happy"
+    if preview:
+        project["metadata"](lock["version"])
+        for name in project["ICONS"]:
+            origin = project["reviewed"](icons/name, lock["members"][name]["sha256"], project["ICON_LIMIT"])
+            project["check_icon"](name, origin)
+        need(directory.resolve(strict=True) == directory and preview_roster(directory) == frozen,
+             "NAS preview review inputs changed")
     need(icons.resolve(strict=True) == icons and icons.is_dir(), "expected original icon directory")
     # No callbacks, executables or local configuration are copied from the
     # external tree. The clean build must reproduce every approved member.
@@ -426,22 +459,31 @@ def main(argv=None):
     parser.add_argument("--output", action=once, type=Path,
                         help="new absolute directory under an owned 0700 parent outside the checkout "
                              "and inputs; defaults to the versioned bin/packages directory")
-    parser.add_argument("--reviewed-stage", action=once, type=Path, help="private stage-project.py output directory")
+    reviewed = parser.add_mutually_exclusive_group()
+    reviewed.add_argument("--reviewed-stage", action=once, type=Path, help="private stage-project.py output directory")
+    reviewed.add_argument("--reviewed-preview", action=once, type=Path, help="original flat review-release-nas.py output")
     parser.add_argument("--lock-sha256", action=once, help="independently approved Happy.lock.json digest")
     parser.add_argument("--native-archives", action=once, type=Path, help="transferred Linux amd64 archive and evidence")
     parser.add_argument("--native-inventory-sha256", action=once)
     parser.add_argument("--native-product-sha256", action=once)
     args = parser.parse_args(argv)
     values = {k.replace("-", "_"): getattr(args, k.replace("-", "_")) for k in manual}
+    review_directory = args.reviewed_stage or args.reviewed_preview
     try:
         if args.stage_only is not None:
-            if args.reviewed_stage is not None or args.lock_sha256 is not None or args.output is None:
+            if review_directory is not None or args.lock_sha256 is not None or args.output is None:
                 parser.error("--stage-only requires --output and explicit inputs, no reviewed stage")
             values["stage_only"] = True
-        if args.reviewed_stage is not None or args.lock_sha256 is not None:
-            if args.reviewed_stage is None or args.lock_sha256 is None or any(v is not None for v in values.values()):
-                parser.error("use --reviewed-stage and --lock-sha256 together without explicit release inputs")
-            values = reviewed_inputs(args.reviewed_stage, args.lock_sha256, args.fnpack)
+        if review_directory is not None or args.lock_sha256 is not None:
+            if review_directory is None or args.lock_sha256 is None or any(v is not None for v in values.values()):
+                parser.error("use a reviewed stage or preview with --lock-sha256 and without explicit release inputs")
+            if args.reviewed_preview is not None and args.output is None:
+                parser.error("--reviewed-preview requires a separate explicit --output")
+            values = reviewed_inputs(review_directory, args.lock_sha256, args.fnpack,
+                                     preview=args.reviewed_preview is not None)
+            if args.reviewed_preview is not None:
+                need(args.native_version == "v"+values["version"], "preview label differs from approved project version")
+                values["reviewed_preview"] = args.reviewed_preview
         elif any(v is None for v in values.values()):
             parser.error("supply --revision --sha256 --version --icons --icon-sha256 --large-icon-sha256")
         received = (args.native_archives, args.native_inventory_sha256, args.native_product_sha256)

@@ -88,6 +88,60 @@ class TestNASReview(unittest.TestCase):
         with patch.dict(tool["native"], {"source_identity": lambda: source}):
             return review(self.args)
 
+    def test_fnos_preview_review_feeds_approved_lock_cli_without_rearranging_inputs(self):
+        self.run_review()
+        raw = (self.dest/"Happy.lock.json").read_bytes()
+        build = Path(__file__).resolve().parents[1]/"packaging/native/fnos/build-fpk.py"
+        cli = runpy.run_path(str(build))["main"]
+        args = ["--native-version", tag, "--fnpack", str(self.dest.parent/"fake-never-run"),
+                "--reviewed-preview", str(self.dest), "--lock-sha256", sha(raw),
+                "--output", str(self.dest.parent/"package")]
+        calls = []
+        def verify_build(**kwargs):
+            self.assertEqual(kwargs["approved_lock"], raw)
+            self.assertEqual(kwargs["icons"], self.dest)
+            self.assertEqual(kwargs["reviewed_preview"], self.dest)
+            check_output = cli.__globals__["private_parent"]
+            check_output(kwargs["output"], kwargs["icons"], kwargs["fnpack"], raw, self.dest)
+            with self.assertRaises(ValueError):
+                check_output(self.dest/"inside",kwargs["icons"],kwargs["fnpack"],raw,self.dest)
+            prepare = cli.__globals__["prepare"]
+            rebuilt = self.dest.parent/"rebuilt"
+            prepare(source, {"sha256": self.base["products"]["amd64"]},
+                    self.desktop/f"happy-native-{tag}-linux-amd64.tar.gz",
+                    kwargs["sha256"], kwargs["revision"], kwargs["version"], kwargs["icons"],
+                    kwargs["icon_sha256"], kwargs["large_icon_sha256"], rebuilt)
+            self.assertEqual((rebuilt/"Happy.lock.json").read_bytes(), raw)
+            calls.append(kwargs)
+            return {"fixture": "same approved stage, no vendor subprocess"}
+        with patch.dict(cli.__globals__, build=verify_build):
+            cli(args)
+            self.assertEqual(len(calls), 1)
+            with self.assertRaises(SystemExit):
+                cli(args + ["--reviewed-stage", str(self.dest)])
+            for flag, wrong in (("--lock-sha256","d"*64),("--native-version","v9.9.9")):
+                altered = args[:]
+                altered[altered.index(flag)+1] = wrong
+                with self.assertRaises(SystemExit):
+                    cli(altered)
+            extra = self.dest/"unreviewed"
+            extra.write_bytes(b"fixture")
+            with self.assertRaises(SystemExit):
+                cli(args)
+            extra.unlink()
+            icon = self.dest/"ICON.PNG"
+            replaced = self.dest.parent/"equivalent.png"
+            original = icon.read_bytes()
+            icon.write_bytes(original+b"changed")
+            with self.assertRaises(SystemExit):
+                cli(args)
+            icon.write_bytes(original)
+            icon.rename(replaced)
+            icon.symlink_to(replaced)
+            with self.assertRaises(SystemExit):
+                cli(args)
+            self.assertEqual(len(calls), 1)
+
     def test_readback_requires_exact_rebuilt_payload_and_explicit_intent(self):
         self.fixture(True)
         with self.assertRaises(ValueError):
