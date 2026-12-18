@@ -129,7 +129,14 @@ class ReleasePreview(unittest.TestCase):
         self.assertEqual(lines[1].strip(), "cancel-in-progress: false")
 
     def run_preview_label(self, number, message=b"Ordinary main push\n", *, stale=False):
-        shell = textwrap.dedent(self.blocks["plan"].split("        run: |\n", 1)[1])
+        # Exercise only the label step's shell scalar, not subsequent steps
+        # in this job (such as the dependency-free workflow contract check).
+        steps = re.split(r"^ {6}- ", self.blocks["plan"], flags=re.M)
+        label = [step for step in steps if re.search(r"^ {8}id: plan$", step, re.M)]
+        self.assertEqual(len(label), 1, "expected one preview label step")
+        script = re.search(r"^ {8}run: \|\n((?:^ {10}[^\n]*\n|^\n)+)", label[0], re.M)
+        self.assertIsNotNone(script, "missing the preview label shell block")
+        shell = textwrap.dedent(script[1])
         with tempfile.TemporaryDirectory() as gitdir:
             def git(*args, data=None):
                 return subprocess.run(["git", *args], input=data, cwd=gitdir,
