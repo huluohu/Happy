@@ -191,11 +191,19 @@ def verify_index(raw, digest):
     need(index["schemaVersion"] == 2 and index["mediaType"] == "application/vnd.oci.image.index.v1+json"
          and len(index["manifests"]) == 2, "expected_two_platform_index")
     platforms = {}
+    baseline_variants = {"amd64": ("", "v1"), "arm64": ("", "v8", "v8.0")}
     for row in index["manifests"]:
-        arch = row["platform"]["architecture"]
-        need(row["mediaType"] == "application/vnd.oci.image.manifest.v1+json" and row["platform"]["os"] == "linux"
+        platform = row["platform"]
+        arch = platform["architecture"]
+        need(row["mediaType"] == "application/vnd.oci.image.manifest.v1+json" and platform["os"] == "linux"
              and arch in ("amd64", "arm64") and storage["PAIR"].IMAGES.fullmatch(row["digest"])
              and type(row["size"]) is int and 0 < row["size"] <= 4 << 20, "unexpected_platform")
+        # A valid digest can still select a variant unsupported by the
+        # generic linux/amd64 and linux/arm64 installs. Match the release gate.
+        need(platform.get("variant", "") in baseline_variants[arch]
+             and platform.get("os.version", "") == ""
+             and platform.get("os.features", []) == []
+             and platform.get("features", []) == [], "unexpected_platform")
         platforms[arch] = row
     need(len({row["digest"] for row in platforms.values()}) == 2, "missing_platform")
     return platforms

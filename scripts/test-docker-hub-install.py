@@ -83,6 +83,25 @@ class Hub(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(raw, "sha256:" + hashlib.sha256(raw).hexdigest())
 
+    def test_digest_pinned_index_still_requires_generic_linux_platforms(self):
+        def verify_with(arch, requirements):
+            index = json.loads(PAYLOAD)
+            selected, = (row for row in index["manifests"] if row["platform"]["architecture"] == arch)
+            selected["platform"].update(requirements)
+            raw = json.dumps(index).encode()
+            return app["verify_index"](raw, "sha256:" + hashlib.sha256(raw).hexdigest())
+
+        for arch, variant in (("amd64", ""), ("amd64", "v1"), ("arm64", ""),
+                              ("arm64", "v8"), ("arm64", "v8.0")):
+            with self.subTest(baseline=(arch, variant)):
+                self.assertEqual(set(verify_with(arch, {"variant": variant})), {"amd64", "arm64"})
+
+        for arch, requirements in (("amd64", {"variant": "v3"}), ("arm64", {"variant": "v9"}),
+                                   ("arm64", {"variant": None}), ("amd64", {"os.version": "special"}),
+                                   ("arm64", {"os.features": ["special"]}), ("amd64", {"features": ["sse4"]})):
+            with self.subTest(requirement=(arch, requirements)), self.assertRaisesRegex(ValueError, "unexpected_platform"):
+                verify_with(arch, requirements)
+
     @patch.dict(os.environ, {}, clear=True)
     def test_apply_checks_selected_manifest_and_image_id_before_any_container(self):
         docker = ["docker", "--host", LOCAL]
