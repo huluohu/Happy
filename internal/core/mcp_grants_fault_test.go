@@ -264,14 +264,7 @@ func TestMCPGrantRechecksExpiryAfterDurableAudit(t *testing.T) {
 			if last.ID != out.Receipt.ID || last.MCPGrant == nil || last.MCPGrant.GrantID != out.Receipt.GrantID {
 				t.Fatal("confirmation did not match the committed audit")
 			}
-			// No inventory read at the high clock. The issuing operation is
-			// the only chance to observe expiry before time moves back.
-			now = initial
 			token := out.Secret.Take()
-			list, err := g.ListMCPGrants(p)
-			if err != nil || len(list.Items) != 1 || list.Items[0].Status != tc.wantStatus {
-				t.Errorf("post-save grant status did not survive clock rollback, want %s", tc.wantStatus)
-			}
 			if tc.wantStatus == "active" {
 				got, e := g.ReadMCPGrant(context.Background(), token, audience)
 				if e != nil || len(got.Services) != 1 || got.Services[0].Name != "alpha" {
@@ -279,8 +272,21 @@ func TestMCPGrantRechecksExpiryAfterDurableAudit(t *testing.T) {
 				}
 			} else if token != "" {
 				t.Error("returned bearer after its approved expiry")
+			}
+			// Moving the clock back cannot revive an expired grant, or
+			// extend a previously observed live one.
+			now = initial
+			want := tc.wantStatus
+			if want == "active" {
+				want = "invalidated"
+			}
+			list, err := g.ListMCPGrants(p)
+			if err != nil || len(list.Items) != 1 || list.Items[0].Status != want {
+				t.Errorf("grant status did not survive clock rollback, want %s", want)
+			}
+			if token != "" {
 				if _, e := g.ReadMCPGrant(context.Background(), token, audience); e == nil {
-					t.Error("returned expired bearer became usable after clock rollback")
+					t.Error("old bearer usable after clock rollback")
 				}
 			}
 			again, err := g.ExecuteMCPGrant(p, plan.ID, "mcp-delayed-audit", audience)
@@ -288,5 +294,110 @@ func TestMCPGrantRechecksExpiryAfterDurableAudit(t *testing.T) {
 				t.Fatal("exact receipt recovery changed the outcome or replayed a credential", err)
 			}
 		})
+	}
+}
+
+func TestMCPGrantBackwardClockBeforeExpiryRetiresOriginalAccess(t *testing.T) {
+	g, p := mcpIssuedFixture(t)
+	g.mu.Lock()
+	start := g.now().UTC()
+	now := start
+	g.now = func() time.Time { return now }
+	g.mu.Unlock()
+	moveClock := func(next time.Time) {
+		g.mu.Lock()
+		now = next
+		g.mu.Unlock()
+	}
+	aud := "http://127.0.0.1:16666/api/mcp/read"
+	req := MCPGrantRequest{Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: 60}
+	plan, err := g.PreviewMCPGrant(p, req, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := g.PreviewMCPGrant(p, req, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := g.ExecuteMCPGrant(p, plan.ID, "mcp-time-initial", aud)
+	if err != nil || issued.Secret == nil {
+		t.Fatal("initial approval did not issue", err)
+	}
+	token := issued.Secret.Take()
+	moveClock(start.Add(20 * time.Second))
+	if _, err := g.ReadMCPGrant(context.Background(), token, aud); err != nil {
+		t.Fatal("original access not live", err)
+	}
+	moveClock(start.Add(5 * time.Second))
+	if _, err := g.ReadMCPGrant(context.Background(), token, aud); err == nil {
+		t.Error("observed backward clock extended live old credential")
+	}
+	if _, err := g.ExecuteMCPGrant(p, pending.ID, "mcp-time-old-plan", aud); err == nil {
+		t.Error("observed backward clock accepted old pending review")
+	}
+	if got, err := g.MCPGrantReceipt(p, plan.ID, "mcp-time-initial"); err != nil || got != issued.Receipt {
+		t.Error("historical receipt was lost or changed", err)
+	}
+	moveClock(start.Add(21 * time.Second))
+	if _, err := g.ReadMCPGrant(context.Background(), token, aud); err == nil {
+		t.Error("clock recovery revived old credential")
+	}
+	next, err := g.PreviewMCPGrant(p, req, aud)
+	if err != nil {
+		t.Fatal("cannot separately review new access", err)
+	}
+	fresh, err := g.ExecuteMCPGrant(p, next.ID, "mcp-time-fresh", aud)
+	if err != nil || fresh.Secret == nil {
+		t.Fatal("fresh explicit approval unavailable", err)
+	}
+	if _, err := g.ReadMCPGrant(context.Background(), fresh.Secret.Take(), aud); err != nil {
+		t.Fatal("fresh exact credential refused", err)
+	}
+}
+
+func TestMCPGrantRollbackDuringAuditDoesNotIssueBearer(t *testing.T) {
+	g, p := mcpIssuedFixture(t)
+	const audience = "http://127.0.0.1:16666/api/mcp/read"
+	g.mu.Lock()
+	start := g.now().UTC()
+	now := start
+	g.now = func() time.Time { return now }
+	g.mu.Unlock()
+	plan, err := g.PreviewMCPGrant(p, MCPGrantRequest{
+		Version: g.state.Version, Names: []string{"alpha"}, TTLSeconds: 60,
+	}, audience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	now = start.Add(20 * time.Second)
+	g.writer = mcpSaveObserveWriter{base: g.writer, after: func() {
+		// The writer is called while Execute holds Gateway.mu.
+		now = start.Add(5 * time.Second)
+	}}
+	g.mu.Unlock()
+	out, err := g.ExecuteMCPGrant(p, plan.ID, "mcp-rollback-audit", audience)
+	if err != nil || out.Secret != nil || out.Receipt.Status != "succeeded" {
+		t.Fatal("clock rollback must preserve only the committed audit, never a usable credential", err)
+	}
+	list, err := g.ListMCPGrants(p)
+	if err != nil || len(list.Items) != 1 || list.Items[0].Status != "invalidated" {
+		t.Fatal("ambiguous clock did not retire the exact grant", list, err)
+	}
+	saved, err := g.MCPGrantReceipt(p, plan.ID, "mcp-rollback-audit")
+	if err != nil || saved != out.Receipt {
+		t.Fatal("receipt recovery reinterpreted the original audit", err)
+	}
+}
+
+func TestMCPGrantDeadlinesUseFirstClockBoundary(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Second), now.Add(time.Second)
+	if mcpBeforeDeadline(now, past, future.UTC()) ||
+		mcpBeforeDeadline(now, future, past.UTC()) ||
+		mcpBeforeDeadline(now, now, future.UTC()) ||
+		mcpBeforeDeadline(now, future, now.UTC()) ||
+		!mcpBeforeDeadline(now, future, future.UTC()) {
+		t.Fatal("an MCP grant must stop as soon as either deadline is reached")
 	}
 }

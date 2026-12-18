@@ -17,12 +17,15 @@ import (
 
 type mcpReview struct {
 	plan            MCPGrantPlan
+	reviewDeadline  time.Time
+	grantDeadline   time.Time
 	principal       Principal
 	identityVersion uint64
 	specs           []Spec
 }
 type mcpRecord struct {
 	retainUntil     time.Time
+	grantDeadline   time.Time
 	view            MCPGrantView
 	principal       Principal
 	identityVersion uint64
@@ -37,10 +40,11 @@ type mcpReceipt struct {
 	until   time.Time
 }
 type mcpGrantStore struct {
-	processID string
-	plans     map[string]mcpReview
-	grants    map[string]*mcpRecord
-	receipts  map[string]mcpReceipt
+	processID    string
+	observedWall time.Time
+	plans        map[string]mcpReview
+	grants       map[string]*mcpRecord
+	receipts     map[string]mcpReceipt
 }
 
 func mcpOperation(op string) bool {
@@ -69,18 +73,46 @@ func (g *Gateway) CheckMCPGrantOwner(p Principal) error {
 	defer g.mu.Unlock()
 	return g.mcpOwnerLocked(p)
 }
-func (g *Gateway) mcpStoreLocked() *mcpGrantStore { return g.mcpStoreAtLocked(g.now().UTC()) }
+
+// Public times use UTC, but process-local deadlines keep monotonic time.
+// Observing a wall clock step backwards also retires existing authority:
+// sleeping, corrected, or test clocks must not bring an old approval back.
+func (s *mcpGrantStore) observeClock(now time.Time) bool {
+	wall := now.UTC()
+	backward := !s.observedWall.IsZero() && wall.Before(s.observedWall)
+	s.observedWall = wall
+	if backward {
+		clear(s.plans)
+		for _, record := range s.grants {
+			if record.view.Status == "active" {
+				record.view.Status = "invalidated"
+				clear(record.token[:])
+			}
+		}
+	}
+	return !backward
+}
+
+// Use whichever deadline comes first. A backward wall correction cannot
+// extend monotonic elapsed time, and a suspend that pauses monotonic time
+// cannot extend access beyond the published UTC expiry.
+func mcpBeforeDeadline(now, deadline, wallExpiry time.Time) bool {
+	return now.Before(deadline) && now.UTC().Before(wallExpiry)
+}
+
+func (g *Gateway) mcpStoreLocked() *mcpGrantStore { return g.mcpStoreAtLocked(g.now()) }
 func (g *Gateway) mcpStoreAtLocked(now time.Time) *mcpGrantStore {
 	if g.mcp == nil {
 		g.mcp = &mcpGrantStore{processID: NewID(), plans: map[string]mcpReview{}, grants: map[string]*mcpRecord{}, receipts: map[string]mcpReceipt{}}
 	}
+	g.mcp.observeClock(now)
 	for id, r := range g.mcp.plans {
-		if !now.Before(r.plan.Expires) {
+		if !mcpBeforeDeadline(now, r.reviewDeadline, r.plan.Expires) {
 			delete(g.mcp.plans, id)
 		}
 	}
 	for id, r := range g.mcp.grants {
-		if !now.Before(r.view.Expires) && r.view.Status == "active" {
+		if !mcpBeforeDeadline(now, r.grantDeadline, r.view.Expires) && r.view.Status == "active" {
 			r.view.Status = "expired"
 		}
 		if !now.Before(r.retainUntil) {
@@ -140,28 +172,41 @@ func (g *Gateway) PreviewMCPGrant(p Principal, req MCPGrantRequest, audience str
 	if e != nil {
 		return MCPGrantPlan{}, e
 	}
-	store := g.mcpStoreLocked()
+	now := g.now()
+	store := g.mcpStoreAtLocked(now)
 	if len(store.plans) >= 128 {
 		return MCPGrantPlan{}, fail("mcp_capacity")
 	}
-	now := g.now().UTC()
-	expires := now.Add(time.Duration(req.TTLSeconds) * time.Second)
-	if p.authority.expires.Before(expires) {
-		expires = p.authority.expires.UTC()
+	grantDeadline := now.Add(time.Duration(req.TTLSeconds) * time.Second)
+	grantExpiry := grantDeadline.UTC()
+	// A clock adjustment between issuing the owner session and this review
+	// can make the wall and monotonic orders disagree. Cap each independently.
+	if p.authority.expires.Before(grantDeadline) {
+		grantDeadline = p.authority.expires
 	}
-	reviewExpiry := now.Add(120 * time.Second)
-	if expires.Before(reviewExpiry) {
-		reviewExpiry = expires
+	if ownerExpiry := p.authority.expires.UTC(); ownerExpiry.Before(grantExpiry) {
+		grantExpiry = ownerExpiry
 	}
-	plan := MCPGrantPlan{ID: NewID(), Operation: mcpGrantCreateOperation, ConfigVersion: req.Version, Names: names, TTLSeconds: req.TTLSeconds, Audience: audience, Expires: reviewExpiry, GrantExpires: expires}
-	store.plans[plan.ID] = mcpReview{plan: plan, principal: p, identityVersion: g.state.Identity.Version(), specs: specs}
+	reviewDeadline := now.Add(120 * time.Second)
+	reviewExpiry := reviewDeadline.UTC()
+	if grantDeadline.Before(reviewDeadline) {
+		reviewDeadline = grantDeadline
+	}
+	if grantExpiry.Before(reviewExpiry) {
+		reviewExpiry = grantExpiry
+	}
+	if !mcpBeforeDeadline(now, reviewDeadline, reviewExpiry) {
+		return MCPGrantPlan{}, fail("mcp_expired")
+	}
+	plan := MCPGrantPlan{ID: NewID(), Operation: mcpGrantCreateOperation, ConfigVersion: req.Version, Names: names, TTLSeconds: req.TTLSeconds, Audience: audience, Expires: reviewExpiry, GrantExpires: grantExpiry}
+	store.plans[plan.ID] = mcpReview{plan: plan, reviewDeadline: reviewDeadline, grantDeadline: grantDeadline, principal: p, identityVersion: g.state.Identity.Version(), specs: specs}
 	return cloneMCPPlan(plan), nil
 }
-func (g *Gateway) mcpLiveLocked(r *mcpRecord) bool {
+func (g *Gateway) mcpLiveAtLocked(r *mcpRecord, now time.Time) bool {
 	if r.view.Status != "active" {
 		return false
 	}
-	if !g.now().Before(r.view.Expires) {
+	if !mcpBeforeDeadline(now, r.grantDeadline, r.view.Expires) {
 		r.view.Status = "expired"
 		return false
 	}
@@ -205,7 +250,8 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	if !mcpValidKey(key) {
 		return MCPGrantOutcome{}, fail("invalid_key")
 	}
-	store := g.mcpStoreLocked()
+	now := g.now()
+	store := g.mcpStoreAtLocked(now)
 	rk := mcpReceiptKey(p, key)
 	if old, ok := store.receipts[rk]; ok {
 		if old.receipt.PlanID != id || old.receipt.Operation != mcpGrantCreateOperation {
@@ -225,7 +271,7 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	}
 	active := 0
 	for _, r := range store.grants {
-		if g.mcpLiveLocked(r) {
+		if g.mcpLiveAtLocked(r, now) {
 			active++
 		}
 	}
@@ -259,14 +305,19 @@ func (g *Gateway) ExecuteMCPGrant(p Principal, id, key, audience string) (MCPGra
 	}
 	g.state = next
 	issuedAt := g.now()
-	record := &mcpRecord{retainUntil: m.Expires.Add(15 * time.Minute), view: MCPGrantView{PlanID: id, ID: m.GrantID, Names: append([]string{}, m.Names...), Expires: m.Expires, ConfigVersion: m.ConfigVersion, Status: "active"}, principal: p, identityVersion: review.identityVersion, specs: specs, audience: audience}
+	clockContinued := store.observeClock(issuedAt)
+	record := &mcpRecord{retainUntil: review.grantDeadline.Add(15 * time.Minute), grantDeadline: review.grantDeadline, view: MCPGrantView{PlanID: id, ID: m.GrantID, Names: append([]string{}, m.Names...), Expires: m.Expires, ConfigVersion: m.ConfigVersion, Status: "active"}, principal: p, identityVersion: review.identityVersion, specs: specs, audience: audience}
 	store.grants[m.GrantID] = record
 	store.receipts[rk] = mcpReceipt{receipt: receipt, until: issuedAt.Add(15 * time.Minute)}
 	// The audit is durable even if storage outlasted the reviewed grant.
 	// Observe that boundary while holding the lock, before returning a
 	// bearer or registering its digest. Later clock rollback cannot revive it.
-	if !issuedAt.Before(m.Expires) {
+	if !mcpBeforeDeadline(issuedAt, review.grantDeadline, m.Expires) {
 		record.view.Status = "expired"
+		return MCPGrantOutcome{Receipt: receipt}, nil
+	}
+	if !clockContinued {
+		record.view.Status = "invalidated"
 		return MCPGrantOutcome{Receipt: receipt}, nil
 	}
 	record.token = token
@@ -307,14 +358,14 @@ func (g *Gateway) ListMCPGrants(p Principal) (MCPGrantList, error) {
 	if e := g.mcpOwnerLocked(p); e != nil {
 		return MCPGrantList{}, e
 	}
-	now := g.now().UTC()
+	now := g.now()
 	s := g.mcpStoreAtLocked(now)
-	out := MCPGrantList{ObservedAt: now, ProcessID: s.processID, Available: true, ConfigVersion: g.state.Version, Items: []MCPGrantView{}}
+	out := MCPGrantList{ObservedAt: now.UTC(), ProcessID: s.processID, Available: true, ConfigVersion: g.state.Version, Items: []MCPGrantView{}}
 	for _, r := range s.grants {
 		if r.principal.Actor != p.Actor {
 			continue
 		}
-		g.mcpLiveLocked(r)
+		g.mcpLiveAtLocked(r, now)
 		v := r.view
 		v.Names = append([]string{}, v.Names...)
 		out.Items = append(out.Items, v)
@@ -331,7 +382,8 @@ func (g *Gateway) RevokeMCPGrant(p Principal, id, key string) (MCPGrantReceipt, 
 	if !mcpValidKey(key) {
 		return MCPGrantReceipt{}, fail("invalid_key")
 	}
-	s := g.mcpStoreLocked()
+	now := g.now()
+	s := g.mcpStoreAtLocked(now)
 	rk := mcpReceiptKey(p, key)
 	if old, ok := s.receipts[rk]; ok {
 		if old.receipt.Operation != mcpGrantRevokeOperation || old.receipt.GrantID != id {
@@ -349,7 +401,7 @@ func (g *Gateway) RevokeMCPGrant(p Principal, id, key string) (MCPGrantReceipt, 
 	// The owner reviewed an active grant. Recheck under the mutation lock:
 	// expiry or invalidation after the inventory read is not a successful revoke.
 	// An exact retry above can still recover a previously committed receipt.
-	if !g.mcpLiveLocked(r) {
+	if !g.mcpLiveAtLocked(r, now) {
 		if r.view.Status == "expired" {
 			return MCPGrantReceipt{}, fail("mcp_expired")
 		}
@@ -395,6 +447,10 @@ func (g *Gateway) ReadMCPGrant(ctx context.Context, token, audience string) (MCP
 	if g.mcp == nil || g.closed {
 		return MCPReadResult{}, fail("unauthorized")
 	}
+	now := g.now()
+	if !g.mcp.observeClock(now) {
+		return MCPReadResult{}, fail("unauthorized")
+	}
 	var found *mcpRecord
 	for _, r := range g.mcp.grants {
 		if subtle.ConstantTimeCompare(r.token[:], hash[:]) == 1 {
@@ -402,13 +458,13 @@ func (g *Gateway) ReadMCPGrant(ctx context.Context, token, audience string) (MCP
 			break
 		}
 	}
-	if found == nil || found.audience != audience || !g.mcpLiveLocked(found) {
+	if found == nil || found.audience != audience || !g.mcpLiveAtLocked(found, now) {
 		return MCPReadResult{}, fail("unauthorized")
 	}
 	if ctx.Err() != nil {
 		return MCPReadResult{}, ctx.Err()
 	}
-	out := MCPReadResult{ConfigVersion: g.state.Version, Services: []MCPReadService{}, EvidenceAt: g.now().UTC()}
+	out := MCPReadResult{ConfigVersion: g.state.Version, Services: []MCPReadService{}, EvidenceAt: now.UTC()}
 	for _, s := range found.specs {
 		out.Services = append(out.Services, MCPReadService{Name: s.Name, Kind: serviceKind(s), Enabled: s.Enabled, Runtime: g.runtime[s.Name]})
 	}
