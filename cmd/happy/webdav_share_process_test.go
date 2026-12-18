@@ -525,4 +525,26 @@ func TestNativeWebDAVPublisherAndIndependentReadOnlyClient(t *testing.T) {
 	if got := string(wire(lateReader, "/dav/writer-still-writes.txt", "GET", "200")); got != payload {
 		t.Fatal("writer lost write access or newly written data was not shared with the new reader")
 	}
+	// Real DAV clients commonly send an absolute HTTPS Destination rather
+	// than a path. Exercise that request on the same owned mounted service.
+	const source = "/dav/stock-move-source.txt"
+	const destination = "/dav/stock-move-target.txt"
+	const unapproved = "/dav/stock-move-unapproved.txt"
+	wire(writer, source, "PUT", "201", "--header", "If-None-Match: *", "--data-binary", payload)
+	destinationHeader := func(path string) string { return "Destination: https://" + businessHost + path }
+	wire(writer, source, "MOVE", "400", "--header", "Destination: https://other.invalid"+destination)
+	wire(writer, source, "MOVE", "400", "--header", destinationHeader("/outside-webdav/stock-move-target.txt"))
+	wire(writer, destination, "GET", "404")
+	if got := string(wire(writer, source, "GET", "200")); got != payload {
+		t.Fatal("an unapproved destination changed the original file")
+	}
+	wire(writer, source, "MOVE", "201", "--header", destinationHeader(destination), "--header", "Overwrite: F")
+	wire(lateReader, destination, "MOVE", "403", "--header", destinationHeader(unapproved))
+	for _, account := range []map[string]string{writer, lateReader} {
+		wire(account, source, "GET", "404")
+		wire(account, unapproved, "GET", "404")
+		if got := string(wire(account, destination, "GET", "200")); got != payload {
+			t.Fatal("approved move did not preserve the exact file")
+		}
+	}
 }
