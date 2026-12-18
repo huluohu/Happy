@@ -239,6 +239,40 @@ exec /bin/sleep 40
             path.write_text(value)
             path.chmod(0o600)
 
+    def test_fresh_hooks_never_adopt_retained_stopped_owner(self):
+        self.install()
+        self.enroll()
+        (self.app/"enable").unlink()
+        registration = self.app/"file-folders-enrolled-v1.json"
+        registration.write_bytes(b"original independent library registration")
+        registration.chmod(0o600)
+        sentinel = self.base/"original-files"/"owner-file"
+        sentinel.parent.mkdir()
+        sentinel.write_bytes(b"original user file")
+        def snapshot():
+            files = {}
+            for path in self.app.iterdir():
+                info = path.stat()
+                files[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, path.read_bytes())
+            return files
+
+        saved = snapshot()
+        for hook in ("preinst", "postinst"):
+            with self.subTest(hook=hook):
+                self.assertEqual(self.invoke(hook, "INSTALL"), 4)
+                self.assertEqual(snapshot(), saved)
+                self.assertEqual(sentinel.read_bytes(), b"original user file")
+
+    def test_fresh_postinst_does_not_claim_existing_empty_app(self):
+        self.install()
+        app = self.app.stat()
+        self.assertEqual(os.listdir(self.app), [])
+        for hook in ("preinst", "postinst"):
+            with self.subTest(hook=hook):
+                self.assertEqual(self.invoke(hook, "INSTALL"), 4)
+                self.assertTrue(os.path.samestat(app, self.app.stat()))
+                self.assertEqual(os.listdir(self.app), [])
+
     def test_owned_worker_stop_and_upgrade(self):
         self.install()
         self.enroll()

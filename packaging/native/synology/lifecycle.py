@@ -856,10 +856,25 @@ def main(hook, pin, version, args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if phase == "UPGRADE":
             require(os.path.lexists(app))
-        if hook == "postinst":
+        if phase == "INSTALL" and hook in ("preinst", "postinst"):
+            # DSM's INSTALL phase carries no approval to adopt any retained
+            # directory, including an empty one from an interrupted callback.
+            def retained_app():
+                print("Happy fresh installation refused: existing application data. "
+                      "Keep it and the separate file library unchanged; verify the prior installation "
+                      "before choosing an upgrade or recovery.", file=sys.stderr)
+                raise ValueError("existing application data on fresh install")
+
+            if os.path.lexists(app):
+                retained_app()
+            if hook == "postinst":
+                product(target, pin).close()
+                try:
+                    app.mkdir(mode=0o700)
+                except FileExistsError:
+                    retained_app()
+        elif hook == "postinst":
             product(target, pin).close()
-            if not os.path.lexists(app):
-                app.mkdir(mode=0o700)
         if hook == "preinst" and not os.path.lexists(app):
             return 0
         folder(app, {actor.pw_uid}, 0o700)

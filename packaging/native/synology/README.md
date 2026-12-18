@@ -1302,6 +1302,11 @@ resolved. The old package's `postuninst`
 withdraws its grant when removing the old payload. The new package refuses
 an upgrade if the retained application directory is missing or the old
 grant survives into `preinst`. Only a fresh install may create that directory.
+Fresh installation refuses any existing application directory, even an empty
+one left by interruption; an absent launch grant is not permission to adopt
+it. Keep the directory and separate file library unchanged. Verify the prior
+installation before choosing a reviewed upgrade or recovery, rather than
+retrying a fresh install over it.
 Automatic start requests during installation or upgrade are refused;
 re-enable only after verifying the new payload and retained state.
 The hooks do not migrate or delete owner data,
