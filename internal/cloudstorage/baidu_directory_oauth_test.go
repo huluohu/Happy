@@ -272,3 +272,97 @@ func TestBaiduReadDisconnectOnlyCurrentConnection(t *testing.T) {
 		t.Fatal("disconnect did not retire exactly one owned connection")
 	}
 }
+
+func baiduOwnedIPv6Listener(t *testing.T) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("owned IPv6 loopback unavailable")
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+
+func TestBaiduLocalhostDirectoryCallbackAcceptsBothLoopbacks(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			l := baiduOwnedIPv6Listener(t)
+			_, port, err := net.SplitHostPort(l.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cfg := baiduDirectoryConfig{clientID: "fixture-baidu", secret: "fixture-secret",
+				callback: "http://localhost:" + port + "/registered/baidu", folder: "/approved"}
+			var outbound atomic.Int32
+			tr := baiduDirectoryFixtureTransport(func(*http.Request) (*http.Response, error) {
+				outbound.Add(1)
+				return nil, ErrProvider
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			session, err := newBaiduDirectorySession(ctx, cfg, "fixture-owner", tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.cancel()
+			cb := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if network != "tcp" || addr != "localhost:"+port {
+					return nil, fmt.Errorf("unexpected fixture destination %q", addr)
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(host, port))
+			}}, Timeout: time.Second}
+			defer cb.CloseIdleConnections()
+			params := url.Values{"code": {"owned-once"}, "state": {session.state}}
+			res, err := cb.Get(cfg.callback + "?" + params.Encode())
+			if err != nil {
+				t.Fatalf("could not reach the registered callback on %s loopback", host)
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if res.StatusCode != http.StatusOK || outbound.Load() != 0 {
+				t.Fatalf("loopback callback: status=%d premature exchanges=%d", res.StatusCode, outbound.Load())
+			}
+			select {
+			case code := <-session.codes:
+				if code != "owned-once" {
+					t.Fatal("callback did not queue the exact owned code")
+				}
+			case <-ctx.Done():
+				t.Fatal("callback did not queue the review")
+			}
+			for _, loopback := range []string{"127.0.0.1", "::1"} {
+				conn, err := net.DialTimeout("tcp", net.JoinHostPort(loopback, port), 250*time.Millisecond)
+				if err == nil {
+					conn.Close()
+					t.Fatalf("callback retained a listener on %s", loopback)
+				}
+			}
+		})
+	}
+}
+
+func TestBaiduLocalhostDirectoryCallbackRefusesPartialPortOwnership(t *testing.T) {
+	l := baiduOwnedIPv6Listener(t)
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := baiduDirectoryConfig{clientID: "fixture-baidu", secret: "fixture-secret",
+		callback: "http://localhost:" + port + "/registered/baidu", folder: "/approved"}
+	s, err := newBaiduDirectorySession(t.Context(), cfg, "fixture-owner", nil)
+	if err == nil {
+		s.cancel()
+		t.Fatal("authorization opened while a different listener owned the IPv6 callback port")
+	}
+	if err != ErrProvider {
+		t.Fatal("unexpected callback admission error", err)
+	}
+	v4, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		t.Fatal("failed setup retained the IPv4 callback port", err)
+	}
+	v4.Close()
+}

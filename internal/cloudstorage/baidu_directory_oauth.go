@@ -69,6 +69,41 @@ func baiduCallbackRequest(r *http.Request, callback *url.URL) bool {
 		!r.URL.IsAbs() && r.Method == "GET" && r.ContentLength == 0 && len(r.TransferEncoding) == 0 && len(r.URL.RawQuery) <= 12000
 }
 
+func closeBaiduCallbackListeners(listeners []net.Listener) {
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
+}
+
+func listenBaiduDirectCallback(ctx context.Context, callback *url.URL, bind string) ([]net.Listener, error) {
+	var lc net.ListenConfig
+	if callback.Hostname() != "localhost" {
+		listener, err := lc.Listen(ctx, "tcp", bind)
+		if err != nil {
+			return nil, err
+		}
+		return []net.Listener{listener}, nil
+	}
+	// The registered name can be resolved to either loopback. Do not accept
+	// a split binding where another process already owns one of its ports.
+	var listeners []net.Listener
+	for _, endpoint := range []struct{ network, host string }{{"tcp4", "127.0.0.1"}, {"tcp6", "::1"}} {
+		listener, err := lc.Listen(ctx, endpoint.network, net.JoinHostPort(endpoint.host, callback.Port()))
+		if err != nil {
+			if baiduLoopbackFamilyUnavailable(err) {
+				continue
+			}
+			closeBaiduCallbackListeners(listeners)
+			return nil, err
+		}
+		listeners = append(listeners, listener)
+	}
+	if len(listeners) == 0 {
+		return nil, ErrProvider
+	}
+	return listeners, nil
+}
+
 func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, owner string, tr http.RoundTripper) (*baiduDirectorySession, error) {
 	if parent == nil || parent.Err() != nil || !providerID.MatchString(c.clientID) || len(c.secret) > 4096 || !bearer.MatchString(c.secret) {
 		return nil, ErrInvalid
@@ -84,15 +119,19 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 	if e != nil {
 		return nil, e
 	}
-	var listener net.Listener
+	var listeners []net.Listener
 	if c.relayDir != "" {
 		if callback.Hostname() != "127.0.0.1" {
 			consent.cancel()
 			return nil, ErrInvalid
 		}
+		var listener net.Listener
 		listener, e = openBaiduRelaySocket(c.relayDir)
+		if e == nil {
+			listeners = []net.Listener{listener}
+		}
 	} else {
-		listener, e = (&net.ListenConfig{}).Listen(parent, "tcp", bind)
+		listeners, e = listenBaiduDirectCallback(parent, callback, bind)
 	}
 	if e != nil {
 		consent.cancel()
@@ -101,13 +140,15 @@ func newBaiduDirectorySession(parent context.Context, c baiduDirectoryConfig, ow
 	s := newBaiduDirectoryState(parent, c, state, consent, tr)
 	s.server = &http.Server{Handler: s.callbackHandler(owner, callback,
 		func(r *http.Request) bool { return c.relayDir != "" || baiduCallbackLoopback(r.RemoteAddr) },
-		func() { _ = listener.Close() }, c.relayDir != ""), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
+		func() { closeBaiduCallbackListeners(listeners) }, c.relayDir != ""), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
 	s.server.SetKeepAlivesEnabled(false)
-	go func() {
-		if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) && !(errors.Is(e, net.ErrClosed) && s.sealed.Load()) {
-			s.cancel()
-		}
-	}()
+	for _, listener := range listeners {
+		go func() {
+			if e := s.server.Serve(listener); !errors.Is(e, http.ErrServerClosed) && !(errors.Is(e, net.ErrClosed) && s.sealed.Load()) {
+				s.cancel()
+			}
+		}()
+	}
 	context.AfterFunc(s.ctx, func() { s.consent.cancel(); _ = s.server.Close() })
 	return s, nil
 }
