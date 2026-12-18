@@ -530,9 +530,10 @@ async function scenario(kind){
       manualOnly=true;
       grant=null;
       if(kind==="setup-mode-lost")throw TypeError("owned fixture lost mode response");
+      if(kind==="setup-mode-unknown")return result({code:"baidu_mode_unconfirmed"},409);
       return result({state:"mode_saved",mode:"manual"});
     }
-    case "setup/status":return result(custody?{mode:manualOnly?"managed-manual-upload":"managed-sync",
+    case "setup/status":return result(custody?{mode:manualOnly?(kind==="setup-mode-unknown"?"mode-change-unconfirmed":"managed-manual-upload"):"managed-sync",
       directory:true,consent:(modeFixture&&!grant)?"required":coldSetup?(awaiting?"pending":"required"):"connected",settingsEditable:modeFixture,writeCustody:unknownCustody?"unknown":ready?"ready":"blocked"}:{mode:readOnly?"managed-read-only":"managed-sync",settingsEditable:false});
     case "status":{
       if(importGate){
@@ -2177,9 +2178,17 @@ async function scenario(kind){
       await confirm.listeners.click();
       await tick();
       assert.equal(modePosts.length,1,JSON.stringify({traces,unexpected,notice:feedback.textContent}));
-      assert.equal(pane.querySelector("[data-baidu-setup]").dataset.mode,"managed-manual-upload");
+      assert.equal(pane.querySelector("[data-baidu-setup]").dataset.mode,
+        kind==="setup-mode-unknown"?"mode-change-unconfirmed":"managed-manual-upload");
       assert.ok(!pane.querySelector("[data-baidu-mode-review]"));
-      assert.match(feedback.textContent,kind.endsWith("lost")?/结果未确认/:/已保存/);
+      assert.match(feedback.textContent,/(?:lost|unknown)$/.test(kind)?/结果未确认/:/已保存/);
+      if(kind==="setup-mode-unknown"){
+        await refresh.click();
+        await tick();
+        assert.match(pane.querySelector("[data-baidu-setup]").textContent,/定时任务不能重新启动/);
+        assert.doesNotMatch(pane.querySelector("[data-baidu-setup]").textContent,/已由主机配置为手动上传/);
+        assert.ok(!pane.querySelector("[data-baidu-mode-review]"));
+      }
       assert.deepEqual(traces.filter(([,method])=>method==="POST"),[["/api/cloud-storage/baidu/setup/mode","POST"]]);
       assert.deepEqual(unexpected,[]);
       return;
@@ -5186,4 +5195,4 @@ for(const multi of [false,true])
 
 test("Baidu later lost upload preserves the earlier confirmed total after read-only comparison",()=>scenario("direct-outbound-recovery-previous-confirmed"));
 
-for(const mode of ["ack","lost"]) test("Baidu in-app mode requires fresh review and never starts or repeats a job: "+mode,()=>scenario("setup-mode-"+mode));
+for(const mode of ["ack","lost","unknown"]) test("Baidu in-app mode requires fresh review and never starts or repeats a job: "+mode,()=>scenario("setup-mode-"+mode));

@@ -26,9 +26,12 @@ func (c *BrowserConnection) BaiduSetupStatus(owner string) BaiduSetup {
 			s.Mode = "managed-manual-upload"
 		}
 		s.WriteCustody = "blocked"
+		if c.baiduModeChangeUnconfirmed {
+			s.Mode = "mode-change-unconfirmed"
+		}
 		if c.baiduUploadReady() {
 			s.WriteCustody = "ready"
-			s.SettingsEditable = c.baiduModeBinding != "" && c.baiduModeCustody()
+			s.SettingsEditable = !c.baiduModeChangeUnconfirmed && c.baiduModeBinding != "" && c.baiduModeCustody()
 		}
 	}
 	if l := c.lease; l.owned(owner) && l.ctx.Err() == nil && c.clock().Before(l.expires) {

@@ -29,7 +29,7 @@ func (c *BrowserConnection) ChangeBaiduRelayedMode(owner, grant, expected, next 
 	if c.baiduTimedPaused.Load() {
 		mode = "manual"
 	}
-	if c.baiduModeBinding == "" || !c.baiduModeCustody() || !c.baiduUploadReady() || expected != mode || next == expected ||
+	if c.baiduModeChangeUnconfirmed || c.baiduModeBinding == "" || !c.baiduModeCustody() || !c.baiduUploadReady() || expected != mode || next == expected ||
 		(next != "timed" && next != "manual") || owner == "" || len(grant) != 64 || !l.owned(owner) ||
 		l.reader == nil || l.directoryPending != nil || l.directoryBusy || l.ctx.Err() != nil ||
 		!c.clock().Before(l.expires) || subtle.ConstantTimeCompare([]byte(l.baiduDisconnectRevision), []byte(grant)) != 1 ||
@@ -44,8 +44,14 @@ func (c *BrowserConnection) ChangeBaiduRelayedMode(owner, grant, expected, next 
 		c.baiduTimedPaused.Store(true)
 		c.clear()
 	})
-	if retired && applied {
-		c.baiduTimedPaused.Store(next == "manual")
+	if retired {
+		if applied {
+			c.baiduTimedPaused.Store(next == "manual")
+		} else {
+			// A same-process read cannot prove the save was durable. Keep the
+			// execution gate closed and do not treat the pause as a preference.
+			c.baiduModeChangeUnconfirmed = true
+		}
 	}
 	return retired, applied
 }

@@ -2927,6 +2927,7 @@
           ["managed-read-only", "baiduSetupReadOnly"],
           ["managed-manual-upload", "baiduSetupManualUpload"],
           ["managed-sync", "baiduSetupSync"],
+          ["mode-change-unconfirmed", "baiduModeDurabilityUnknown"],
         ]).get(health.mode);
         if (!label || typeof health.settingsEditable !== "boolean") throw Error();
         setup.dataset.mode = health.mode;

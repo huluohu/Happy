@@ -170,6 +170,13 @@ translations["lzh-Hant"].push("改為手傳","許另啟定時之務","確認乃�
 translations.en.push("Switch to manual uploads only","Allow separately started schedules","This revokes the current Happy grant and stops the old job. It does not contact Baidu or start a job.","Save and revoke the old grant","Saved. Reauthorize Baidu; no job starts automatically.","Result unconfirmed. Check the current mode before taking further action. Do not resend.");
 translations.fr.push("Passer aux téléversements manuels","Autoriser un démarrage planifié séparé","Cette action révoque l’autorisation Happy en cours et arrête la tâche. Elle ne contacte pas Baidu et ne lance aucune tâche.","Enregistrer et révoquer l’autorisation","Réglage enregistré. Autorisez de nouveau Baidu. Aucune tâche ne démarre automatiquement.","Résultat non confirmé. Vérifiez le réglage actuel sans renvoyer la demande.");
 translations.eo.push("Ŝanĝi al nur manaj alŝutoj","Permesi aparte lanĉitajn horarojn","Tio nuligas la Happy-rajtigon kaj haltigas la antaŭan taskon. Ĝi ne kontaktas Baidu kaj ne lanĉas novan taskon.","Konservi kaj nuligi la malnovan rajtigon","Konservite. Rajtigu Baidu denove; neniu tasko komenciĝas aŭtomate.","Rezulto ne konfirmita. Kontrolu la nunan reĝimon; ne resendadu la peton.");
+keys.push("baiduModeDurabilityUnknown");
+translations["zh-Hans"].push("上传模式未确认保存，定时任务不能重新启动。请勿重复提交。");
+translations["zh-Hant"].push("上傳模式未確認儲存，無法重新啟動排程。請勿重複提交。");
+translations["lzh-Hant"].push("傳式未證已存，定時之務不可再啟。毋重送。");
+translations.en.push("The upload mode was not confirmed saved. Scheduled jobs cannot be started again. Do not resend.");
+translations.fr.push("L’enregistrement du mode de téléversement n’est pas confirmé. Les tâches planifiées ne peuvent pas être relancées. Ne renvoyez pas la demande.");
+translations.eo.push("Konservado de la alŝuta reĝimo ne estas konfirmita. Planitaj taskoj ne povas esti restartigitaj. Ne resendadu la peton.");
 keys.push("baiduSetupRefresh");
 translations["zh-Hans"].push("重新检查接入状态");
 translations["zh-Hant"].push("重新檢查接入狀態");

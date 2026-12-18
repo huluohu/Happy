@@ -88,6 +88,9 @@ type BrowserConnection struct {
 	lease             *browserLease
 	archiveBusy       atomic.Bool
 
+	// Protected by mu; a fresh startup loads the verified mode independently.
+	baiduModeChangeUnconfirmed bool
+
 	baiduDirectoryApp      string
 	baiduDirectoryCallback string
 }
