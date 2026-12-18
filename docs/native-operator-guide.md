@@ -49,16 +49,17 @@ chmod 600 "$DATA/password-policy.json"
 
 ### 验证本机 MCP 只读授权
 
-这条路径只适用于 Linux 原生版的本机 IPv4 回环 HTTP 管理实例，不适用于管理 HTTPS、Docker 或远程入口。以管理员身份打开 MCP 面板，预览并确认**一个**服务别名。把一次性凭证原样保存为新建的本人独占 `0600` 文件；不要把令牌放在命令参数、环境变量或聊天中。
+这条路径只适用于 Linux 原生版的本机 IPv4 回环 HTTP 管理实例，不适用于管理 HTTPS、Docker 或远程入口。以管理员身份打开 MCP 面板，预览并确认 **1–32 个**不同的服务别名。把一次性凭证原样保存为新建的本人独占 `0600` 文件；不要把令牌放在命令参数、环境变量或聊天中。
 
 请在已核对校验值的 Linux 便携包解压目录中，用本机 Python 3 运行随包提供的检查器。它与 `happy` 位于同一目录，不会自动运行。替换凭证文件路径和已审核的别名：
 
 ```sh
 python3 ./happy-mcp-read-check.py \
-  --credential /absolute/private/mcp-credential.json --expect-service alpha
+  --credential /absolute/private/mcp-credential.json \
+  --expect-service alpha --expect-service beta
 ```
 
-检查器通过匿名管道调用同目录的 `happy`，只发现并调用 `happy.services.read` 一次，不签发、续期或撤销授权。仅当结果恰好是指定的一个服务时输出 `mcp_read_check_ok`；不打印凭证或服务内容。出现 `mcp_read_check_unconfirmed` 时，请检查别名、授权期限、文件权限及管理实例是否仍在运行。
+检查器通过匿名管道调用同目录的 `happy`，在本机检查授权并列出工具，然后最多调用 `happy.services.read` 一次，不签发、续期或撤销授权。每个已审核的别名都对应一个 `--expect-service`（单个服务时只写一次）。仅当返回的服务名与指定名单完全一致时输出 `mcp_read_check_ok`；不打印凭证或服务内容。出现 `mcp_read_check_unconfirmed` 时，请检查别名、授权期限、文件权限及管理实例是否仍在运行。
 
 对接其他客户端时，Happy 仍只接受实际 FIFO。部分运行时中名为 `pipe` 的选项会创建套接字，得到 `mcp_stdio_unavailable`；需要能向 Happy 传入实际匿名管道的启动方式。此检查器不为其他 MCP 客户端提供兼容性保证。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify one expected service through an existing native Linux MCP grant."""
+"""Verify the exact service roster of an existing native Linux MCP grant."""
 import argparse
 import json
 import os
@@ -13,6 +13,9 @@ import time
 VERSION = "2026-07-28"
 TOOL = "happy.services.read"
 LIMIT = 64 * 1024
+MAX_SERVICES = 32
+SERVICE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
+SERVICE_LABEL = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
 
 def call(proc, request_id, method, extra, deadline):
@@ -40,6 +43,25 @@ def call(proc, request_id, method, extra, deadline):
     return value["result"]
 
 
+def exact_roster(rows, expected):
+    if not isinstance(rows, list) or len(rows) != len(expected):
+        return False
+    observed = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"name", "kind", "enabled", "runtime"}:
+            return False
+        name = row["name"]
+        if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name) or name in observed:
+            return False
+        if type(row["enabled"]) is not bool or not all(
+            isinstance(row[field], str) and SERVICE_LABEL.fullmatch(row[field])
+            for field in ("kind", "runtime")
+        ):
+            return False
+        observed.add(name)
+    return observed == expected
+
+
 def check(credential, expected):
     if sys.platform != "linux":
         return False
@@ -62,7 +84,7 @@ def check(credential, expected):
             if result.get("isError") is not False:
                 return False
             rows = result["structuredContent"]["services"]
-            if len(rows) != 1 or rows[0]["name"] != expected:
+            if not exact_roster(rows, expected):
                 return False
             proc.stdin.close()
             return proc.wait(timeout=max(0, cutoff - time.monotonic())) == 0
@@ -74,14 +96,20 @@ def check(credential, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--credential", required=True)
-    parser.add_argument("--expect-service", required=True)
+    parser.add_argument(
+        "--expect-service", action="append", required=True, metavar="ALIAS",
+        help="one approved service alias; repeat for each service in the grant",
+    )
     args = parser.parse_args()
-    if not Path(args.credential).is_absolute() or not re.fullmatch(
-        r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", args.expect_service
+    aliases = args.expect_service
+    expected = frozenset(aliases)
+    if not Path(args.credential).is_absolute() or not (
+        1 <= len(aliases) <= MAX_SERVICES and len(expected) == len(aliases)
+        and all(SERVICE_NAME.fullmatch(alias) for alias in aliases)
     ):
-        parser.error("an absolute credential file and a single service alias are required")
+        parser.error("an absolute credential file and 1-32 unique service aliases are required")
     try:
-        ok = check(args.credential, args.expect_service)
+        ok = check(args.credential, expected)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
         ok = False
     if not ok:
