@@ -270,6 +270,74 @@ class FinishRevocation(unittest.TestCase):
     def test_withdraw_only_interrupted_upgrade_review(self):
         self.exercise_retained_upgrade(True)
 
+    def test_unregistered_upgrade_rechecks_mounts_at_approval_publication_and_readback(self):
+        for when in ("stable", "before", "after"):
+            with self.subTest(when=when), self.installed() as (setup, main, args, cfg, files):
+                ns = setup.__globals__
+                p = ns["p"]
+                old = setup("approve", *args)
+                archive = setup("revoke", *args)["archive"]
+                self.assertEqual(main("upgrade_init"), 0)
+                saved = {f.name: f.read_bytes() for f in (cfg / archive).iterdir()}
+                user_file = files / "preserved"
+                user_file.write_bytes(b"same user bytes")
+                exe = Path(os.environ["TRIM_APPDEST"]) / "bin/happy"
+                data = exe.read_bytes() + b"next-owned-fixture"
+                exe.unlink()
+                exe.write_bytes(data)
+                exe.chmod(0o755)
+                lock = Path(args[1])
+                package = json.loads(lock.read_bytes())
+                package["version"] = "1.2.4"
+                package["members"]["app/bin/happy"].update(bytes=len(data), sha256=fixture["sha"](data))
+                lock.write_text(json.dumps(package))
+                args = (*args[:2], fixture["sha"](lock.read_bytes()),
+                        archive, old["reviewSHA256"], old["approvalSHA256"])
+                self.assertEqual(main("upgrade_callback"), 0)
+                approval = cfg / ns["APPROVAL"]
+                changed = False
+                retained, write_new, fsync = ns["retained_mounts"], ns["write_new"], os.fsync
+
+                def observe(*a, **kw):
+                    def identity(fd):
+                        if os.path.samestat(os.fstat(fd), files.stat()):
+                            return b"replacement" if changed else b"original-files"
+                        return b"original-app"
+                    with patch.object(p, "fd_mount_id", identity):
+                        return retained(*a, **kw)
+
+                def publish(directory, name, raw, **options):
+                    nonlocal changed
+                    if name != approval.name:
+                        return write_new(directory, name, raw, **options)
+
+                    def synced(fd):
+                        nonlocal changed
+                        fsync(fd)
+                        if when == "before":
+                            changed = True
+
+                    with patch("os.fsync", side_effect=synced):
+                        result = write_new(directory, name, raw, **options)
+                    if when == "after":
+                        changed = True
+                    return result
+
+                with patch.dict(ns, retained_mounts=observe, write_new=publish):
+                    if when == "stable":
+                        self.assertTrue(setup("approve-upgrade", *args)["enabled"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "mounts changed"):
+                            setup("approve-upgrade", *args)
+                self.assertEqual(approval.exists(), when != "before")
+                if approval.exists():
+                    self.assertTrue(json.loads(approval.read_bytes())["enabled"])
+                self.assertTrue((cfg / ns["REVIEW"]).exists())
+                self.assertEqual(list(cfg.glob(".happy-setup-*")), [])
+                self.assertEqual({f.name: f.read_bytes() for f in (cfg / archive).iterdir()}, saved)
+                self.assertEqual(user_file.read_bytes(), b"same user bytes")
+                self.assertEqual(main("status"), 3)
+
     def test_failed_handoff_cannot_regrant_the_archived_approval(self):
         for reencoded in (False, True):
             with self.subTest(reencoded=reencoded), self.installed() as (setup, main, args, cfg, files):

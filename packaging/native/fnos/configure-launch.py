@@ -1564,19 +1564,21 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
                 edges = [edge for edge in edges if not os.path.samestat(st, os.fstat(edge[2]))]
             p.unchanged(edges)
             p.unchanged(seen)
-            if first_library or (upgrade and registered):
-                def check_library():
+            if first_library or upgrade:
+                def check_approval_storage():
                     # The staged grant changes only the config directory's
                     # timestamps. Keep the review, lease and data roots held
-                    # while checking the launcher's mount policy at rename.
+                    # while checking both mounts at rename and readback.
                     current = p.held_path(stack, p.components(cfg["path"]), uid, [])
                     lifecycle["private_dir"](current, uid, gid)
                     p.need(os.path.samestat(os.fstat(fd), os.fstat(current))
                            and p.fd_mount_id(fd) == p.fd_mount_id(current), "configuration mount changed")
-                    p.need(lifecycle["media_registration"](stack, edges, p, review, uid, gid)
-                           == approved["mediaRegistrationSHA256"], "registration changed during approval")
-                    p.need(approval_mounts(stack, edges, review["roots"], uid, True) == original,
-                           "registered storage mounts changed during approval")
+                    registered = "mediaRegistrationSHA256" in approved
+                    if registered:
+                        p.need(lifecycle["media_registration"](stack, edges, p, review, uid, gid)
+                               == approved["mediaRegistrationSHA256"], "registration changed during approval")
+                    p.need(approval_mounts(stack, edges, review["roots"], uid, registered) == original,
+                           "storage mounts changed during approval")
                     if upgrade:
                         check_archive_mount()
                     p.need(stopped_in_app(edges, state), "package status changed")
@@ -1584,14 +1586,13 @@ def setup(action, files, lock, pin, archive=None, prior_pin=None, approval_pin=N
 
                 def before_approval(*_):
                     check_owner()
-                    check_library()
+                    check_approval_storage()
 
                 write_new(fd, APPROVAL, encode(approved), before_publish=before_approval)
-                final_approval_check = check_library
-            elif action == "approve":
-                write_new(fd, APPROVAL, encode(approved), before_publish=lambda *_: check_owner())
+                final_approval_check = check_approval_storage
             else:
-                write_new(fd, APPROVAL, encode(approved))
+                p.need(action == "approve", "unexpected approval action")
+                write_new(fd, APPROVAL, encode(approved), before_publish=lambda *_: check_owner())
         if action in ("verify", "check-ready", "check-owner-status"):
             # Verification may run while the supervisor owns the lifecycle
             # lease. Observe both names without blocking a concurrent revoke.
