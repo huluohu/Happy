@@ -473,6 +473,61 @@ class Release(unittest.TestCase):
         self.assertEqual(self.calls[8][1:4], ("--src-no-creds", "--all", "--preserve-digests"))
         self.assertTrue(self.calls[9][-1].startswith("oci-archive:"))
 
+    def test_uncertain_single_upload_only_confirms_exact_anonymous_delivery(self):
+        import subprocess
+        cmdline_error = "fixture-private-diagnostic"
+        tag_ref = "docker://docker.io/org/happy:v1.2.3"
+        receipt = (hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest(), sha(self.raw))
+
+        for fault in ("committed", "absent", "conflicting", "amd64", "arm64", "blob-access", "tag-moved", "rejected"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.bad = fault if fault == "blob-access" else ""
+                children = {row["platform"]["architecture"]:row["digest"] for row in json.loads(self.raw)["manifests"]}
+                sent = []
+                tag_reads = []
+
+                def transport(*cmd, **kwargs):
+                    if cmd[0] == "copy" and cmd[-1] == tag_ref:
+                        self.transport(*cmd, **kwargs)
+                        sent.append(cmd)
+                        if fault == "rejected":
+                            raise ValueError("fixture: explicit publication denial")
+                        raise subprocess.TimeoutExpired(["skopeo", "copy"], 900, stderr=cmdline_error.encode())
+                    if cmd[0] == "inspect" and cmd[-1] == tag_ref:
+                        self.assertEqual(cmd[1:-1], ("--no-creds", "--raw"))
+                        self.assertEqual(len(sent), 1)
+                        tag_reads.append(cmd)
+                        response = self.transport(*cmd, **kwargs)
+                        if fault == "absent":
+                            raise ValueError("fixture: registry HTTP 404")
+                        if fault == "conflicting" or (fault == "tag-moved" and len(tag_reads) == 2):
+                            return b"wrong tag index"
+                        return response
+                    response = self.transport(*cmd, **kwargs)
+                    if fault in children and cmd[0] == "inspect" and cmd[-1].endswith("@"+children[fault]):
+                        return b"wrong platform manifest"
+                    return response
+
+                args = (self.path, self.env, transport)
+                with redirect_stdout(io.StringIO()) as log:
+                    if fault == "committed":
+                        self.assertEqual(hub["publish"](*args, expected_products=self.products), receipt)
+                        self.assertIn("Verified Docker Hub", log.getvalue())
+                    else:
+                        message = "explicit publication denial" if fault == "rejected" else "upload outcome unconfirmed"
+                        with self.assertRaisesRegex(ValueError, message) as result:
+                            hub["publish"](*args, expected_products=self.products)
+                        self.assertNotIn(cmdline_error, str(result.exception))
+                        self.assertNotIn("Verified Docker Hub", log.getvalue())
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sum(c[0] == "login" for c in self.calls), 1)
+                self.assertEqual(len(tag_reads), {"committed":2, "tag-moved":2, "rejected":0}.get(fault, 1))
+                reads = [c for c in self.calls if c[0] == "copy" and "--src-no-creds" in c]
+                self.assertEqual(len(reads), int(fault in ("committed", "blob-access", "tag-moved")))
+                if reads:
+                    self.assertEqual(reads[0][-2], tag_ref.rsplit(":", 1)[0]+"@"+sha(self.raw))
+
     def test_insufficient_private_staging_refuses_before_registry_login(self):
         with patch.object(shutil, "disk_usage", return_value=type("Space", (), {"free":0})()), \
              self.assertRaisesRegex(ValueError, "Not enough staging space"):

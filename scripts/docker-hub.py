@@ -278,6 +278,7 @@ def publish(path, env, run=skopeo, *, expected_products=None):
     username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
     need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
     repo = "docker://" + image.split(":")[0]
+    upload_timed_out = False
     with tempfile.TemporaryDirectory(prefix=".happy-oci-release-", dir=path.parent) as tmp:
         snapshot = snapshot_publish_input(path, Path(tmp))
         stamp = publish_input_stamp(snapshot.lstat())
@@ -290,8 +291,27 @@ def publish(path, env, run=skopeo, *, expected_products=None):
         # An identical retry may read back the existing tag, never replace it.
         if env["VERSION"] not in tags:
             need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed")
-            run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(snapshot), "docker://" + image)
+            try:
+                run("copy", *auth, "--all", "--preserve-digests", "oci-archive:" + str(snapshot), "docker://" + image)
+            except subprocess.TimeoutExpired:
+                # The copy subprocess was started; Docker Hub may have
+                # committed the immutable version before its reply was lost.
+                # Never retry the write or infer success from the timeout.
+                upload_timed_out = True
             need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed during upload")
+    try:
+        confirm_public_image(image, repo, digest, platforms, env, run, expected_products=expected_products)
+    except ValueError:
+        if upload_timed_out:
+            raise ValueError("Docker Hub upload outcome unconfirmed. No rollback performed. "
+                             "Retry only with the original prepared artifacts.") from None
+        raise
+    print("Verified Docker Hub OCI index, configurations and layers for both Linux platforms without credentials:", digest)
+    ref = repo.removeprefix("docker://") + "@" + digest
+    return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
+
+
+def confirm_public_image(image, repo, digest, platforms, env, run, *, expected_products):
     # The release advertises a public pull reference. An authenticated read
     # through the publishing account does not prove that an installer can see it.
     def anonymous_manifest(reference):
@@ -323,9 +343,6 @@ def publish(path, env, run=skopeo, *, expected_products=None):
         raise ValueError("Docker Hub anonymous OCI pull/readback unconfirmed. No rollback performed. "
                          "Retry only with the original prepared artifacts.") from exc
     need(sha(anonymous_manifest("docker://" + image)) == digest, "registry index changed during anonymous pull")
-    print("Verified Docker Hub OCI index, configurations and layers for both Linux platforms without credentials:", digest)
-    ref = repo.removeprefix("docker://") + "@" + digest
-    return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
 
 def native_product_pin_map(token, *, required=False):
