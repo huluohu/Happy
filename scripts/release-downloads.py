@@ -546,9 +546,16 @@ def api(endpoint, payload=None, method=None, *, timeout=None):
                                               **({"timeout": timeout} if timeout is not None else {})))
 
 
-def remote_guard(identity, *, timeout=None):
+def remote_guard(identity, *, timeout=None, require_current_default=False):
     e = os.environ
     tag = identity["version"]
+    numeric(tag)
+    source_commit = identity["sourceCommit"]
+
+    def object_id(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) and value != "0"*40
+
+    require(object_id(source_commit), "Invalid release source commit")
     require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and e["GITHUB_EVENT_NAME"] == "push"
             and e["GITHUB_REF_PROTECTED"] == "true"
             and e["GITHUB_REF"] == "refs/tags/"+tag, "Protected version tag required")
@@ -559,16 +566,28 @@ def remote_guard(identity, *, timeout=None):
     def read(endpoint):
         return api(endpoint, timeout=timeout) if timeout is not None else api(endpoint)
 
+    if require_current_default:
+        metadata = read(repo)
+        require(isinstance(metadata, dict) and metadata.get("full_name") == e["GITHUB_REPOSITORY"]
+                and metadata.get("default_branch") == e["DEFAULT_BRANCH"], "Release default branch changed")
     branch = read(repo+"/branches/"+default)
-    require(branch["protected"], "Protect the default branch before publishing")
-    require(read(repo+"/compare/"+identity["sourceCommit"]+"..."+branch["commit"]["sha"]+"?per_page=1")["status"]
-            in ("identical","ahead"), "Release is no longer on the default branch")
+    require(isinstance(branch, dict) and branch.get("protected") is True,
+            "Protect the default branch before publishing")
+    commit = branch.get("commit")
+    require(isinstance(commit, dict) and object_id(commit.get("sha")), "Invalid default branch commit")
+    relation = read(repo+"/compare/"+source_commit+"..."+commit["sha"]+"?per_page=1")
+    require(isinstance(relation, dict) and relation.get("status") in ("identical","ahead"),
+            "Release is no longer on the default branch")
     ref = read(repo+"/git/ref/tags/"+tag)
-    require(ref["ref"] == "refs/tags/"+tag, "Remote tag name differs")
-    target = ref["object"]
+    require(isinstance(ref, dict) and ref.get("ref") == "refs/tags/"+tag, "Remote tag name differs")
+    target = ref.get("object")
+    require(isinstance(target, dict) and target.get("type") in ("commit", "tag") and object_id(target.get("sha")),
+            "Invalid remote tag object")
     if target["type"] == "tag":
-        target = read(repo+"/git/tags/"+target["sha"])["object"]
-    require(target["type"] == "commit" and target["sha"] == identity["sourceCommit"], "Remote tag changed")
+        annotated = read(repo+"/git/tags/"+target["sha"])
+        target = annotated.get("object") if isinstance(annotated, dict) else None
+    require(isinstance(target, dict) and target.get("type") == "commit" and target.get("sha") == source_commit,
+            "Remote tag changed")
     return repo
 
 
@@ -880,11 +899,18 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("operation", choices=("validate","inventory","collect","draft","publish"))
+    parser.add_argument("operation", choices=("validate","inventory","collect","draft","publish","verify-formal-nas-source"))
     parser.add_argument("tag")
     args = parser.parse_args()
     identity = source(args.tag)
     e = os.environ
+    if args.operation == "verify-formal-nas-source":
+        require(e.get("GITHUB_REF_TYPE") == "tag" and e.get("EVENT_CREATED") == "true"
+                and e.get("EVENT_DELETED") == "false", "Only a newly created protected tag can prepare formal NAS packages")
+        # Formal packaging may start or resume long after the plan passed.
+        # This read-only guard does not read vendor inputs or replace the CI gate.
+        remote_guard(identity, timeout=45, require_current_default=True)
+        return
     directory = Path(e["RUNNER_TEMP"])
     output = directory/"downloads"
     if args.operation in ("collect","draft","publish"):

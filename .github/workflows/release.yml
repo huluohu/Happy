@@ -192,6 +192,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
+      - name: Recheck the live protected tag before formal NAS packaging
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_CREATED: ${{ github.event.created }}
+          EVENT_DELETED: ${{ github.event.deleted }}
+        run: python3 -IBS scripts/release-downloads.py verify-formal-nas-source "$VERSION"
       - name: Prepare native NAS packages or offline review material
         env:
           HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}

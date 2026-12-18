@@ -171,7 +171,112 @@ class SourceCIPlan(unittest.TestCase):
                         self.assertTrue(queried)
 
 
+    def test_exact_release_plan_rejects_malformed_protection_and_object_ids_before_ci(self):
+        tag, commit, head = "v1.2.3", "a"*40, "b"*40
+        repo = "repos/huluohu/Happy"
+        opts = dict(GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
+                    GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/"+tag, DEFAULT_BRANCH="release/main",
+                    EVENT_CREATED="true", EVENT_DELETED="false", GITHUB_SHA=commit, RUNNER_TEMP="/owned-test")
+        branch = repo+"/branches/release%2Fmain"
+        ref = repo+"/git/ref/tags/"+tag
+        ahead = repo+"/compare/"+commit+"..."+head+"?per_page=1"
+        for case, invalid in (("protection", "false"), ("protection", 1), ("branch", "c"*8),
+                              ("branch", "../outside"), ("branch", "0"*40), ("tag", "d"*8),
+                              ("tag", "../outside"), ("tag", "0"*40)):
+            with self.subTest(case=case, invalid=invalid):
+                replies = {branch: {"protected": invalid if case == "protection" else True,
+                                    "commit": {"sha": invalid if case == "branch" else head}},
+                           ahead: {"status": "ahead"},
+                           ref: {"ref": "refs/tags/"+tag, "object": {"type": "tag", "sha": invalid}}}
+                calls = []
+
+                def read(args, **kwargs):
+                    if args[:2] == ["git", "rev-parse"]:
+                        return commit+" "+"e"*40
+                    self.assertEqual(args[:2], ["gh", "api"])
+                    calls.append(args[-1])
+                    return json.dumps(replies[args[-1]]).encode()
+
+                wanted = {"protection":"Protect the default branch", "branch":"Invalid default branch commit",
+                          "tag":"Invalid remote tag object"}
+                with patch.dict(os.environ, opts, clear=True), patch("subprocess.check_output", side_effect=read), \
+                     patch("sys.argv", ["release", "validate", tag]), \
+                     patch.dict(ops, nas_plan=lambda *_:None, require_source_ci=lambda *_:self.fail("CI must not run")), \
+                     patch("subprocess.run", side_effect=AssertionError("local merge-base must not run")):
+                    with self.assertRaisesRegex(ValueError, wanted[case]):
+                        m["main"]()
+                self.assertEqual(calls, [branch, ahead, ref] if case == "tag" else [branch])
+
+    def test_formal_nas_rechecks_live_tag_and_actual_default_branch(self):
+        tag, commit = "v1.2.3", "a"*40
+        repo = "repos/huluohu/Happy"
+        branch, other = "release/main", "b"*40
+        branch_endpoint = repo+"/branches/release%2Fmain"
+        git = ["git", "rev-parse", "HEAD", "HEAD^{tree}"]
+        env = dict(GITHUB_REPOSITORY="huluohu/Happy", GITHUB_EVENT_NAME="push",
+                   GITHUB_REF_TYPE="tag", GITHUB_REF_PROTECTED="true", GITHUB_REF="refs/tags/"+tag,
+                   EVENT_CREATED="true", EVENT_DELETED="false", DEFAULT_BRANCH=branch, GITHUB_SHA=commit)
+        for case in ("exact", "moved-tag", "outside-default", "renamed-default", "unprotected", "truthy-protection",
+                     "short-branch-oid", "invalid-branch-oid", "bad-annotated-tag-oid",
+                     "changed-checkout", "dry-run", "not-new-tag"):
+            with self.subTest(case=case):
+                replies = {
+                    repo: dict(full_name="huluohu/Happy", default_branch="other" if case == "renamed-default" else branch),
+                    branch_endpoint: dict(protected=case != "unprotected", commit=dict(sha=other)),
+                    repo+"/compare/"+commit+"..."+other+"?per_page=1":
+                        dict(status="diverged" if case == "outside-default" else "ahead"),
+                    repo+"/git/ref/tags/"+tag: dict(ref="refs/tags/"+tag, object=dict(type="tag", sha="d"*40)),
+                    repo+"/git/tags/"+"d"*40: dict(object=dict(type="commit", sha=other if case == "moved-tag" else commit)),
+                }
+                if case == "truthy-protection":
+                    replies[branch_endpoint]["protected"] = "false"
+                if case in ("short-branch-oid", "invalid-branch-oid"):
+                    replies[branch_endpoint]["commit"]["sha"] = "a"*8 if case == "short-branch-oid" else "../foreign"
+                if case == "bad-annotated-tag-oid":
+                    replies[repo+"/git/ref/tags/"+tag]["object"]["sha"] = "../foreign"
+                calls = []
+
+                def read(args, **kwargs):
+                    calls.append(args)
+                    if args == git:
+                        head = other if case == "changed-checkout" else commit
+                        return head+" "+"c"*40
+                    self.assertEqual(args[:2], ["gh","api"])
+                    self.assertEqual(len(args), 3)  # never send a body or mutation method
+                    return json.dumps(replies[args[2]]).encode()
+
+                selected = dict(env)
+                if case == "dry-run":
+                    selected["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+                if case == "not-new-tag":
+                    selected["EVENT_CREATED"] = "false"
+                with patch.dict(os.environ, selected, clear=True), patch("subprocess.check_output", side_effect=read), \
+                     patch("sys.argv", ["release", "verify-formal-nas-source", tag]), \
+                     patch.dict(ops, nas_plan=lambda *_: self.fail("no vendor approvals may be consumed"), \
+                                require_source_ci=lambda *_: self.fail("do not reset the existing CI gate")):
+                    if case == "exact":
+                        self.assertIsNone(m["main"]())
+                        self.assertEqual([row[-1] for row in calls[1:]], list(replies))
+                    else:
+                        with self.assertRaises(ValueError):
+                            m["main"]()
+                        if case in ("dry-run", "not-new-tag", "changed-checkout"):
+                            self.assertEqual(calls, [git])
+
 class RetryContract(unittest.TestCase):
+    def test_protected_nas_checks_live_source_before_vendor_packaging_without_token_reuse(self):
+        nas = self.workflow.split("\n  nas:\n", 1)[1].split("\n  https-review:\n", 1)[0]
+        gate = nas.split("Recheck the live protected tag before formal NAS packaging\n", 1)[1]
+        gate, vendor = gate.split("      - name: Prepare native NAS packages or offline review material\n", 1)
+        self.assertIn("if: github.event_name == 'push'\n", gate)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", gate)
+        self.assertIn('scripts/release-downloads.py verify-formal-nas-source "$VERSION"', gate)
+        self.assertNotIn("continue-on-error", nas)
+        vendor = vendor.split("\n      - ", 1)[0]
+        self.assertIn("HAPPY_NAS_APPROVALS:", vendor)
+        self.assertIn("scripts/build-release-nas.py", vendor)
+        self.assertNotIn("GH_TOKEN", vendor)
+
     def test_formal_plan_grants_only_actions_and_contents_read(self):
         plan = self.workflow.split("\n  plan:\n", 1)[1].split("\n  native:\n", 1)[0]
         permissions = plan.split("    permissions:\n", 1)[1].split("\n    runs-on:", 1)[0]
