@@ -790,6 +790,13 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
     tag = identity["version"]
     links = distribution_links(identity, number is not None)
     repo = remote_guard(identity)
+
+    def recheck_before_write():
+        require(remote_guard(identity) == repo, "Release repository changed")
+        # A rerun can replace the successful attempt observed at planning.
+        # This is a fresh read before each write, not a cross-service transaction.
+        require_source_ci(repo, os.environ["DEFAULT_BRANCH"], identity["sourceCommit"])
+
     releases = repo+"/releases"
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
             "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
@@ -809,6 +816,7 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
         if prior:
             number = prior[0]["id"]
         else:
+            recheck_before_write()
             draft = api(releases, dict(tag_name=tag, name="Happy "+tag, target_commitish=identity["sourceCommit"],
                                        body=body, draft=True, prerelease=False))
             number = draft["id"]
@@ -825,15 +833,15 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
     if missing:
         # A failed upload may leave a starter asset, which cannot pass the subset check.
         # Never remove or replace it. Resume only entries that were genuinely absent.
-        require(remote_guard(identity) == repo, "Release repository changed")
         for name in sorted(missing):
+            recheck_before_write()
             upload(repo, number, folder/name)
             missing.remove(name)
             row = api(route)
             observed = verify_remote(row, number, tag, body, files, draft_subset=True)
             require(row["draft"] and observed == missing, "Draft changed during upload; no further uploads sent")
     if final and row["draft"]:
-        remote_guard(identity)
+        recheck_before_write()
         row = api(route, {"draft":False}, "PATCH")
         verify_remote(row, number, tag, body, files)
         row = api(route)

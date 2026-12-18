@@ -1166,8 +1166,9 @@ class Release(unittest.TestCase):
         def call(*args,**kwargs):
             return json.dumps([[state]] if state else []).encode()
         with patch("builtins.print"), patch("http.client.HTTPSConnection", hub_metadata()), \
-             patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test"), \
-             patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:"+"a"*64,
+             patch.dict(ops, api=api, upload=upload, remote_guard=lambda identity:"repos/owned/test",
+                        require_source_ci=lambda *args: None), \
+             patch.dict(os.environ,HAPPY_RELEASE_ENABLED="true", DEFAULT_BRANCH="main", HUB="owned/happy", OCI="sha256:"+"a"*64,
                         FEED="b"*64, PLANNED_FEED_COMMIT="e"*40, PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"])), patch("subprocess.check_output",call):
             args = self.identity,self.out,seal
             def publish(*extra):
@@ -1254,12 +1255,17 @@ class DraftResume(unittest.TestCase):
         self.cut = None
         self.created_read = None
         self.remote_now = True
+        self.ci_attempt = 2
+        self.ci_conclusion = "success"
+        self.ci_change_after_jobs = False
+        self.ci_cut_after_upload = None
         self.guard_count = 0
         self.change_after_upload = None
         self.products = dict(amd64="a"*64, arm64="b"*64)
         self.env = dict(HAPPY_RELEASE_ENABLED="true", HUB="owned/happy", OCI="sha256:" + "1"*64,
                         FEED="2"*64, PLANNED_FEED_COMMIT="e"*40, GITHUB_RUN_ID="200",
-                        PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]))
+                        PREPARED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]),
+                        DEFAULT_BRANCH="main")
         self.hub = hub_metadata()
         for operation in (
             patch("http.client.HTTPSConnection", self.hub),
@@ -1286,6 +1292,23 @@ class DraftResume(unittest.TestCase):
         return json.dumps([[self.state]] if self.state else []).encode()
 
     def api(self, url, body=None, method=None):
+        repo = self.release.removesuffix("/releases")
+        if url.startswith(repo + "/actions/"):
+            self.assertIsNone(body)
+            self.assertIsNone(method)
+            sha = self.identity["sourceCommit"]
+            identity = {"full_name": repo.removeprefix("repos/")}
+            if url == f"{repo}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}&per_page=2":
+                row = dict(id=500, run_attempt=self.ci_attempt, path=".github/workflows/ci.yml",
+                           event="push", head_sha=sha, head_branch="main", repository=identity,
+                           head_repository=identity, status="completed", conclusion=self.ci_conclusion)
+                return dict(total_count=1, workflow_runs=[row])
+            self.assertEqual(url, f"{repo}/actions/runs/500/attempts/{self.ci_attempt}/jobs?per_page=100")
+            check = dict(name="checks", run_id=500, run_attempt=self.ci_attempt, head_sha=sha,
+                         head_branch="main", status="completed", conclusion=self.ci_conclusion)
+            if self.ci_change_after_jobs:
+                self.ci_attempt += 1
+            return dict(total_count=1, jobs=[check])
         if url == self.release:
             self.assertIsNone(self.state)
             self.assertIsNone(method)
@@ -1312,6 +1335,9 @@ class DraftResume(unittest.TestCase):
             raise OSError("test transport cut before remote commit")
         self.state["assets"].append(dict(name=path.name, state="uploaded", digest="sha256:"+m["sha"](path),
                                          browser_download_url=m["download_url"](self.tag, path.name)))
+        if self.ci_cut_after_upload == path.name:
+            self.ci_attempt += 1
+            self.ci_conclusion = "failure"
         if self.change_after_upload:
             self.state["body"] += self.change_after_upload
         if self.cut == (path.name, "after"):
@@ -1408,6 +1434,50 @@ class DraftResume(unittest.TestCase):
                         PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]),
                         PUBLISHED_FEED_URL="https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag):
             return m["publish_assets"](self.identity, self.folder, "3"*64, 77)
+
+    def test_latest_exact_ci_refusal_blocks_release_writes_and_asset_resume(self):
+        self.ci_conclusion = "failure"
+        with self.assertRaisesRegex(ValueError, "matching run has not passed"):
+            self.stage()
+        self.assertIsNone(self.state)
+        self.assertEqual(self.events, [])
+
+        self.ci_conclusion = "success"
+        self.cut_stage(("Happy.tar.gz", "before"))
+        self.ci_conclusion = "failure"
+        before = list(self.events)
+        with self.assertRaisesRegex(ValueError, "matching run has not passed"):
+            self.stage()
+        self.assertEqual(self.state["assets"], [])
+        self.assertEqual(self.events, before)
+
+        self.ci_conclusion = "success"
+        self.assertEqual(self.stage(), 77)
+        before = list(self.events)
+        self.ci_change_after_jobs = True
+        with self.assertRaisesRegex(ValueError, "matching attempt changed"):
+            self.final()
+        self.assertTrue(self.state["draft"])
+        self.assertEqual(self.events, before)
+        self.ci_change_after_jobs = False
+        self.assertEqual(self.final(), 77)
+        self.assertEqual(self.events, before + [("publish", 77)])
+
+    def test_ci_rerun_after_first_accepted_asset_blocks_the_next_write(self):
+        first, *later = sorted(self.files)
+        self.ci_cut_after_upload = first
+        with self.assertRaisesRegex(ValueError, "matching run has not passed"):
+            self.stage()
+        self.assertEqual(self.events, [("create", self.tag), ("send", first)])
+        self.assertEqual([row["name"] for row in self.state["assets"]], [first])
+        self.assertTrue(self.state["draft"])
+
+        self.ci_cut_after_upload = None
+        self.ci_conclusion = "success"
+        self.assertEqual(self.stage(), 77)
+        self.assertEqual(self.events, [("create", self.tag)] +
+                         [("send", name) for name in (first, *later)])
+        self.assertEqual([row["name"] for row in self.state["assets"]], [first, *later])
 
     def test_feed_commit_is_stamped_before_draft_and_cannot_reseal_on_retry(self):
         self.assertEqual(self.stage(),77)
