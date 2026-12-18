@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -23,7 +25,12 @@ import (
 func boundedProxyFixture(t *testing.T, target string, pool bool, configure func(*Spec), beforeServe ...func(*forward)) *forward {
 	t.Helper()
 	p := transferPolicy()
-	s := Spec{Kind: "http", Name: "bounded-wire", Listen: freeAddress(t), Target: target, HTTPTransfer: &p}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	s := Spec{Kind: "http", Name: "bounded-wire", Listen: listener.Addr().String(), Target: target, HTTPTransfer: &p}
 	if pool {
 		secondary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodHead {
@@ -36,7 +43,10 @@ func boundedProxyFixture(t *testing.T, target string, pool bool, configure func(
 	if configure != nil {
 		configure(&s)
 	}
-	f, err := newForward(s, make(chan struct{}, 64))
+	if s.Listen != listener.Addr().String() {
+		t.Fatal("fixture cannot replace its owned listener address")
+	}
+	f, err := newForwardOnListener(copySpec(s), make(chan struct{}, 64), listener)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1241,5 +1251,26 @@ func TestHTTPTransferDispatchPreservesPanic(t *testing.T) {
 				t.Fatal("panic retained active lease")
 			}
 		})
+	}
+}
+
+// Occupy any concrete port that a fixture has chosen but not yet bound.
+// Holding the original ephemeral listener eliminates that handoff.
+func TestBoundedProxyFixtureBindsEphemeralPortAtUse(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "owned fixture")
+	}))
+	t.Cleanup(upstream.Close)
+	f := boundedProxyFixture(t, strings.TrimPrefix(upstream.URL, "http://"), true, func(s *Spec) {
+		held, err := net.Listen("tcp4", s.Listen)
+		if err == nil {
+			// The old fixture exposed its chosen address without a socket.
+			t.Cleanup(func() { _ = held.Close() })
+		} else if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	})
+	if status, body, err := boundedRequest(t, f, "/"); err != nil || status != http.StatusOK || body != "owned fixture" {
+		t.Fatal(status, body, err)
 	}
 }

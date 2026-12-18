@@ -75,6 +75,13 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 	if e != nil {
 		return nil, e
 	}
+	return newForwardOnListener(s, global, l, siteBases...)
+}
+
+// newForwardOnListener takes ownership of the socket, including on error.
+// Normal forwarding reserves it in newForward; wire fixtures may reserve it
+// atomically on port zero and supply the assigned address in their spec.
+func newForwardOnListener(s Spec, global chan struct{}, l net.Listener, siteBases ...string) (*forward, error) {
 	localLimit := 64
 	if serviceKind(s) == "tcp" {
 		localLimit = tcpLimit(s)
@@ -107,6 +114,7 @@ func newForward(s Spec, global chan struct{}, siteBases ...string) (*forward, er
 		f.server = f.staticHTTPServer(snapshot)
 	}
 	if f.kind == "http" {
+		var e error
 		f.server, e = f.httpServer()
 		if e != nil {
 			l.Close()
