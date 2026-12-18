@@ -35,6 +35,7 @@ def encode(obj):
 
 # Keep in native plan order. Only the separately reviewed package.tgz digest
 # approves these bytes; neither the checkout nor this stage supplies authority.
+READBACK_PROFILE = "staged-media-v2-read-only"
 READBACK = ("scripts/export-dsm-folder-copy.py", "scripts/verify-native-folder-copy.py",
             "packaging/native/synology/backup-pair.py", "docker/cold-storage-pair.py",
             "docker/restore-cold-volume.py", "docker/stage-cold-restore.py", "docker/verify-cold-backup.py")
@@ -49,6 +50,16 @@ def current_maintenance_pins():
         for name in ("lifecycle.py", "backup-pair.py", *SETUP_TOOLS)}
 
 
+def readback_members(backup=None):
+    root = Path(__file__).resolve().parents[3]
+    extra = tuple((SPK.READBACK_ROOT+"/"+path, 0o644,
+                   backup if backup is not None and path == "packaging/native/synology/backup-pair.py"
+                   else SPK.regular_at(root/path, None, SPK.META.MAX_INPUT)) for path in READBACK)
+    # The installed reader and offline plan issuer use this same ceiling.
+    need(all(0 < len(data) <= SPK.META.MAX_INPUT for _, _, data in extra), "oversized DSM readback source")
+    return extra
+
+
 def payload(product, review, code, backup, *, stage_readback=False):
     source = encode(dict(revision=review["revision"], tree=review["tree"], sha256=review["binarySHA256"]))
     # These manual commands use the same sibling lifecycle.py as the backup
@@ -56,14 +67,7 @@ def payload(product, review, code, backup, *, stage_readback=False):
     setup = tuple(("share/happy/maintenance/"+name, 0o644,
                    SPK.regular_at(Path(__file__).with_name(name), None, SPK.META.MAX_INPUT))
                   for name in SETUP_TOOLS)
-    extra = ()
-    if stage_readback:
-        root = Path(__file__).resolve().parents[3]
-        extra = tuple(("share/happy/readback-v1/"+path, 0o644,
-                       backup if path == "packaging/native/synology/backup-pair.py"
-                       else SPK.regular_at(root/path, None, SPK.META.MAX_INPUT)) for path in READBACK)
-        # The installed reader and offline plan issuer use this same ceiling.
-        need(all(0 < len(data) <= 65536 for _, _, data in extra), "oversized DSM readback source")
+    extra = readback_members(backup) if stage_readback else ()
     output = io.BytesIO()
     # Reviewed payloads must replay across the Python 3.15 default change (9 to 6).
     with gzip.GzipFile(fileobj=output, mode="wb", compresslevel=9, mtime=0) as gz:

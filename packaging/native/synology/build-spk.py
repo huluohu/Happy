@@ -191,7 +191,11 @@ def payload_member(path):
     return name
 
 
-def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None, current_maintenance=None):
+READBACK_ROOT = "share/happy/readback-v1"
+
+
+def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None, current_maintenance=None,
+                     current_readback=None):
     backup = None
     if backup_pin is not None:
         need(generated_lifecycle is not None and valid(DIGEST, backup_pin),
@@ -214,6 +218,15 @@ def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None, curre
                      and member.mode in (0o644, 0o755) and (not member.isdir() or member.mode == 0o755),
                      "unsafe payload member: " + name)
                 seen[name] = member.isdir()
+                if current_readback is not None and (name == READBACK_ROOT or name.startswith(READBACK_ROOT+"/")):
+                    need(name in current_readback and member.isreg() and member.mode == 0o644
+                         and member.uid == member.gid == 0 and member.uname == member.gname == ""
+                         and 0 < member.size <= META.MAX_INPUT, "unexpected DSM staged readback member")
+                    with archive.extractfile(member) as stream:
+                        data = stream.read(member.size)
+                        need(len(data) == member.size and pinned(data) == current_readback[name],
+                             "DSM staged readback tool differs from current source")
+                    continue
                 if current_maintenance is not None and name.startswith(maintenance):
                     need(name in current_maintenance and member.isreg() and member.mode == 0o644
                          and member.uid == member.gid == 0 and member.uname == member.gname == ""
@@ -268,6 +281,8 @@ def validate_payload(raw, r, *, generated_lifecycle=None, backup_pin=None, curre
         need(sibling in seen, "missing installed lifecycle dependency")
     need(current_maintenance is None or current_maintenance.keys() <= seen.keys(),
          "missing current DSM maintenance tool")
+    need(current_readback is None or current_readback.keys() <= seen.keys(),
+         "missing approved DSM staged readback tools")
     need(required <= seen.keys(), "missing Happy payload or source marker")
     need(all(seen.get(str(parent), True) for name in seen for parent in PurePosixPath(name).parents),
          "payload path descends through a file")

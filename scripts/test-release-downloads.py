@@ -703,6 +703,69 @@ class Release(unittest.TestCase):
         options.setdefault("linux_handoff", self.helper_review)
         return m["gather"](self.identity, self.desktop, self.router, self.nas, self.out, publish, **options)
 
+    def test_formal_dsm_readback_declaration_must_match_both_packaged_tool_sets(self):
+        status = m["record"](self.nas/"nas-status.json")
+        profile = "staged-media-v2-read-only"
+        status["dsmReadback"] = profile
+        (self.nas/"nas-status.json").write_text(json.dumps(status, sort_keys=True))
+        with self.assertRaisesRegex(ValueError, "DSM"):
+            self.gather()
+        self.assertFalse(self.out.exists())
+
+        spk = self.stage["SPK"]
+        pair = m["record"](self.nas/"dsm-pair.json")
+
+        def prepare_profile(*, altered=False):
+            for item in pair["artifacts"]:
+                arch, path = item["architecture"], self.nas/Path(item["path"]).name
+                original = spk.read_pinned_archive(path, m["sha"](path), generated=True)
+                with tarfile.open(fileobj=io.BytesIO(original["package.tgz"][1]), mode="r:gz") as archive:
+                    binary = archive.extractfile("bin/happy").read()
+                doc = status["reviews"]["dsm"][arch]["proposal"].copy()
+                original_read = spk.regular_at
+
+                def read(directory, name, *args, **kwargs):
+                    data = original_read(directory, name, *args, **kwargs)
+                    if altered and arch == "arm64" and Path(directory).name == "restore-cold-volume.py":
+                        return data + b"\n# owned alternate tool\n"
+                    return data
+
+                with patch.object(spk, "regular_at", side_effect=read):
+                    content = self.stage["generated_content"](binary, doc, self.nas.parent,
+                                                               stage_readback=True)
+                doc["files"] = {k:spk.pinned(body) for k, (_,body) in content.items()}
+                status["reviews"]["dsm"][arch] = dict(proposal=doc,
+                    sha256=spk.pinned(self.stage["encode"](doc)))
+                with path.open("wb") as stream:
+                    spk.write_envelope(stream, content)
+                status["artifacts"][path.name] = item["sha256"] = m["sha"](path)
+            (self.nas/"dsm-pair.json").write_text(json.dumps(pair, sort_keys=True))
+            status["artifacts"]["dsm-pair.json"] = m["sha"](self.nas/"dsm-pair.json")
+            (self.nas/"nas-status.json").write_text(json.dumps(status, sort_keys=True))
+
+        prepare_profile(altered=True)
+        with self.assertRaisesRegex(ValueError, "DSM"):
+            self.gather()
+        self.assertFalse(self.out.exists())
+
+        prepare_profile()
+        for value in (None, "another-profile"):
+            with self.subTest(profile=value):
+                if value is None:
+                    del status["dsmReadback"]
+                else:
+                    status["dsmReadback"] = value
+                (self.nas/"nas-status.json").write_text(json.dumps(status, sort_keys=True))
+                with self.assertRaisesRegex(ValueError, "DSM"):
+                    self.gather()
+                self.assertFalse(self.out.exists())
+
+        status["dsmReadback"] = profile
+        (self.nas/"nas-status.json").write_text(json.dumps(status, sort_keys=True))
+        pin = self.gather()
+        files = m["sealed"](self.identity, self.out, pin)
+        self.assertEqual(files["dsm-pair.json"], status["artifacts"]["dsm-pair.json"])
+
     def test_download_manifest_keeps_both_verified_helpers_unapproved(self):
         pin = self.gather()
         files = m["sealed"](self.identity, self.out, pin)
