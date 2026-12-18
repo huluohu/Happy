@@ -38,6 +38,37 @@ jobs:
         run: |
           python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
           python3 -IBS scripts/test-release-preview.py
+      - name: Isolated Docker pair recovery (render and owned fixtures only)
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          umask 077
+          fixture=$(mktemp -d "${RUNNER_TEMP:?}/happy-hub-pair.XXXXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          mkdir "$fixture/docker-config" "$fixture/scratch"
+          export TMPDIR="$fixture/scratch"
+          export HAPPY_COMPOSE_PARSER="$fixture/compose-render"
+          export HAPPY_PAIR_NATIVE_FIXTURE="$fixture/native-fixture"
+          cat > "$HAPPY_COMPOSE_PARSER" <<'SH'
+          #!/bin/sh
+          set -eu
+          # The fixture may use the installed Compose parser, never the daemon.
+          [ "$#" -eq 9 ] && [ "$1" = --project-directory ] &&
+            [ "$3" = -p ] && [ "$5" = -f ] && [ "$6" = - ] &&
+            [ "$7" = config ] || exit 64
+          case "$8:$9" in
+            --format:json|--hash:happy) ;;
+            *) exit 64 ;;
+          esac
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_CONFIG
+          fixture=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+          exec docker --config "$fixture/docker-config" \
+            --host "unix://$fixture/no-daemon.sock" compose "$@"
+          SH
+          chmod 700 "$HAPPY_COMPOSE_PARSER"
+          cc -Wall -Wextra -Werror -o "$HAPPY_PAIR_NATIVE_FIXTURE" scripts/fixtures/paired-restore-native.c
+          chmod 700 "$HAPPY_PAIR_NATIVE_FIXTURE"
+          python3 -IBS scripts/test-paired-restore-hub.py -v
       - name: Synology generated lifecycle hooks (owned Linux fixture)
         working-directory: packaging/native/synology/tests
         shell: bash
