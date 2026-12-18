@@ -14,6 +14,18 @@ import (
 	"testing"
 )
 
+type qdkOperatorReplies struct {
+	bytes.Buffer
+	observe func(string)
+}
+
+func (out *qdkOperatorReplies) WriteString(reply string) (int, error) {
+	if out.observe != nil {
+		out.observe(reply)
+	}
+	return out.Buffer.WriteString(reply)
+}
+
 func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 	uid, gid := os.Geteuid(), os.Getegid()
 	if liveCustody(uid, gid) != nil || probeQNAPWorkerKernel() != nil {
@@ -24,6 +36,9 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 		clean         bool
 	}{
 		{"normal", "start\nstatus\nstop\nstatus\nquit\n", "ready\n0\n0\n0\n3\n", true},
+		{"first start material refused then restored", "start\nstatus\nstart\nstatus\nstop\nstatus\nquit\n", "ready\n1\n3\n0\n0\n0\n3\n", true},
+		{"first start dispatched failure", "start\nstatus\nquit\n", "ready\n1\n", false},
+		{"first start changed worker", "start\nstatus\nstop\nstatus\nquit\n", "ready\n1\n0\n0\n3\n", true},
 		{"running backup refused", "start\nbackup-begin\nstatus\nstop\nstatus\nquit\n", "ready\n0\nbackup-refused\n0\n0\n3\n", true},
 		{"invalid backup review", "start\nstop\nbackup-begin\nstatus\nquit\n", "ready\n0\n0\nbackup-refused\n3\n", true},
 		{"duplicate start", "start\nstart\nstatus\nstop\nstatus\nquit\n", "ready\n0\n1\n0\n0\n3\n", true},
@@ -55,7 +70,7 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			}
 			helper := "#!/bin/sh\nexport HAPPY_QDK_BRIDGE_FIXTURE=yes\nexec \"" + testExe + "\" -test.run='^TestQDKFixtureBridgeClient$' -- \"$@\"\n"
 			callbacks := filepath.Join(pkg, "callbacks")
-			if tc.name == "restart preflight denied" || tc.name == "restart preflight allowed" {
+			if strings.HasPrefix(tc.name, "first start") || tc.name == "restart preflight denied" || tc.name == "restart preflight allowed" {
 				helper = strings.Replace(helper, "#!/bin/sh\n",
 					"#!/bin/sh\nprintf '%s\\n' \"$7\" >> '"+callbacks+"'\n", 1)
 			}
@@ -75,9 +90,58 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			reviewPin := actorFixture(t, reviewFile, p)
 			actorPin := actorFixture(t, actor, approvedPackageActor{Format: packageActorFormat, UID: uid, GID: gid, ReviewSHA: reviewPin})
 			approved := []string{actor, actorPin, reviewFile, reviewPin}
-			w := retainedQNAPWorker{knownStopped: true, authorize: func() error { return checkSupervisorActor(approved, p) }}
-			var output bytes.Buffer
+			w := retainedQNAPWorker{knownStopped: tc.name != "unknown before start", authorize: func() error { return checkSupervisorActor(approved, p) }}
+			var output qdkOperatorReplies
 			var child, previous *exec.Cmd
+			var data, slot *os.File
+			var slotIdentity os.FileInfo
+			var verifySlot func()
+			if tc.name == "first start material refused then restored" || tc.name == "first start dispatched failure" {
+				app := t.TempDir()
+				data, err = openDir(app)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer data.Close()
+				slot, err = claimSupervisorSlot(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer slot.Close()
+				slotIdentity, err = slot.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				verifySlot = func() {
+					current, err := os.Lstat(filepath.Join(app, localSlotName))
+					if err != nil || !os.SameFile(slotIdentity, current) {
+						t.Fatalf("owned live session's slot was discarded/replaced: %v", err)
+					}
+				}
+			}
+			approvedMaterial := filepath.Join(pkg, "original-approved-material")
+			checkMaterial := func() error {
+				raw, err := os.ReadFile(approvedMaterial)
+				if err != nil || string(raw) != "original approved fixture bytes" {
+					return errors.New("original approved startup material is not present")
+				}
+				return nil
+			}
+			if tc.name == "first start material refused then restored" {
+				var restored bool
+				output.observe = func(row string) {
+					if row == "3\n" && !restored {
+						verifySlot()
+						// The operator observes the same stopped session,
+						// restores the original approved bytes, then explicitly
+						// issues their separate second start command.
+						if err := os.WriteFile(approvedMaterial, []byte("original approved fixture bytes"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						restored = true
+					}
+				}
+			}
 			input, caller, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
@@ -90,6 +154,14 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = launchQDKActorSession(approved, pkg, input, &output, &w, func() (*exec.Cmd, func(), error) {
+				if tc.name == "first start material refused then restored" {
+					if err := checkMaterial(); err != nil {
+						return nil, nil, err
+					}
+				}
+				if tc.name == "first start dispatched failure" {
+					return nil, nil, errors.New("worker start boundary failed after dispatch")
+				}
 				if child != nil {
 					if tc.name == "restart preflight denied" || tc.name == "restart dispatched failure" {
 						return nil, nil, errors.New("replacement preparation not qualified")
@@ -102,10 +174,22 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				child = exec.Command("/bin/sleep", "15")
 				return child, func() {}, nil
 			}, func() error {
+				state, err := w.status()
+				if state == qnapWorkerStopped && err == nil {
+					switch tc.name {
+					case "first start material refused then restored":
+						return checkMaterial()
+					case "first start changed worker":
+						// Simulate a different observation across preflight,
+						// using an actual retained process owned by this test.
+						child = exec.Command("/bin/sleep", "15")
+						return w.start(child)
+					}
+					return nil
+				}
 				if tc.name == "restart preflight denied" {
 					return errors.New("replacement preparation not qualified")
 				}
-				state, err := w.status()
 				if (tc.name != "restart preflight allowed" && tc.name != "restart dispatched failure") ||
 					child == nil || child.Process == nil || err != nil || state != qnapWorkerRunning {
 					t.Error("unexpected restart preflight or original worker not still running")
@@ -115,7 +199,18 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 			if (err == nil) != tc.clean || output.String() != tc.out {
 				t.Fatalf("session clean=%t output=%q err=%v", tc.clean, output.String(), err)
 			}
-			noStart := tc.name == "partial" || tc.name == "unknown before start"
+			if verifySlot != nil {
+				verifySlot()
+				if tc.clean {
+					if err := releaseSupervisorSlot(data, slot, &w); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Lstat(filepath.Join(data.Name(), localSlotName)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("confirmed explicit stop and quit did not release its own slot")
+					}
+				}
+			}
+			noStart := tc.name == "partial" || tc.name == "unknown before start" || tc.name == "first start dispatched failure"
 			if !noStart && (child == nil || child.ProcessState == nil) {
 				t.Fatal("actual retained child not reaped")
 			}
@@ -126,14 +221,17 @@ func TestQDKActorLauncherSessionAndDisconnect(t *testing.T) {
 				(previous == nil || previous.ProcessState == nil || previous.Process.Pid == child.Process.Pid) {
 				t.Fatal("did not restart exactly the original retained worker")
 			}
-			if tc.name == "restart preflight allowed" || tc.name == "restart preflight denied" {
+			want := map[string]string{
+				"first start material refused then restored": "status\nstart\nstatus\nstop\nstatus\n",
+				"first start dispatched failure":             "start\n",
+				"first start changed worker":                 "status\nstop\nstatus\n",
+				"restart preflight denied":                   "start\nstatus\nstop\nstatus\n",
+				"restart preflight allowed":                  "start\nrestart\nstatus\nstop\nstatus\n",
+			}[tc.name]
+			if want != "" {
 				trace, err := os.ReadFile(callbacks)
-				want := "status\nstart\nstatus\nstop\nstatus\n"
-				if tc.name == "restart preflight allowed" {
-					want = "status\nstart\nrestart\nstatus\nstop\nstatus\n"
-				}
 				if err != nil || string(trace) != want {
-					t.Fatalf("unexpected executable callbacks around restart: %q %v", trace, err)
+					t.Fatalf("unexpected executable lifecycle callbacks: %q %v", trace, err)
 				}
 			}
 		})

@@ -1121,11 +1121,14 @@ and provides a private descriptor 3 to each serial invocation of its fixed
 `Happy-local-actor.sh`; no peer can discover the socket by name. Running
 status is 0, confirmed stopped is 3, and refusal/unknown is 1.
 
-Before `start`, the launcher asks the same supervisor for status. If its
-child is already running, the launcher replies `1` without starting or
-stopping anything. The original session stays open; use `status` to check
-the child. Only confirmed stopped permits a start attempt. Unknown status
-ends the session with the usual disconnect handling; do not retry blindly.
+Before `start`, the launcher checks that the same retained slot is stopped
+both before and after the read-only checks of the approved launch inputs.
+An existing worker or a refused check replies `1` without dispatching
+the start callback; the same session stays open. Use `status`. If it
+confirms stopped, restore only the original approved inputs, then explicitly
+request `start` again in that session. An initially unknown status or an
+unconfirmed callback after dispatch ends the session. Do not retry it,
+clear the slot or start a parallel process.
 
 Before a foreground `restart` is dispatched, the launcher rechecks the
 reviewed owner, package and storage and uses the pinned Happy executable

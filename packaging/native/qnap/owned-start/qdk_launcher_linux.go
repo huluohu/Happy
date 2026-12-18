@@ -165,7 +165,7 @@ func checkQDKRestartInputs(p plan, exact *os.File) error {
 }
 
 func launchQDKActorSession(args []string, pkg string, input io.Reader, output io.Writer,
-	worker *retainedQNAPWorker, prepare qnapPrepareCommand, restartPreflight func() error) error {
+	worker *retainedQNAPWorker, prepare qnapPrepareCommand, launchPreflight func() error) error {
 	if len(args) != 4 || !canonical(pkg) || !shaRE.MatchString(args[1]) || !shaRE.MatchString(args[3]) ||
 		liveCustody(os.Geteuid(), os.Getegid()) != nil {
 		return errors.New("explicit nonroot QDK actor launcher custody required")
@@ -241,15 +241,15 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		}
 		return 1
 	}
-	checkRestart := func() error {
+	checkLaunch := func() error {
 		// Check the approved launcher files without executing their callbacks.
 		if err := checkQDKLocalEntrypoints(pkg); err != nil {
 			return err
 		}
-		if restartPreflight == nil {
-			return errors.New("missing QDK restart preflight")
+		if launchPreflight == nil {
+			return errors.New("missing QDK launch preflight")
 		}
-		if err := restartPreflight(); err != nil {
+		if err := launchPreflight(); err != nil {
 			return err
 		}
 		return checkQDKLocalEntrypoints(pkg)
@@ -313,7 +313,7 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 		if !qdkAction(action) {
 			return errors.New("unknown QDK launcher action")
 		}
-		if action == "restart" && !qdkRestartReady(worker, checkRestart) {
+		if action == "restart" && !qdkRestartReady(worker, checkLaunch) {
 			// No executable QDK callback was dispatched. Leave the original
 			// process and session unchanged, unlike an uncertain callback.
 			if err := emit("1\n"); err != nil {
@@ -322,19 +322,19 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 			continue
 		}
 		if action == "start" {
-			// A duplicate start is an ordinary refusal, not a failed
-			// callback: disconnect cleanup would stop the original child.
-			switch call("status") {
-			case 0:
+			// Only the held supervisor, not a callback receipt, proves
+			// which worker is stopped. No executable hook runs before the
+			// first-start check, so a refusal leaves this slot usable.
+			before, err := worker.observeStatus()
+			if err != nil || before.state == qnapWorkerUnknown {
+				_ = emit("1\n")
+				return errors.New("QDK actor status before start not confirmed")
+			}
+			if before.state != qnapWorkerStopped || !qdkUnchangedAfterPreflight(worker, before, checkLaunch) {
 				if err := emit("1\n"); err != nil {
 					return err
 				}
 				continue
-			case 3:
-				// The worker still checks its slot and fresh owner evidence.
-			default:
-				_ = emit("1\n")
-				return errors.New("QDK actor status before start not confirmed")
 			}
 		}
 		code := call(action)
@@ -354,8 +354,14 @@ func launchQDKActorSession(args []string, pkg string, input io.Reader, output io
 
 func qdkRestartReady(worker *retainedQNAPWorker, preflight func() error) bool {
 	before, err := worker.observeStatus()
-	if err != nil || (before.state != qnapWorkerRunning && before.state != qnapWorkerStopped) ||
-		preflight == nil || preflight() != nil {
+	if err != nil || (before.state != qnapWorkerRunning && before.state != qnapWorkerStopped) {
+		return false
+	}
+	return qdkUnchangedAfterPreflight(worker, before, preflight)
+}
+
+func qdkUnchangedAfterPreflight(worker *retainedQNAPWorker, before qnapWorkerObservation, preflight func() error) bool {
+	if preflight == nil || preflight() != nil {
 		return false
 	}
 	after, err := worker.observeStatus()
