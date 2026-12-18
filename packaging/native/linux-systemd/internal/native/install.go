@@ -105,6 +105,12 @@ func Preflight(ctx context.Context, h ControllerHost, operation string, req Inst
 	if operation != "install" {
 		return o, errors.New("invalid_preflight_operation")
 	}
+	if req.Bundle != nil {
+		if e := req.Bundle.validateLifecycleIdentity(); errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
+			o.Code = errNativeMCPOffContentOnlyCandidate.Error()
+			return o, e
+		}
+	}
 	if req.ReuseRetainedID != "" {
 		return preflightRetained(ctx, h, req)
 	}
@@ -118,14 +124,20 @@ func Preflight(ctx context.Context, h ControllerHost, operation string, req Inst
 func Install(ctx context.Context, h ControllerHost, req InstallRequest) (out Outcome, err error) {
 	out = outcome("install", "refused", "")
 	defer func() { markPartial(&out, &err) }()
-	if req.ReuseRetainedID != "" {
-		return installRetained(ctx, h, req)
-	}
 	if req.Bundle == nil {
+		if req.ReuseRetainedID != "" {
+			return installRetained(ctx, h, req)
+		}
 		return out, errors.New("verified_bundle_required")
 	}
-	if e := req.Bundle.ValidateIdentity(); e != nil {
+	if e := req.Bundle.validateLifecycleIdentity(); e != nil {
+		if errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
+			out.Code = errNativeMCPOffContentOnlyCandidate.Error()
+		}
 		return out, e
+	}
+	if req.ReuseRetainedID != "" {
+		return installRetained(ctx, h, req)
 	}
 	if p, ok := h.(interface {
 		selectServiceUser(context.Context, string) error

@@ -35,7 +35,7 @@ func (c *ownedCustody) Stage(b *VerifiedBundle) (Release, error) {
 	if e := c.guard(); e != nil {
 		return zero, e
 	}
-	if e := b.ValidateIdentity(); e != nil {
+	if e := b.validateLifecycleIdentity(); e != nil {
 		return zero, e
 	}
 	sum, e := hashArchive(b.Archive, b.ArchiveSize)
@@ -72,6 +72,9 @@ func (c *ownedCustody) Stage(b *VerifiedBundle) (Release, error) {
 	}
 	verified, e := VerifyBundle(copied, b.ArchiveSHA256)
 	if e != nil {
+		return zero, e
+	}
+	if e = verified.validateLifecycleIdentity(); e != nil {
 		return zero, e
 	}
 	if verified.ManifestSHA256 != b.ManifestSHA256 {

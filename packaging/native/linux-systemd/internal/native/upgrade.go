@@ -13,7 +13,10 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	if b == nil {
 		return out, errors.New("verified_bundle_required")
 	}
-	if e := b.ValidateIdentity(); e != nil {
+	if e := b.validateLifecycleIdentity(); e != nil {
+		if errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
+			out.Code = errNativeMCPOffContentOnlyCandidate.Error()
+		}
 		return out, e
 	}
 	c, s, receipt, _, old, e := openEstablished(ctx, h)
@@ -278,7 +281,10 @@ func preflightUpgrade(ctx context.Context, h ControllerHost, req InstallRequest)
 	if req.Bundle == nil {
 		return out, errors.New("verified_bundle_required")
 	}
-	if e := req.Bundle.ValidateIdentity(); e != nil {
+	if e := req.Bundle.validateLifecycleIdentity(); e != nil {
+		if errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
+			out.Code = errNativeMCPOffContentOnlyCandidate.Error()
+		}
 		return out, e
 	}
 	before, o, e := observeOwned(ctx, h)

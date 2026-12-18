@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"unicode"
 )
 
 type binaryMetadata struct {
@@ -18,6 +20,7 @@ type binaryMetadata struct {
 	CleanGit                           bool
 	OS, Arch, ISA, GoVersion, Revision string
 	CGOEnabled, Modified               bool
+	contentOnlyMCPOff                  bool
 }
 
 func digest(raw []byte) string { s := sha256.Sum256(raw); return hex.EncodeToString(s[:]) }
@@ -79,7 +82,14 @@ func inspectBinary(raw []byte) (binaryMetadata, error) {
 	if settings["vcs.modified"] != "" && settings["vcs.modified"] != "false" {
 		return out, errors.New("modified source buildinfo")
 	}
-	out = binaryMetadata{MainPath: bi.Path, CleanGit: settings["vcs"] == "git" && settings["vcs.modified"] == "false", OS: settings["GOOS"], Arch: arch, ISA: isa, GoVersion: bi.GoVersion, Revision: settings["vcs.revision"]}
+	contentOnly := false
+	for _, tag := range strings.FieldsFunc(settings["-tags"], func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if tag == "happy_native_mcp_off_candidate" {
+			contentOnly = true
+			break
+		}
+	}
+	out = binaryMetadata{contentOnlyMCPOff: contentOnly, MainPath: bi.Path, CleanGit: settings["vcs"] == "git" && settings["vcs.modified"] == "false", OS: settings["GOOS"], Arch: arch, ISA: isa, GoVersion: bi.GoVersion, Revision: settings["vcs.revision"]}
 	return out, nil
 }
 

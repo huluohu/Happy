@@ -20,6 +20,12 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if req.Action != FinishInstall && req.Bundle != nil {
 		return out, errors.New("unexpected_settlement_bundle")
 	}
+	if req.Bundle != nil {
+		if e := req.Bundle.validateLifecycleIdentity(); errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
+			out.Code = errNativeMCPOffContentOnlyCandidate.Error()
+			return out, e
+		}
+	}
 	_, owner, e := observeOwned(ctx, h)
 	if e != nil {
 		return out, e
@@ -46,7 +52,7 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 			return out, errors.New("finish_install_transaction_required")
 		}
 		if req.Bundle != nil {
-			if e = req.Bundle.ValidateIdentity(); e != nil {
+			if e = req.Bundle.validateLifecycleIdentity(); e != nil {
 				return out, e
 			}
 			if releaseIdentity(bundleRelease(req.Bundle)) != before.NewRelease {

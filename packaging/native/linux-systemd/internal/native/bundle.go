@@ -39,6 +39,7 @@ type verifiedArchiveIdentity struct {
 	archiveSHA256, manifestSHA256 string
 	archiveSize                   int64
 	snapshot                      os.FileInfo
+	contentOnlyMCPOff             bool
 }
 
 // ValidateIdentity checks the original verified descriptor/identities and
@@ -62,6 +63,20 @@ func (b *VerifiedBundle) ValidateIdentity() error {
 	}
 	if original.snapshot == nil || !sameSnapshot(original.snapshot, info) {
 		return errors.New("verified archive source snapshot changed")
+	}
+	return nil
+}
+
+var errNativeMCPOffContentOnlyCandidate = errors.New("native_mcp_off_content_only_candidate")
+
+// Byte verification also serves offline inspection. Stock native lifecycle
+// cannot install or select an OFF research build under its ordinary ABI.
+func (b *VerifiedBundle) validateLifecycleIdentity() error {
+	if err := b.ValidateIdentity(); err != nil {
+		return err
+	}
+	if b.identity.contentOnlyMCPOff {
+		return errNativeMCPOffContentOnlyCandidate
 	}
 	return nil
 }
@@ -328,7 +343,7 @@ func VerifyBundle(f *os.File, expectedSHA256 string) (*VerifiedBundle, error) {
 		return nil, errors.New("archive changed during verification")
 	}
 	canonical, _ := json.Marshal(m)
-	return &VerifiedBundle{Manifest: m, Archive: f, ArchiveSHA256: got, ArchiveSize: initial.Size(), ManifestSHA256: digest(rawManifest), verified: true, metadataSHA256: digest(canonical), evidence: evidence, identity: verifiedArchiveIdentity{archive: f, archiveSHA256: got, archiveSize: initial.Size(), manifestSHA256: digest(rawManifest), snapshot: final}}, nil
+	return &VerifiedBundle{Manifest: m, Archive: f, ArchiveSHA256: got, ArchiveSize: initial.Size(), ManifestSHA256: digest(rawManifest), verified: true, metadataSHA256: digest(canonical), evidence: evidence, identity: verifiedArchiveIdentity{archive: f, archiveSHA256: got, archiveSize: initial.Size(), manifestSHA256: digest(rawManifest), snapshot: final, contentOnlyMCPOff: binaries["happy"].contentOnlyMCPOff || binaries["happy-native"].contentOnlyMCPOff}}, nil
 }
 
 type bundleSource struct {
