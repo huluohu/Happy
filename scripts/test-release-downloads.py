@@ -1157,7 +1157,7 @@ class Release(unittest.TestCase):
         seal = self.gather(True,
                            stcp=self.companions() if selected else None, https=context)
         state, writes = {}, []
-        def api(url, data=None, method=None):
+        def api(url, data=None, method=None, *, timeout=None):
             if data is not None:
                 writes.append(method or "POST")
                 if method is None:
@@ -1284,7 +1284,7 @@ class DraftResume(unittest.TestCase):
             operation.start()
             self.addCleanup(operation.stop)
 
-    def guard(self, identity):
+    def guard(self, identity, *, timeout=None):
         self.assertEqual(identity, self.identity)
         self.guard_count += 1
         if not self.remote_now and self.guard_count >= 2:
@@ -1295,7 +1295,7 @@ class DraftResume(unittest.TestCase):
         self.assertEqual(args, ["gh", "api", "--paginate", "--slurp", self.release + "?per_page=100"])
         return json.dumps([[self.state]] if self.state else []).encode()
 
-    def api(self, url, body=None, method=None):
+    def api(self, url, body=None, method=None, *, timeout=None):
         repo = self.release.removesuffix("/releases")
         if url.startswith(repo + "/actions/"):
             self.assertIsNone(body)
@@ -1438,6 +1438,76 @@ class DraftResume(unittest.TestCase):
                         PUBLISHED_OCI_PRODUCTS=":".join(self.products[arch] for arch in m["ARCHES"]),
                         PUBLISHED_FEED_URL="https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/"+self.tag):
             return m["publish_assets"](self.identity, self.folder, "3"*64, 77)
+
+    def test_final_release_cli_api_timeout_applies_only_when_requested(self):
+        with patch("subprocess.check_output", return_value=b"{}") as gh:
+            m["api"](self.route, {"draft":False}, "PATCH", timeout=45)
+            gh.assert_called_once_with(["gh","api",self.route,"--method","PATCH","--input","-"],
+                                       input=b'{"draft": false}', timeout=45)
+            gh.reset_mock()
+            m["api"](self.route, timeout=45)
+            gh.assert_called_once_with(["gh","api",self.route], input=None, timeout=45)
+            gh.reset_mock()
+            m["api"](self.route)
+            gh.assert_called_once_with(["gh","api",self.route], input=None)
+
+    def test_timed_out_final_patch_only_recovers_exact_public_release(self):
+        from subprocess import CalledProcessError, TimeoutExpired
+
+        for fault in ("committed", "still-draft", "wrong-download", "wrong-digest", "missing-asset",
+                      "wrong-id", "wrong-tag", "moved-tag", "read-stalled", "explicit-http-rejection"):
+            with self.subTest(fault=fault):
+                self.state = None
+                self.events.clear()
+                self.guard_count = 0
+                self.remote_now = True
+                self.assertEqual(self.stage(), 77)
+                before = list(self.events)
+                calls = []
+
+                def api(url, body=None, method=None, *, timeout=None):
+                    if url != self.route:
+                        return self.api(url, body, method)
+                    calls.append((method or "GET", timeout))
+                    if body is not None:
+                        if fault == "explicit-http-rejection":
+                            raise CalledProcessError(1, ["gh", "api"])
+                        if fault != "still-draft":
+                            self.api(url, body, method)
+                        raise TimeoutExpired(["gh", "api"], 45)
+                    if len(calls) > 2:
+                        if fault == "read-stalled":
+                            raise TimeoutExpired(["gh", "api"], 45)
+                        row = self.api(url)
+                        if fault == "wrong-download":
+                            row["assets"][0]["browser_download_url"] += ".unexpected"
+                        elif fault == "wrong-digest":
+                            row["assets"][0]["digest"] = "sha256:"+"0"*64
+                        elif fault == "missing-asset":
+                            row["assets"].pop()
+                        elif fault == "wrong-id":
+                            row["id"] += 1
+                        elif fault == "wrong-tag":
+                            row["tag_name"] = "v9.9.9"
+                        elif fault == "moved-tag":
+                            self.remote_now = False
+                        return row
+                    return self.api(url, body, method)
+
+                with patch.dict(ops, api=api):
+                    if fault == "committed":
+                        self.assertEqual(self.final(), 77)
+                    elif fault == "explicit-http-rejection":
+                        with self.assertRaises(CalledProcessError):
+                            self.final()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "publication outcome unconfirmed"):
+                            self.final()
+                    self.assertEqual(calls[:2], [("GET", None), ("PATCH", 45)])
+                    self.assertEqual(calls[2:], [] if fault == "explicit-http-rejection" else [("GET", 45)])
+                    self.assertEqual(self.events, before if fault in ("still-draft", "explicit-http-rejection")
+                                     else before + [("publish", 77)])
+                    self.remote_now = True
 
     def test_latest_exact_ci_refusal_blocks_release_writes_and_asset_resume(self):
         self.ci_conclusion = "failure"

@@ -535,14 +535,18 @@ def check_nas(identity, folder, products, base, publish, status, *, desktop=None
             check_qnap(folder, identity, products, status, {name:result[name] for name in group})
     return result
 
-def api(endpoint, payload=None, method=None):
+FINAL_RELEASE_API_TIMEOUT = 45
+
+
+def api(endpoint, payload=None, method=None, *, timeout=None):
     args = ["gh", "api", endpoint]
     if payload is not None:
         args += ["--method",method or "POST","--input","-"]
-    return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None))
+    return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None,
+                                              **({"timeout": timeout} if timeout is not None else {})))
 
 
-def remote_guard(identity):
+def remote_guard(identity, *, timeout=None):
     e = os.environ
     tag = identity["version"]
     require(e["GITHUB_REPOSITORY"] == "huluohu/Happy" and e["GITHUB_EVENT_NAME"] == "push"
@@ -551,15 +555,19 @@ def remote_guard(identity):
     repo = "repos/"+e["GITHUB_REPOSITORY"]
     from urllib.parse import quote
     default = quote(e["DEFAULT_BRANCH"], safe="")
-    branch = api(repo+"/branches/"+default)
+
+    def read(endpoint):
+        return api(endpoint, timeout=timeout) if timeout is not None else api(endpoint)
+
+    branch = read(repo+"/branches/"+default)
     require(branch["protected"], "Protect the default branch before publishing")
-    require(api(repo+"/compare/"+identity["sourceCommit"]+"..."+branch["commit"]["sha"]+"?per_page=1")["status"]
+    require(read(repo+"/compare/"+identity["sourceCommit"]+"..."+branch["commit"]["sha"]+"?per_page=1")["status"]
             in ("identical","ahead"), "Release is no longer on the default branch")
-    ref = api(repo+"/git/ref/tags/"+tag)
+    ref = read(repo+"/git/ref/tags/"+tag)
     require(ref["ref"] == "refs/tags/"+tag, "Remote tag name differs")
     target = ref["object"]
     if target["type"] == "tag":
-        target = api(repo+"/git/tags/"+target["sha"])["object"]
+        target = read(repo+"/git/tags/"+target["sha"])["object"]
     require(target["type"] == "commit" and target["sha"] == identity["sourceCommit"], "Remote tag changed")
     return repo
 
@@ -848,10 +856,23 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
             require(row["draft"] and observed == missing, "Draft changed during upload; no further uploads sent")
     if final and row["draft"]:
         recheck_before_write()
-        row = api(route, {"draft":False}, "PATCH")
-        verify_remote(row, number, tag, body, files)
-        row = api(route)
-        verify_remote(row, number, tag, body, files)
+        try:
+            row = api(route, {"draft":False}, "PATCH", timeout=FINAL_RELEASE_API_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # The original process may have sent its request before stalling.
+            # Read the already known release once, never repeat its mutation.
+            try:
+                row = api(route, timeout=FINAL_RELEASE_API_TIMEOUT)
+                verify_remote(row, number, tag, body, files)
+                require(row["draft"] is False, "Release is still private")
+                require(remote_guard(identity, timeout=FINAL_RELEASE_API_TIMEOUT) == repo, "Release repository changed")
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                raise ValueError("GitHub Release publication outcome unconfirmed. No repeat or rollback was attempted. "
+                                 "Inspect the original release ID before retrying.") from None
+        else:
+            verify_remote(row, number, tag, body, files)
+            row = api(route, timeout=FINAL_RELEASE_API_TIMEOUT)
+            verify_remote(row, number, tag, body, files)
     require(not final or not row["draft"], "Release is still private")
     print("Verified draft" if row["draft"] else "Verified published release",number,pin)
     return number
