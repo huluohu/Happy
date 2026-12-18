@@ -358,6 +358,63 @@ class Review(unittest.TestCase):
                 check()
 
 
+    def check_lost_successor_observation(self, st, receipt, private, vault, successor, arch, target,
+                                         candidate, execute, effects, baseline, approved_reg, changed_reg):
+        before = list(effects)
+        for fault in ('exact', 'wrong-registration', 'late-registration', 'wrong-tls', 'successor-appearing',
+                      'successor-invalid', 'source-missing'):
+            with self.subTest(lost_successor=fault):
+                # The late-arrival fixtures must not leave a successor behind
+                # for the real final success case on the original private dir.
+                isolated = vault / ('private-' + fault)
+                isolated.mkdir(mode=0o700)
+                for name in ('management-tls.json', 'management-ca.pem', f'.happy-hub-initial-{PROJECT}.json'):
+                    if fault == 'source-missing' and name.startswith('.happy-'):
+                        continue
+                    path = isolated / name
+                    path.write_bytes((private / name).read_bytes())
+                    path.chmod(0o600)
+                attempted_next = isolated / successor.name
+                if fault == 'successor-invalid':
+                    attempted_next.write_bytes(b'not a valid successor receipt')
+                    attempted_next.chmod(0o600)
+                registration_reads = []
+                tls_reads = []
+                owner_reads = []
+
+                def observe_only(argv, env, timeout, **limits):
+                    self.assertFalse(any(verb in argv for verb in
+                                         ('start', 'stop', 'create', 'run', 'rm', 'pull', 'buildx', 'owner-login-check')))
+                    response = execute(argv, env, timeout, **limits)
+                    if 'verify-next' in argv:
+                        tls_reads.append(argv[5])
+                        if fault == 'wrong-tls':
+                            raise ValueError('synthetic changed TLS')
+                    if st['REGISTRATION_PROBE'] in argv:
+                        registration_reads.append(argv[5])
+                        self.assertEqual(response, approved_reg)
+                        if fault == 'wrong-registration' or (fault == 'late-registration' and len(registration_reads) == 2):
+                            return changed_reg
+                    if 'owner-enrollment-status' in argv:
+                        owner_reads.append(argv[5])
+                        if fault == 'successor-appearing':
+                            attempted_next.write_bytes(b'owned fixture only: not an authorized receipt')
+                            attempted_next.chmod(0o600)
+                    return response
+
+                result = st['inspect_recovery'](str(receipt), execute=observe_only, approved=(target, candidate),
+                                                hub_successor=(isolated, arch))
+                expected = dict(baseline)
+                if fault == 'exact':
+                    expected['hubRunningInstallationVerified'] = True
+                    self.assertEqual(registration_reads, [target, target])
+                    self.assertEqual(tls_reads, [target, target])
+                    self.assertEqual(owner_reads, [target])
+                self.assertEqual(result, expected)
+                self.assertEqual(effects, before)
+                self.assertFalse(successor.exists())
+                self.assertIs(attempted_next.exists(), fault in ('successor-invalid', 'successor-appearing'))
+
     def cutover(self, read, media, private, arch, old, new, candidate, manifest):
         module = runpy.run_path(str(ROOT/'docker/upgrade-hub.py'))
         st = module['st']
@@ -510,7 +567,12 @@ class Review(unittest.TestCase):
                     expected_recovery = dict(recovered)
                     if issue == 'ok':
                         expected_recovery['hubSuccessorVerified'] = True
+                    else:
+                        expected_recovery['hubRunningInstallationVerified'] = True
                     self.assertEqual(recovered_successor, expected_recovery)
+                    if issue == 'lost-start':
+                        self.check_lost_successor_observation(st, receipt, private, vault, successor, arch, target,
+                                                              candidate, execute, effects, recovered, reg, changed_reg)
                     if issue == 'ok':
                         stored = hub['ca']['snapshot'](successor)
                         for change_after_read in (False, True):

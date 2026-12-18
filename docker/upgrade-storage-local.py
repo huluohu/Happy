@@ -491,12 +491,16 @@ def inspect_recovery(path, *, execute=run, verifier=None, verifier_sha=None, app
             if prove_successor:
                 try:
                     probe = runpy.run_path(str(ROOT / "docker/upgrade-hub.py"))["verify_successor"]
-                    probe(plan, target, *hub_successor, execute=execute, original_registration=verified_pair[2])
+                    observed = probe(plan, target, *hub_successor, execute=execute,
+                                     original_registration=verified_pair[2])
                     need(snapshot() == first
                          and PAIR.small_file(location / "intent.json", RECEIPT_LIMIT) == intent
                          and PAIR.small_file(location / "start-pending.json", RECEIPT_LIMIT) == pending_bytes,
                          "recovery_observation_changed")
-                    result["hubSuccessorVerified"] = True
+                    if observed == "successor_verified":
+                        result["hubSuccessorVerified"] = True
+                    elif observed == "running_installation_verified":
+                        result["hubRunningInstallationVerified"] = True
                 except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError,
                         RecursionError, subprocess.SubprocessError):
                     # An optional proof failure does not negate an observed start.
@@ -977,7 +981,7 @@ def main():
     parser.add_argument("--check-running-roots", metavar=("TARGET_ID", "IMAGE_ID"), nargs=2,
                         help="With --inspect-recovery v2 only: run stat twice in the approved live target")
     parser.add_argument("--check-hub-successor", metavar=("PRIVATE_DIR", "ARCH"), nargs=2,
-                        help="Also verify the existing Hub next-hop receipt; never create or repair it")
+                        help="Verify the live Hub installation and any existing next-hop receipt; never create or repair it")
     args = parser.parse_args()
     if args.check_hub_successor is not None:
         directory, arch = args.check_hub_successor

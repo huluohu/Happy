@@ -176,7 +176,7 @@ def open_private_directory(path):
 
 
 def verify_successor(plan, cid, private, arch, *, execute, original_registration):
-    """Verify a persisted successor; no writes or registry requests."""
+    """Verify the live Hub installation, or also its existing successor, without writes."""
     directory = open_private_directory(private)
     try:
         identity = os.fstat(directory)
@@ -207,22 +207,28 @@ def _verify_successor(plan, cid, private, arch, directory, recheck, execute, ori
     need(source != target and source.split('@')[0] == target.split('@')[0]
          and not any(st['overlap'](private, plan[k]['Source']) for k in ('app', 'media')),
          'unexpected_hub_recovery')
-    previous = review['successor'](private, project, source)
-    recheck()
-    try:
-        os.stat(previous.name, dir_fd=directory, follow_symlinks=False)
-    except FileNotFoundError:
-        previous = private / ('.happy-hub-initial-' + project + '.json')
+    earlier = review['successor'](private, project, source)
     following = review['successor'](private, project, target)
-    receipts = previous, following
+
+    def source_receipt():
+        recheck()
+        try:
+            os.stat(earlier.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return private / ('.happy-hub-initial-' + project + '.json')
+        return earlier
+
+    previous = source_receipt()
+
     def snapshots():
-        recheck()
-        records = tuple(ca['snapshot'](p, directory=directory) for p in receipts)
-        recheck()
+        need(source_receipt() == previous, 'hub_source_receipt_selection_changed')
+        records = tuple(ca['snapshot'](p, directory=directory) for p in (previous, following))
+        need(source_receipt() == previous, 'hub_source_receipt_selection_changed')
         return records
 
     saved = snapshots()
-    inputs = ca['inputs'](following, False, directory=directory).split()
+    need(saved[0] is not None, 'hub_source_receipt_missing')
+    inputs = ca['inputs'](previous, False, directory=directory).split()
     verifier = Path(__file__).with_name('inspect-initial-tls.sh').read_text()
 
     def receipt_proof(path, ref, iid, generation):
@@ -261,8 +267,12 @@ def _verify_successor(plan, cid, private, arch, directory, recheck, execute, ori
         generation = st['upgrade_volume_generation'](call, app, project)
         recheck()
         stamp, root = receipt_proof(previous, source, plan['originalImage'], generation)
-        new_stamp, _ = receipt_proof(following, target, image, generation)
-        need(stamp == new_stamp and ca['inputs'](following, False, directory=directory).split() == inputs
+        # A present but invalid, unsafe, disappearing, or changed successor
+        # must never be treated like a consistently unobserved successor.
+        if saved[1] is not None:
+            new_stamp, _ = receipt_proof(following, target, image, generation)
+            need(stamp == new_stamp, 'hub_successor_tls_changed')
+        need(ca['inputs'](previous, False, directory=directory).split() == inputs
              and snapshots() == saved, 'hub_receipt_changed')
         need(call('container', 'exec', cid, '/bin/sh', '-c', verifier, '--', 'verify-next',
                   *inputs, stamp, root) == b'', 'original_tls_not_confirmed')
@@ -276,8 +286,9 @@ def _verify_successor(plan, cid, private, arch, directory, recheck, execute, ori
         'service': service, 'verify_roots_and_tls': checked,
     })
     need(owner['status'] == 'owner_enrolled_login_not_checked' and snapshots() == saved
-         and ca['inputs'](following, False, directory=directory).split() == inputs
+         and ca['inputs'](previous, False, directory=directory).split() == inputs
          and snapshots() == saved, 'hub_receipt_unverified')
+    return 'successor_verified' if saved[1] is not None else 'running_installation_verified'
 
 
 def upgrade(args, *, execute=st['run']):

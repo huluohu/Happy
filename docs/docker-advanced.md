@@ -40,7 +40,8 @@ python3 -IB docker/upgrade-hub.py \
 若升级命令没有返回，在上述 `--inspect-recovery` 加 `--check-running-roots TARGET_ID IMAGE_ID`
 时，可再加 `--check-hub-successor /绝对路径/原管理员私有目录 amd64`（ARM 用 `arm64`）。
 仅当当前健康容器仍使用原两处挂载，管理员登记和原 TLS 均有效，且文件库登记与已校验的成对冷备一致、下一次升级回执已经保存时，结果才附有
-`hubSuccessorVerified: true`。没有这个字段并不证明回执没写入，也不能重试或回滚。
+`hubSuccessorVerified: true`。如果没有稳定可见的下一跳回执，但同一运行容器、新镜像、原双盘、原 TLS 和原文件库登记仍能核对，结果可单独附有
+`hubRunningInstallationVerified: true`。它不表示已生成下一跳回执，也不是登录、下载、重试、回滚或下次升级的授权。两个字段均未出现，不说明回执是否写入。
 此检查不会补写回执、登录或检查用户文件。
 
 ## 本地升级
