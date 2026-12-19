@@ -460,12 +460,15 @@ class RetryContract(unittest.TestCase):
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",NEW_RELEASE_TAG="true",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",
+            env = dict(GITHUB_EVENT_NAME="push",NEW_RELEASE_TAG="true",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",LINUX_RESTART_ID="",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
         self.assertTrue(accepted())
-        self.assertTrue(accepted(NAS_MODE="off", NAS=""))
+        self.assertTrue(accepted(NAS_MODE="off", NAS="", LINUX_RESTART_ID="76"))
+        for bad in ("", "0", "71", "73", "74", "75", "bad"):
+            self.assertFalse(accepted(NAS_MODE="off", NAS="", LINUX_RESTART_ID=bad))
+        self.assertFalse(accepted(LINUX_RESTART_ID="76"))
         self.assertFalse(accepted(NAS_MODE="off"))
         self.assertFalse(accepted(NAS_MODE="on", NAS=""))
         self.assertFalse(accepted(NAS_MODE="other", NAS=""))
@@ -1077,6 +1080,36 @@ class Release(unittest.TestCase):
             (self.out/f"happy-{self.tag}-darwin-amd64.tar.gz").write_bytes(b"unapproved")
             with self.assertRaises(ValueError):
                 m["sealed"](self.identity, self.out, seal)
+
+    def test_core_fresh_linux_pair_replaces_only_systemd_files_and_seals_new_digests(self):
+        restart = self.desktop.parent / "linux-restart"
+        restart.mkdir()
+        previous = {n: m["sha"](self.desktop / n) for n in m["scoped_linux_names"](self.tag)}
+        downstream = self.helper_review.copy()
+        downstream["artifacts"] = rows = []
+        replacements = {}
+        for row in self.helper_review["artifacts"]:
+            name = row["bundle"]
+            (restart / name).write_bytes(b"reviewed fresh bundle " + name.encode())
+            replacements[name] = m["sha"](restart / name)
+            rows.append(dict(row, bundleSHA256=replacements[name]))
+        compare = Mock(return_value=(replacements, downstream))
+        with patch.dict(ops, core_release=lambda tag: tag == self.tag), \
+                patch("runpy.run_path", wraps=runpy.run_path) as modules:
+            loader = modules._mock_wraps
+            modules.side_effect = lambda path: (dict(check_plain_restart_pair=compare)
+                     if Path(path).name == "review-linux-https-pair.py" else loader(path))
+            shutil.rmtree(self.nas)
+            seal = self.gather(restart=restart)
+            files = m["sealed"](self.identity, self.out, seal)
+            self.assertEqual(compare.call_count, 1)
+            self.assertTrue(all(files[name] == sha for name, sha in (previous | replacements).items()
+                                if name in m["scoped_linux_names"](self.tag)))
+            self.assertEqual({n: m["sha"](self.desktop / n) for n in previous}, previous)
+            doc = m["record"](self.out / "release.json")
+            self.assertEqual(doc["linuxInstallerHelpers"], downstream)
+            self.assertEqual(doc["linuxSystemd"], "fresh-install-and-same-release-restart")
+            self.assertIn("fresh installation", m["native_downloads"](self.tag, files))
 
     def test_dsm_rechecks_after_transport(self):
         # Even a self-consistent outer receipt cannot authorize a different

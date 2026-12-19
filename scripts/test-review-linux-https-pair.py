@@ -72,6 +72,18 @@ class Review(unittest.TestCase):
                        cliProfile="happy-native-restart-https-v2",
                        releaseId="candidate-https-v2-"+SOURCE["sourceCommit"],
                        stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)], stateWriteCeiling=36)
+        if defect in ("restart", "restart-payload", "restart-unit", "restart-extra"):
+            doc.update(format="happy-native-linux-v2", adapterABI=2, cliProfile="happy-native-restart-v2",
+                       releaseId="candidate-v2-"+SOURCE["sourceCommit"],
+                       stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)], stateWriteCeiling=36)
+            if defect == "restart-payload":
+                data["README.md"] = b"changed"
+                rows[-1].update(size=len(data["README.md"]), sha256=digest(data["README.md"]))
+            if defect == "restart-unit":
+                data["happy.service.in"] = b"HTTPS"
+                rows[-2].update(size=len(data["happy.service.in"]), sha256=digest(data["happy.service.in"]))
+            if defect == "restart-extra":
+                rows.append(dict(path="missing.md", mode=0o644, size=3, sha256=digest(b"abs")))
         if defect == "upgrade":
             doc["upgradeFrom"] = ["previous"]
         if defect == "tree":
@@ -107,6 +119,95 @@ class Review(unittest.TestCase):
         with contextlib.redirect_stdout(io.TextIOWrapper(stream)) as handle:
             review["main"](["observe", *self.context])
             return handle.buffer.getvalue()
+
+    def test_plain_restart_replacement_preserves_exact_archive_contents(self):
+        check = review["inspect_restart_replacement"]
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                original = self.desktop / f"happy-native-{TAG}-linux-{arch}.tar.gz"
+                row = self.archive(original, arch, False, None)
+                replacement = self.folder / f"happy-native-restart-{arch}.tar.gz"
+                new = self.archive(replacement, arch, False, "restart")
+                self.assertEqual(check(original, replacement, SOURCE, arch, row, new), new["archiveSHA256"])
+                for defect in ("abi1", "restart-payload", "restart-unit", "restart-extra"):
+                    with self.subTest(replacement=defect):
+                        bad = self.archive(replacement, arch, False, defect)
+                        with self.assertRaises(ValueError):
+                            check(original, replacement, SOURCE, arch, row, bad)
+                new = self.archive(replacement, arch, False, "restart")
+                for bad_row, bad_new in ((dict(row, archiveSHA256="0"*64), new),
+                                         (row, dict(new, archiveSHA256="0"*64)),
+                                         (row, dict(new, manifestSHA256="0"*64))):
+                    with self.assertRaises(ValueError):
+                        check(original, replacement, SOURCE, arch, bad_row, bad_new)
+
+    def test_plain_restart_pair_binds_both_replacements_to_original_desktop(self):
+        folder = self.folder.parent / "documented-restart"
+        folder.mkdir()
+        helpers = []
+        base = review["downloads"]["record"](self.desktop / "desktop.json")
+        for arch in ("amd64", "arm64"):
+            name = f"happy-native-{TAG}-linux-{arch}.tar.gz"
+            helpers.append(dict(arch=arch, bundle=name, bundleSHA256=base["files"][name],
+                                helperSHA256=digest(elf(arch, b"helper"))))
+            self.archive(folder / name, arch, False, "restart")
+        original_handoff = dict(format="happy-native-review-v1", approved=False, artifacts=helpers,
+                                sourceCommit=SOURCE["sourceCommit"], sourceTree=SOURCE["sourceTree"])
+        verify = review["check_plain_restart_pair"]
+        create = review["record_plain_restart_pair"]
+        create(IDENTITY, self.desktop, folder, original_handoff)
+        originals = [item.copy() for item in helpers]
+        files, handoff = verify(IDENTITY, self.desktop, folder, original_handoff)
+        self.assertEqual(helpers, originals)
+        self.assertEqual(set(files), {item["bundle"] for item in originals})
+        for old, new in zip(originals, handoff["artifacts"], strict=True):
+            self.assertEqual(new["helperSHA256"], old["helperSHA256"])
+            self.assertNotEqual(new["bundleSHA256"], old["bundleSHA256"])
+            self.assertEqual(new["bundleSHA256"], files[old["bundle"]])
+        for target in [self.desktop / "desktop.json", folder / originals[0]["bundle"]]:
+            before = target.read_bytes()
+            target.write_bytes(before + b"different")
+            with self.assertRaises(ValueError):
+                verify(IDENTITY, self.desktop, folder, original_handoff)
+            target.write_bytes(before)
+        (folder / "unexpected").write_text("extra")
+        with self.assertRaises(ValueError):
+            verify(IDENTITY, self.desktop, folder, original_handoff)
+
+    def test_stage_preserves_shared_desktop_files_and_adds_only_clean_installers(self):
+        stages = runpy.run_path(str(Path(__file__).with_name("stage-linux-restart-release.py")))
+        stage = stages["stage"]
+        output = self.desktop.parent / "new-output"
+        packages = self.desktop.parent / "bin/packages"
+        packages.parent.mkdir()
+        self.desktop.rename(packages)
+        self.desktop = packages
+        original = {p.name: p.read_bytes() for p in self.desktop.iterdir()}
+        receipt = review["downloads"]["record"](self.desktop / "desktop.json")
+        helper_review = self.desktop.parent / "helper-review.json"
+        review["downloads"]["write"](helper_review, dict(
+            approved=False, format="happy-native-review-v1", sourceCommit=SOURCE["sourceCommit"],
+            sourceTree=SOURCE["sourceTree"], artifacts=[
+                dict(arch=arch, bundle=name, bundleSHA256=receipt["files"][name],
+                     helperSHA256=digest(elf(arch, b"helper")))
+                for arch in ("amd64", "arm64")
+                for name in [f"happy-native-{TAG}-linux-{arch}.tar.gz"]]))
+
+        def fake_build(args):
+            version, arch = args
+            self.assertEqual(version, TAG)
+            self.archive(self.desktop / f"happy-native-restart-v2-{TAG}-linux-{arch}.tar.gz",
+                         arch, False, "restart")
+
+        engine = stage.__globals__
+        with patch.multiple(engine["build"], ROOT=self.desktop.parents[1], restart_bundle_v2=fake_build), \
+                patch.dict(engine["downloads"], source=lambda _: IDENTITY, core_release=lambda tag: tag == TAG), \
+                patch.dict(engine["review"]["inspect"].__globals__, build=build):
+            stage(TAG, helper_review, output)
+        self.assertTrue(output.is_dir())
+        self.assertEqual({p.name: p.read_bytes() for p in self.desktop.iterdir()}, original)
+        self.assertEqual({p.name for p in output.iterdir()}, {"linux-restart.json"} |
+                         {f"happy-native-{TAG}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")})
 
     def test_independent_review_and_context(self):
         try:

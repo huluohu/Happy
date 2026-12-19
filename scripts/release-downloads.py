@@ -276,7 +276,7 @@ def linux_helper_review(identity, files, review, directory=None, *, products=Non
     return review
 
 
-def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=None, stcp=None, https=None):
+def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=None, stcp=None, https=None, restart=None):
     tag = identity["version"]
     base = record(desktop/"desktop.json")
     products = base["products"]
@@ -297,9 +297,18 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
     if core_release(tag):
         require(not nas.exists() and not nas.is_symlink(), "Unexpected NAS input for this version")
         require(stcp is None and https is None, "Unexpected optional assets for this version")
-        sources = [(desktop, {n: base["files"][n] for n in scoped_linux_names(tag)}),
-                   (router, packages["files"])]
+        linux = {n: base["files"][n] for n in scoped_linux_names(tag)}
+        if restart is None:
+            sources = [(desktop, linux), (router, packages["files"])]
+        else:
+            reviewer = runpy.run_path(str(Path(__file__).with_name("review-linux-https-pair.py")))
+            replaced, helpers = reviewer["check_plain_restart_pair"](identity, desktop, restart, helpers)
+            require(set(replaced) == {n for n in linux if n.startswith("happy-native-")},
+                    "Different Linux installer selection")
+            sources = [(desktop, {n: pin for n, pin in linux.items() if n not in replaced}),
+                       (restart, replaced), (router, packages["files"])]
     else:
+        require(restart is None, "Unexpected Linux fresh-only pair for this release scope")
         status = record(nas/"nas-status.json")
         build = status["dsmBuild"]
         if publish and "dsmReadback" in status:
@@ -336,6 +345,8 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
         (output/"SHA256SUMS").write_text(checksums(output, scoped_linux_names(tag)), encoding="ascii")
         expected["SHA256SUMS"] = sha(output/"SHA256SUMS")
         optional["releaseScope"] = "linux-openwrt-docker"
+        if restart is not None:
+            optional["linuxSystemd"] = "fresh-install-and-same-release-restart"
     # NAS flags state the support policy, not availability. Only the files field lists
     # the actual downloads; an unapproved dry run can have no NAS packages.
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
@@ -360,6 +371,9 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
                 and not stcp and https is None and "dsmReadback" not in manifest, "Different approved release scope")
     else:
         expected |= nas_names(identity["version"], manifest["dsmBuild"])
+    if "linuxSystemd" in manifest:
+        require(core and manifest["linuxSystemd"] == "fresh-install-and-same-release-restart",
+                "Unexpected Linux installer lifecycle")
     if "dsmReadback" in manifest:
         require(manifest["dsmReadback"] == dsm_readback_profile(), "Wrong sealed DSM readback profile")
     require(("stcp" in manifest) == stcp, "Changed STCP selection")
@@ -807,6 +821,9 @@ def native_downloads(tag, files):
     mac_row = "" if core_release(tag) else (
         f"| macOS portable | {link(f'happy-{tag}-darwin-amd64.tar.gz')} | {link(f'happy-{tag}-darwin-arm64.tar.gz')} |\n"
     )
+    systemd_note = ("The Linux systemd packages support fresh installation and same-release restart. "
+                    "They do not upgrade, migrate, or roll back an existing installation.\n\n"
+                    if core_release(tag) else "")
     return (
         f"\n\n### {platforms} downloads · {tag}\n\n"
         "| Package | x86-64 | ARM64 |\n"
@@ -816,6 +833,7 @@ def native_downloads(tag, files):
         f"{mac_row}"
         f"| OpenWrt 25.12 APK | {link(f'happy-{v}-r0-x86_64.apk')} | {link(f'happy-{v}-r0-aarch64_generic.apk')} |\n"
         f"| OpenWrt 24.10 IPK | {link(f'happy_{v}-r0_x86_64.ipk')} | {link(f'happy_{v}-r0_aarch64_generic.ipk')} |\n\n"
+        f"{systemd_note}"
         "OpenWrt public keys (approve each fingerprint through an independent trusted channel before import): "
         + " · ".join(link(name) for name in sorted(OPENWRT_PUBLIC)) + ".\n"
         "IPK authenticity is verified through the signed feed index. "
@@ -1015,9 +1033,14 @@ def main():
         raw_handoff = e.get("LINUX_HANDOFF", "")
         require(0 < len(raw_handoff) <= 4096, "Missing same-run Linux helper review")
         helpers = json.loads(raw_handoff, object_pairs_hook=unique)
+        restart_id = e.get("LINUX_RESTART_ID", "")
+        require((not restart_id and not core_release(args.tag)) or
+                (core_release(args.tag) and re.fullmatch(r"[1-9][0-9]{0,14}", restart_id)
+                 and restart_id != ids[0]), "Missing or unexpected Linux restart artifact")
         result = "seal="+gather(identity, directory/"desktop", directory/"router", directory/"nas",
                                 output, publishing, linux_handoff=helpers,
-                                stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None, https=context)
+                                stcp=(directory/"stcp",e["STCP_PINS"]) if selected else None, https=context,
+                                restart=directory/"linux-restart" if restart_id else None)
         if context:
             result += "\nhttps_context="+context
     else:

@@ -41,12 +41,16 @@ def verify_review(raw, key_hex, fingerprint, signature):
         raise ValueError("Different review statement") from None
 
 
-def inspect(path, source, arch, row, https):
+def inspect(path, source, arch, row, https, *, plain_restart=False):
+    require(not (https and plain_restart), "Conflicting native restart profiles")
     # Byte readback complements, not replaces, strict Go rebuild at production.
     with tarfile.open(path, "r:gz") as archive:
+        members = set()
         for i, member in enumerate(archive):
             require(i < 4096 and member.isfile() and not member.issparse() and not member.linkname
-                    and member.offset_data + member.size <= 2 << 30, "Unexpected member")
+                    and member.name not in members and member.offset_data + member.size <= 2 << 30,
+                    "Unexpected member")
+            members.add(member.name)
         with cohort["select"](archive, "manifest.json", 256 << 10) as stream:
             raw = stream.read()
         doc = cohort["obj"](raw)
@@ -57,16 +61,20 @@ def inspect(path, source, arch, row, https):
                         goVersion="go" + (build.ROOT / ".go-version").read_text().strip(),
                         stateReadSchemas=[*range(1, 13), *range(16, 20)], stateWriteCeiling=19,
                         files=doc["files"], upgradeFrom=[])
-        if https:
+        if https or plain_restart:
             require(sha256(raw).hexdigest() == row["manifestSHA256"], "Different candidate manifest")
-            expected.update(format="happy-native-linux-https-v2", adapterABI=2, cliProfile=pair["PROFILE"],
-                            releaseId="candidate-https-v2-" + source["sourceCommit"],
+            variant = "-https" if https else ""
+            expected.update(format=f"happy-native-linux{variant}-v2", adapterABI=2,
+                            cliProfile=f"happy-native-restart{variant}-v2",
+                            releaseId=f"candidate{variant}-v2-" + source["sourceCommit"],
                             stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)],
                             stateWriteCeiling=36)
         require(canonical(doc) == canonical(expected), "Different native profile")
         result = cohort["linux_programs"](archive, doc, {"architecture": arch}, row["happySHA256"])
         require(result["helperSHA256"] == row["helperSHA256"], "Different native helper")
         files = {item["path"]: item for item in doc["files"]}
+        require(len(files) == len(doc["files"]) and members == set(files) | {"manifest.json"},
+                "Different native payload roster")
         for member in archive:
             if member.name in ("manifest.json", "happy", "happy-native"):
                 continue
@@ -79,6 +87,73 @@ def inspect(path, source, arch, row, https):
         template = build.ROOT / build.ADAPTER / "internal/native/assets" / unit
         require(files.pop("happy.service.in")["sha256"] == build.digest(template), "Different unit")
         return files
+
+
+def inspect_restart_replacement(original, replacement, source, arch, old, new):
+    """Compare a fresh-only Linux distribution archive with the retained ABI1 producer."""
+    require(arch in pair["ARCHES"] and all(old[k] == new[k] for k in ("happySHA256", "helperSHA256")),
+            "Different native source programs")
+    def pinned():
+        return (downloads["sha"](original) == old["archiveSHA256"] and
+                downloads["sha"](replacement) == new["archiveSHA256"])
+    require(pinned(), "Different native archive bytes")
+    baseline = inspect(original, source, arch, old, False)
+    restart = inspect(replacement, source, arch, new, False, plain_restart=True)
+    require(baseline == restart and pinned(), "Plain restart may change only the manifest")
+    return new["archiveSHA256"]
+
+
+PLAIN_RESTART_RECEIPT = "linux-restart.json"
+
+
+def plain_restart_inputs(identity, desktop, folder, original_handoff, *, receipt=False):
+    names = {f"happy-native-{identity['version']}-linux-{a}.tar.gz" for a in pair["ARCHES"]}
+    roster = downloads["roster"](folder, names | ({PLAIN_RESTART_RECEIPT} if receipt else set()))
+    desktop_record = desktop / "desktop.json"
+    base = downloads["record"](desktop_record)
+    require(all(base[k] == v for k, v in identity.items()), "Different native restart source")
+    downloads["match_receipt"](desktop, "desktop.json", base)
+    downloads["linux_helper_review"](identity, base["files"], original_handoff)
+    return roster, desktop_record, base
+
+
+def record_plain_restart_pair(identity, desktop, folder, original_handoff):
+    files, desktop_record, base = plain_restart_inputs(identity, desktop, folder, original_handoff)
+    manifests = {}
+    for row in original_handoff["artifacts"]:
+        name = row["bundle"]
+        with tarfile.open(folder / name, "r:gz") as archive:
+            with cohort["select"](archive, "manifest.json", 256 << 10) as stream:
+                manifests[name] = file_digest(stream, "sha256").hexdigest()
+        old = dict(archiveSHA256=row["bundleSHA256"], happySHA256=base["products"][row["arch"]],
+                   helperSHA256=row["helperSHA256"])
+        inspect_restart_replacement(desktop / name, folder / name, identity, row["arch"], old,
+                                    dict(old, archiveSHA256=files[name], manifestSHA256=manifests[name]))
+    downloads["write"](folder / PLAIN_RESTART_RECEIPT, dict(
+        **identity, format="happy-linux-plain-restart-v1", desktopSHA256=downloads["sha"](desktop_record),
+        files=files, manifests=manifests))
+
+
+def check_plain_restart_pair(identity, desktop, folder, original_handoff):
+    roster, desktop_record, base = plain_restart_inputs(identity, desktop, folder, original_handoff, receipt=True)
+    receipt_path = folder / PLAIN_RESTART_RECEIPT
+    receipt_pin = roster.pop(PLAIN_RESTART_RECEIPT)
+    doc = downloads["record"](receipt_path)
+    desktop_pin = downloads["sha"](desktop_record)
+    require(doc == dict(**identity, format="happy-linux-plain-restart-v1", desktopSHA256=desktop_pin,
+                        files=roster, manifests=doc["manifests"]) and set(doc["manifests"]) == set(roster),
+            "Different same-run Linux restart receipts")
+    rows = []
+    for row in original_handoff["artifacts"]:
+        name, arch = row["bundle"], row["arch"]
+        old = dict(archiveSHA256=row["bundleSHA256"], happySHA256=base["products"][arch],
+                   helperSHA256=row["helperSHA256"])
+        new = dict(old, archiveSHA256=roster[name], manifestSHA256=doc["manifests"][name])
+        inspect_restart_replacement(desktop / name, folder / name, identity, arch, old, new)
+        rows.append(dict(row, bundleSHA256=new["archiveSHA256"]))
+    require(downloads["sha"](desktop_record) == desktop_pin and downloads["sha"](receipt_path) == receipt_pin,
+            "Linux restart evidence changed during review")
+    return roster, dict(original_handoff, artifacts=rows)
 
 
 def statement(run_id, desktop_id, pair_id, pin, doc):

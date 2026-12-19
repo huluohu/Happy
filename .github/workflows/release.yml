@@ -100,6 +100,7 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       stcp: ${{ needs.plan.outputs.stcp == 'on' }}
       https_pair: ${{ needs.plan.outputs.https == 'on' }}
+      linux_restart: ${{ needs.plan.outputs.nas == 'off' }}
       publish: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
 
   openwrt:
@@ -305,6 +306,7 @@ jobs:
           DESKTOP: ${{ needs.native.outputs.desktop_id }}
           NAS: ${{ needs.nas.outputs.artifact_id }}
           NAS_MODE: ${{ needs.plan.outputs.nas }}
+          LINUX_RESTART_ID: ${{ needs.native.outputs.linux_restart_id }}
           ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
           OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}
           FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}
@@ -313,9 +315,11 @@ jobs:
         run: |
           for id in "$DESKTOP" "$ROUTER" "$OCI_ID"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
           if [[ "$NAS_MODE" == on ]]; then
-            [[ "$NAS" =~ ^[1-9][0-9]{0,14}$ ]]
+            [[ "$NAS" =~ ^[1-9][0-9]{0,14}$ && -z "$LINUX_RESTART_ID" ]]
           else
-            [[ "$NAS_MODE" == off && -z "$NAS" ]]
+            [[ "$NAS_MODE" == off && -z "$NAS" && "$LINUX_RESTART_ID" =~ ^[1-9][0-9]{0,14}$ ]]
+            [[ "$LINUX_RESTART_ID" != "$DESKTOP" && "$LINUX_RESTART_ID" != "$ROUTER" &&
+               "$LINUX_RESTART_ID" != "$OCI_ID" && "$LINUX_RESTART_ID" != "$FEED_ID" ]]
           fi
           if [[ "$HTTPS_PAIR" == on ]]; then
             [[ "$HTTPS_ID" =~ ^[1-9][0-9]{0,14}$ && "$HTTPS_ID" != "$DESKTOP" ]]
@@ -376,6 +380,16 @@ jobs:
           artifact-ids: ${{ needs.native.outputs.https_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/https
+      - name: Download the clean-install Linux pair from this build
+        if: needs.plan.outputs.nas == 'off'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.linux_restart_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/linux-restart
       - name: Cross-check sources, architectures, package bytes and release roster
         id: bundle
         env:
@@ -384,6 +398,7 @@ jobs:
           HTTPS_ID: ${{ needs.native.outputs.https_id }}
           HTTPS_APPROVED: ${{ needs.https-review.outputs.approved }}
           LINUX_HANDOFF: ${{ needs.native.outputs.linux_handoff }}
+          LINUX_RESTART_ID: ${{ needs.native.outputs.linux_restart_id }}
           STCP: ${{ needs.plan.outputs.stcp }}
           STCP_PINS: ${{ needs.native.outputs.stcp_pins }}
           VERSION: ${{ needs.plan.outputs.version }}

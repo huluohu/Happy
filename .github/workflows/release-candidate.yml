@@ -20,6 +20,9 @@ on:
       main_preview:
         type: boolean
         default: false
+      linux_restart:
+        type: boolean
+        default: false
     outputs:
       https_id:
         value: ${{ jobs.candidate.outputs.https_id }}
@@ -31,6 +34,8 @@ on:
         value: ${{ jobs.candidate.outputs.desktop_id }}
       linux_handoff:
         value: ${{ jobs.candidate.outputs.linux_handoff }}
+      linux_restart_id:
+        value: ${{ jobs.candidate.outputs.linux_restart_id }}
       openwrt_input_id:
         value: ${{ jobs.candidate.outputs.openwrt_input_id }}
       openwrt_input_pins:
@@ -143,6 +148,7 @@ jobs:
       stcp_pins: ${{ steps.stcp_build.outputs.pins }}
       desktop_id: ${{ steps.desktop.outputs.artifact-id }}
       linux_handoff: ${{ steps.linux_handoff.outputs.review }}
+      linux_restart_id: ${{ steps.linux_restart_upload.outputs.artifact-id }}
       openwrt_input_id: ${{ steps.openwrt_transfer.outputs.artifact-id }}
       openwrt_input_pins: ${{ steps.openwrt_original.outputs.native_pins }}
       docker_native_id: ${{ steps.docker_native_upload.outputs.artifact-id }}
@@ -232,6 +238,20 @@ jobs:
             bin/packages/desktop.json
           if-no-files-found: error
           retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
+      - name: Build the fresh-only Linux installers from the retained native programs
+        if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview
+        run: >-
+          python3 -IBS scripts/stage-linux-restart-release.py
+          "$CANDIDATE_REF" "$RUNNER_TEMP/happy-linux-helper-review.json" "$RUNNER_TEMP/HappyLinuxRestart"
+      - name: Upload the same-source Linux installer pair
+        if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview
+        id: linux_restart_upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-native-restart-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/HappyLinuxRestart/
+          if-no-files-found: error
+          retention-days: ${{ inputs.publish && 35 || 14 }}
       - name: Upload unapproved Linux installer helper review
         if: inputs.main_preview && !inputs.publish
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
