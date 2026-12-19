@@ -60,5 +60,13 @@ jobs:
           browser=$(command -v google-chrome)
           test -x "$browser"
           "$browser" --version
-          xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24 -nolisten tcp' \
-            sh scripts/interop/baidu/owned-lifecycle.sh "$browser"
+          # Use the installed Chrome's unified headless mode; leave its sandbox on.
+          launcher=$(mktemp)
+          trap 'rm -f -- "$launcher"' EXIT
+          export HAPPY_OWNED_CHROME_BINARY="$browser"
+          cat >"$launcher" <<'SH'
+          #!/bin/sh
+          exec "${HAPPY_OWNED_CHROME_BINARY:?}" --headless "$@"
+          SH
+          chmod 700 "$launcher"
+          sh scripts/interop/baidu/owned-lifecycle.sh "$launcher"
