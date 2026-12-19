@@ -173,33 +173,33 @@ func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL,
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		if !transportAllowed(r) || !baiduCallbackRequest(r, callback) || s.ctx.Err() != nil {
-			http.Error(w, "Invalid callback", 400)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		params, err := url.ParseQuery(r.URL.RawQuery)
 		code := params.Get("code")
 		denied := params.Get("error") != ""
 		if err != nil || len(params["state"]) != 1 {
-			http.Error(w, "Invalid callback", 400)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		for _, key := range []string{"code", "error", "error_description"} {
 			if len(params[key]) > 1 {
-				http.Error(w, "Invalid callback", 400)
+				writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 				return
 			}
 		}
 		if denied {
 			if params.Has("code") || len(params.Get("error")) > 160 || len(params.Get("error_description")) > 1024 {
-				http.Error(w, "Invalid callback", 400)
+				writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 				return
 			}
 		} else if len(params["code"]) != 1 || len(code) > 8192 || !bearer.MatchString(code) || params.Has("error_description") || params.Has("error") {
-			http.Error(w, "Invalid callback", 400)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		if _, valid := s.consent.consume("baidu", owner, params.Get("state"), time.Now()); !valid {
-			http.Error(w, "Invalid callback", 400)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		// A valid callback consumes the state before the browser explicitly
@@ -211,10 +211,11 @@ func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL,
 			// The owner can return as soon as the response bytes arrive.
 			// Retire the review before acknowledging, not after Flush.
 			s.declined.Store(true)
+			status := http.StatusOK
 			if deniedForbidden {
-				w.WriteHeader(http.StatusForbidden)
+				status = http.StatusForbidden
 			}
-			_, _ = w.Write([]byte("Authorization was not granted. Return to Happy."))
+			writeBaiduCallbackMessage(w, r, status, baiduCallbackDeclined)
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
@@ -225,7 +226,7 @@ func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL,
 		// the acknowledgement and read its status. Only an explicit
 		// owner confirmation consumes this queued code.
 		s.codes <- code
-		_, _ = w.Write([]byte("Authorization was received. Return to Happy."))
+		writeBaiduCallbackMessage(w, r, http.StatusOK, baiduCallbackReceived)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}

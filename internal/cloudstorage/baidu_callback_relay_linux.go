@@ -228,7 +228,7 @@ func RunBaiduCallbackRelay(ctx context.Context, dir, rawCallback string) error {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !baiduCallbackRequest(r, cb) || !baiduCallbackLoopback(r.RemoteAddr) {
-			http.Error(w, "Invalid callback", http.StatusBadRequest)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		op, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -236,13 +236,13 @@ func RunBaiduCallbackRelay(ctx context.Context, dir, rawCallback string) error {
 		dest := &url.URL{Scheme: "http", Host: cb.Host, Path: cb.Path, RawQuery: r.URL.RawQuery}
 		out, err := http.NewRequestWithContext(op, http.MethodGet, dest.String(), nil)
 		if err != nil {
-			http.Error(w, "Invalid callback", http.StatusBadRequest)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 			return
 		}
 		out.Header.Set("User-Agent", "")
 		result, err := transport.RoundTrip(out)
 		if err != nil {
-			http.Error(w, "Authorization is not active. Return to Happy.", http.StatusServiceUnavailable)
+			writeBaiduCallbackMessage(w, r, http.StatusServiceUnavailable, baiduCallbackInactive)
 			return
 		}
 		defer result.Body.Close()
@@ -250,11 +250,11 @@ func RunBaiduCallbackRelay(ctx context.Context, dir, rawCallback string) error {
 		// fixed response; no browser cookies, upstream headers or redirects.
 		switch result.StatusCode {
 		case http.StatusOK:
-			_, _ = w.Write([]byte("Authorization was received. Return to Happy."))
+			writeBaiduCallbackMessage(w, r, http.StatusOK, baiduCallbackReceived)
 		case http.StatusForbidden:
-			_, _ = w.Write([]byte("Authorization was not granted. Return to Happy."))
+			writeBaiduCallbackMessage(w, r, http.StatusOK, baiduCallbackDeclined)
 		default:
-			http.Error(w, "Invalid callback", http.StatusBadRequest)
+			writeBaiduCallbackMessage(w, r, http.StatusBadRequest, baiduCallbackInvalid)
 		}
 	})
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
