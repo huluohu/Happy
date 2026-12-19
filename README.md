@@ -31,7 +31,7 @@
 | --- | --- |
 | 已有 Docker 的 Linux 主机 | [Docker 快速启动](#docker-快速启动)，x86-64 或 ARM64。 |
 | 不用容器的 Linux 主机 | [Linux 原生快速启动](#linux-原生快速启动)，便携版或 systemd 版。 |
-| 使用 OpenWrt 的路由器 | [OpenWrt 原生安装](#openwrt-原生安装)，新装优先选 25.12 APK。 |
+| 使用 OpenWrt 的路由器 | [OpenWrt 原生安装](#openwrt-原生安装)，新装用原厂 25.12.6 APK（见下方适用目标）。 |
 
 ### Docker 快速启动
 
@@ -75,7 +75,14 @@ chmod 600 "$DATA/password-policy.json"
 
 ### OpenWrt 原生安装
 
-新装用 **25.12 APK**；24.10 IPK/opkg 仅供旧固件，[上游已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)。在设备上用 `cat /etc/apk/arch`（25.12）或 `opkg print-architecture`（24.10）核对架构，只选与固件匹配的 `x86_64` 或 `aarch64_generic`。正式发布后，从同一 Release 取对应包、软件源和公钥；先从独立可信渠道核对公钥指纹，再按[软件源配置步骤](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)导入并安装。
+全新安装检查支持原厂 **25.12.6（APK）**；原厂 **24.10.8（IPK/opkg）** 仅供旧固件，[24.10 系列已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)。这两版只支持以下参考目标：
+
+| 固件目标 | 软件包架构 |
+| --- | --- |
+| `x86/64` | `x86_64` |
+| `armsr/armv8` | `aarch64_generic` |
+
+先核对 `/etc/openwrt_release` 中的版本和目标，再用 `cat /etc/apk/arch`（25.12.6）或 `opkg print-architecture`（24.10.8）核对包架构。其他补丁版或设备目标即使能匹配软件源，也不在全新安装检查的支持范围内。正式发布后，从同一 Release 取对应包、软件源和公钥；先从独立可信渠道核对公钥指纹，再按[软件源配置步骤](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)导入并安装。
 
 ## 当前支持范围
 
