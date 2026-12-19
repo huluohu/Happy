@@ -3264,6 +3264,14 @@
               (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
               current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===review&&
               current.folder===s.folder&&current.baiduDirectoryCallback===s.baiduDirectoryCallback;
+            const endedOriginal=(reply,current)=>reply.status===200&&!reply.redirected&&
+              current?.available===true&&current.directory===true&&current.connected===false&&
+              (!installedBaidu||current.baiduManagedReadonly===true)&&
+              (current.authorized===undefined||current.authorized===false)&&
+              (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
+              current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===undefined&&
+              current.baiduDisconnectRevision===undefined&&current.baiduPendingUrl===undefined&&
+              current.folder===s.folder&&current.baiduDirectoryCallback===s.baiduDirectoryCallback;
             const confirmOriginal=async current=>{
               report(t("baiduDirectoryFinishConfirmed"));
               await paint(null,current);
@@ -3279,6 +3287,14 @@
                 if(!ownsConsentControl())return;
                 if(exactFinish(reply,current)){
                   await confirmOriginal(current);
+                  return;
+                }
+                if(endedOriginal(reply,current)){
+                  // A current disconnected view lets the owner prepare a new
+                  // review, but does not tell us whether Baidu saw the old exchange.
+                  baiduConsentNotice="baiduDirectoryEnded";
+                  report(t(baiduConsentNotice));
+                  await paint(null,current);
                   return;
                 }
               }catch{ /* Keep the original exchange unconfirmed. */ }

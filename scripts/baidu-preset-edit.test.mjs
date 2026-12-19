@@ -545,6 +545,11 @@ async function scenario(kind){
       if(finishLost&&finishRecovery){
         assert.equal(init.headers["X-Happy-Session"],"local-fixture");
         if(finishRecovery==="new-owner")return result({code:"unauthorized"},401);
+        if(finishRecovery.startsWith("closed")&&!awaiting&&!grant){
+          return result({available:true,connected:false,directory:true,folder:setupFolder,
+            baiduDirectoryCallback:finishRecovery==="closed-changed"?directoryCallback+"-changed":directoryCallback,
+            ...(finishRecovery==="closed-ambiguous"?{ready:true}:{})});
+        }
       }
       if(finishLost&&finishRecovery==="missing"){
         finishLost=false;
@@ -969,8 +974,14 @@ async function scenario(kind){
     case "directory/finish":
       assert.ok(coldConsent&&!grant&&awaiting&&callbackReady);
       assert.deepEqual(JSON.parse(init.body),{review:reviewID});
-      if(finishRecovery){
+      if(finishRecovery&&!finishLost){
         finishLost=true;
+        if(finishRecovery.startsWith("closed")){
+          awaiting=false;
+          callbackReady=false;
+          if(finishRecovery==="closed-refused")return result({code:"cloud_storage_operation_refused"},409);
+          throw Error("owned ambiguous Finish reply after review ended");
+        }
         if(finishRecovery!=="pending"){
           grant=finishRecovery==="replaced"?grantA:reviewID;
           awaiting=false;
@@ -3847,6 +3858,22 @@ async function scenario(kind){
       assert.deepEqual(postRoutes(),["/api/cloud-storage/baidu/directory/begin-reviewed","/api/cloud-storage/baidu/directory/finish"]);
       const status=feedback;
       if(finishRecovery==="accepted")assert.match(status?.textContent??"",/已确认.*原.*授权/);
+      else if(["closed","closed-refused"].includes(finishRecovery)){
+        const begin=control("begin");
+        assert.ok(begin?.isConnected,"a settled disconnected review must return to a fresh start control");
+        assert.ok(pane.querySelector("[data-baidu-directory-ended]"),"the ended review is explained");
+        assert.equal(control("finish"),null);
+        assert.equal(grant,null);
+        assert.equal(button("start"),null);
+        await finish.listeners.click();
+        assert.equal(postRoutes().length,2,"an ended review cannot exchange again");
+        await begin.click();
+        assert.equal(postRoutes().length,3,"fresh consent requires an explicit click");
+        assert.equal(postRoutes()[2],"/api/cloud-storage/baidu/directory/begin-reviewed");
+        assert.notEqual(reviewID,grantB);
+        assert.ok(control("finish")?.disabled);
+        assert.equal(grant,null);
+      }
       else {
         assert.match(status?.textContent??"",/无法确认.*原.*授权/);
         const check=control("finish-check");
@@ -5312,6 +5339,6 @@ for(const finishStatusFault of ["redirect","ready","retired","connected","unavai
   test("Baidu cold Finish rejects inconsistent readiness: "+finishStatusFault,()=>scenario({finishStatusFault}));
 }
 
-for(const finishRecovery of ["accepted","replaced","pending","missing","new-owner","detached"]){
+for(const finishRecovery of ["accepted","replaced","pending","missing","new-owner","detached","closed","closed-refused","closed-changed","closed-ambiguous"]){
   test("Baidu exact Finish receipt after loss: "+finishRecovery,()=>scenario({finishRecovery}));
 }
