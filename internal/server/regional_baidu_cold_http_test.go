@@ -1325,6 +1325,21 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 			t.Fatalf("unreviewed listing reached replacement provider: status=%d want=%d", reply.status, want)
 		}
 	}
+	download := map[string]any{"id": same.ID, "selected": same}
+	archive := map[string]any{"selected": []cloudstorage.Entry{same}}
+	for _, transfer := range []struct {
+		route string
+		body  any
+	}{{"download", download}, {"export", archive}} {
+		w := c.callWithHeaders(t, base+transfer.route, transfer.body, map[string]string{grantHeader: old.Grant})
+		if w.status != 412 || w.tls == 0 || p.operations.Load() != priorOperations {
+			t.Fatalf("unreviewed %s reached replacement provider: status=%d", transfer.route, w.status)
+		}
+	}
+	approvedGrant := map[string]string{grantHeader: fresh.Grant}
+	if w := c.callWithHeaders(t, base+"download", map[string]any{"id": same.ID}, approvedGrant); w.status != 400 || p.operations.Load() != priorOperations {
+		t.Fatalf("grant-bound ID-only download was not refused: %d", w.status)
+	}
 	var approvedListing cloudstorage.Catalog
 	reply := c.callWithHeaders(t, base+"list", nil, map[string]string{grantHeader: fresh.Grant})
 	if reply.status != 200 || reply.tls == 0 || json.Unmarshal(reply.body, &approvedListing) != nil ||
@@ -1415,10 +1430,10 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 		t.Fatal("legacy import was not retired", w.status)
 	}
 	if p.withListedDigest {
-		if w := c.call(t, base+"download", map[string]any{"id": selected.ID, "selected": selected}); w.status != 200 || string(w.body) != p.inbound || p.inboundBodies.Load() != 2 {
+		if w := c.callWithHeaders(t, base+"download", download, approvedGrant); w.status != 200 || string(w.body) != p.inbound || p.inboundBodies.Load() != 2 {
 			t.Fatal("matching digest broke reviewed download", w.status)
 		}
-		if w := c.call(t, base+"export", map[string]any{"selected": []cloudstorage.Entry{selected}}); w.status != 200 || p.inboundBodies.Load() != 3 {
+		if w := c.callWithHeaders(t, base+"export", archive, approvedGrant); w.status != 200 || !bytes.HasPrefix(w.body, []byte("PK\x03\x04")) || p.inboundBodies.Load() != 3 {
 			t.Fatal("matching digest broke verified archive", w.status)
 		}
 		batchDir := cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation}

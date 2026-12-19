@@ -44,7 +44,7 @@
       headers["X-Happy-Alipan-Folder"]=listReview.folder;
       headers["X-Happy-Alipan-Read-Revision"]=listReview.revision;
     }
-    if (provider==="baidu"&&action==="list"&&listReview)
+    if (provider==="baidu"&&["list","download","export"].includes(action)&&listReview)
       headers["X-Happy-Baidu-Directory-Grant"]=listReview.grant;
     const init = {...base, headers};
     if (payload !== undefined) {
@@ -4703,7 +4703,7 @@
                     ? {id: file.id, selected: {id: file.id, name: file.name, kind: file.kind, bytes: size,...(file.version?{version:file.version}:{})}}
                     : {id: file.id};
                   if(checkAttachment&&(!await checkAttachment()||!attachmentCurrent()))return;
-                  const response = await req(provider, "download", selected);
+                  const response = await req(provider, "download", selected,baiduListReview);
                   await saveVerified(response, file.name, "application/octet-stream", attachmentCurrent, checkAttachment);
                 } catch(e) {
                   if (open115) {
@@ -4712,6 +4712,7 @@
                   }
                   if (checkAttachment&&!attachmentCurrent())return;
                   if (checkAttachment&&e?.status===410)return retireAttachments(true);
+                  if (baiduListReview&&e?.status===412)return retireAttachments(false);
                   if (provider === "baidu" && e?.status === 409 && generation === pageGeneration)
                     report(t("baiduDownloadRebrowse"));
                   else if(!openAli||row.isConnected)await refError(e,turn);
@@ -4747,10 +4748,11 @@
               updateSelection();
               try {
                 if(checkAttachment&&(!await checkAttachment()||!attachmentCurrent()))return;
-                const response = await req(provider, "export", {selected: files});
+                const response = await req(provider, "export", {selected: files},baiduListReview);
                 await saveVerified(response, "Happy-" + provider + "-export.zip", "application/zip", attachmentCurrent, checkAttachment);
               } catch(e) {
                 if(checkAttachment&&e?.status===410)return retireAttachments(true);
+                if(baiduListReview&&e?.status===412)return retireAttachments(false);
                 if (attachmentCurrent()) report(t("exportFail"));
               } finally {
                 busy = false;

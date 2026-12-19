@@ -56,6 +56,19 @@ func archiveEntryName(i int, original string) string {
 // Export keeps the complete batch inside one cancellable browser lease.
 // No bytes are returned to the caller until all selected files are verified.
 func (c *BrowserConnection) Export(parent context.Context, owner string, selected []Entry) (BrowserArchive, error) {
+	return c.exportForBaiduGrant(parent, owner, selected, "")
+}
+
+// ExportBaiduDirectoryReviewed pins the complete ZIP to a single original
+// directory grant rather than the latest authorization in the owner session.
+func (c *BrowserConnection) ExportBaiduDirectoryReviewed(parent context.Context, owner, grant string, selected []Entry) (BrowserArchive, error) {
+	if !c.isBaiduDirectoryReview(grant) {
+		return BrowserArchive{}, ErrBaiduRecoveryGrant
+	}
+	return c.exportForBaiduGrant(parent, owner, selected, grant)
+}
+
+func (c *BrowserConnection) exportForBaiduGrant(parent context.Context, owner string, selected []Entry, grant string) (BrowserArchive, error) {
 	if !c.archiveBusy.CompareAndSwap(false, true) {
 		return BrowserArchive{}, ErrIncomplete
 	}
@@ -63,7 +76,7 @@ func (c *BrowserConnection) Export(parent context.Context, owner string, selecte
 	ctx, cancel := context.WithTimeout(parent, 75*time.Second)
 	defer cancel()
 	var archive BrowserArchive
-	err := c.run(ctx, owner, func(ctx context.Context, r BinaryReader) error {
+	err := c.runForBaiduGrant(ctx, owner, grant, func(ctx context.Context, r BinaryReader) error {
 		var err error
 		archive, err = AssembleReadArchive(ctx, r, selected)
 		return err

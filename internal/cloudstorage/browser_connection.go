@@ -497,10 +497,14 @@ func (c *BrowserConnection) List(ctx context.Context, owner string) (Catalog, er
 // ListBaiduDirectoryReviewed must not read through whichever grant happens to
 // be current after the owner clicks Browse in a previously opened tab.
 func (c *BrowserConnection) ListBaiduDirectoryReviewed(ctx context.Context, owner, grant string) (Catalog, error) {
-	if c.provider != "baidu" || c.openDirectory == nil || len(grant) != 43 {
+	if !c.isBaiduDirectoryReview(grant) {
 		return Catalog{}, ErrBaiduRecoveryGrant
 	}
 	return c.listForBaiduGrant(ctx, owner, grant)
+}
+
+func (c *BrowserConnection) isBaiduDirectoryReview(grant string) bool {
+	return c.provider == "baidu" && c.openDirectory != nil && len(grant) == 43
 }
 
 func (c *BrowserConnection) listForBaiduGrant(ctx context.Context, owner, grant string) (Catalog, error) {

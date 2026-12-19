@@ -672,6 +672,10 @@ async function scenario(kind){
       return result({coverage:"authorized-subset",entries});
     case "download":
     case "export":{
+      if(kind.attachmentServerReview){
+        assert.equal(init.headers["X-Happy-Baidu-Directory-Grant"],grantA);
+        return result({code:"baidu_directory_review_changed"},412);
+      }
       const body=JSON.parse(init.body);
       assert.deepEqual(body,route==="download"?{id:entries[0].id,selected:entries[0]}:{selected:entries});
       if(handoff.endsWith("-expired")){grant=null;return result({code:"cloud_storage_grant_expired"},410);}
@@ -2122,6 +2126,18 @@ async function scenario(kind){
       assert.deepEqual(unexpected,[]);
       return;
     }
+    if(kind.attachmentServerReview){
+      const at=traces.length;
+      await original.click();
+      assert.deepEqual(traces.slice(at).map(([url])=>url.split("/baidu/")[1]),["status",zip?"export":"download"]);
+      assert.equal(original.isConnected,false);
+      assert.ok(pane.querySelector("[data-baidu-attachment-reload]"));
+      assert.deepEqual(savedNames,[]);
+      await original.click();
+      assert.deepEqual(traces.slice(at).map(([url])=>url.split("/baidu/")[1]),["status",zip?"export":"download"]);
+      return;
+    }
+
     if(handoff.endsWith("-before"))connectionRevision=revisionB;
     if(handoff.endsWith("-before-grant"))grant=grantB;
     if(handoff.endsWith("-before-move"))setupFolder="/else";
@@ -5380,4 +5396,8 @@ for(const finishRecovery of ["accepted","replaced","pending","missing","new-owne
 
 for (const browseGrant of ["current","stale"]) {
   test("Baidu directory browse uses the original grant: "+browseGrant,()=>scenario({attachmentHandoff:"download-ok",browseGrant}));
+}
+
+for (const action of ["download","export"]) {
+  test("Baidu attachment request binds browser-to-provider authorization: "+action,()=>scenario({attachmentHandoff:"directory-"+action+"-ok",attachmentServerReview:true}));
 }
