@@ -358,15 +358,12 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 			return nil
 		}
 	}
-	journalIdentity := strings.Repeat("a", 64)
+	enrollment, err := cloudstorage.InitNewBaiduUploadJournal(journal)
+	if err != nil || enrollment.Directory != journal {
+		t.Fatal("could not initialize the fresh portable upload journal", err)
+	}
+	journalIdentity, fingerprint := enrollment.Identity, enrollment.Fingerprint
 	marker := filepath.Join(journal, "baidu-journal.identity")
-	if err := os.WriteFile(marker, []byte(journalIdentity+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	fingerprint, err := cloudstorage.BaiduUploadJournalFingerprint(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
 	private, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil || os.Chmod(private, 0700) != nil {
 		t.Fatal("could not provision the separate private profile role")

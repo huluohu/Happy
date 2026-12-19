@@ -28,6 +28,7 @@ import (
 // registration, not a replacement server. The filesystem enrollment and
 // mount custody are exercised separately; this lease is an owned fixture.
 func TestSMBSavedTwoAccountsOwnerHardLogout(t *testing.T) {
+	// B and C are independently encrypted and remain on their original sockets.
 	testSMBOwnerHardLogout(t, false)
 }
 
@@ -63,7 +64,8 @@ func testSMBOwnerHardLogout(t *testing.T, writable bool) {
 	} else {
 		lease := &savedStartTestLease{check: func(int32) bool { return true }}
 		r, err = startNativeSavedSMBRuntime(ctx, lease, savedStartTestRows(), "fixture-a", "owned-a-only", port, true,
-			[]localSMBReader{{user: "fixture-b", password: "owned-b-only"}})
+			[]localSMBReader{{user: "fixture-b", password: "owned-b-only"},
+				{user: "fixture-c", password: "owned-c-only"}})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +182,7 @@ func testSMBOwnerHardLogout(t *testing.T, writable bool) {
 			t.Fatalf("unexpected owned client stage: %q", lines.Text())
 		}
 	}
-	expectClient("two original A sessions and one original B session")
+	expectClient("two original A sessions and separate original B and C sessions")
 	const retire = "/api/smb-local/retire/"
 	const target = `{"account":"fixture-a"}`
 	var review struct{ Review string }
@@ -215,9 +217,9 @@ func testSMBOwnerHardLogout(t *testing.T, writable bool) {
 	}
 	in.Close()
 	if writable {
-		expectClient("A original closed and fresh A denied; original B still writes; C remains read-only")
+		expectClient("A original closed and fresh A denied; original B still writes; original C reads")
 	} else {
-		expectClient("A original closed and fresh A denied; original B still reads")
+		expectClient("A original closed and fresh A denied; original B and C still read")
 	}
 	if lines.Scan() || lines.Err() != nil {
 		t.Fatal("unexpected trailing client output", lines.Err())
@@ -343,16 +345,15 @@ def opened(c, account, filename="owned.txt"):
     return active, handle
 
 
-a, b = connect(), connect()
-a_transport, b_transport = a.transport, b.transport
-a_socket, b_socket = a.transport._sock, b.transport._sock
-assert a_socket.getsockname() != b_socket.getsockname()
+a, b, c = connect(), connect(), connect()
+a_transport, b_transport, c_transport = a.transport, b.transport, c.transport
+a_socket, b_socket, c_socket = a.transport._sock, b.transport._sock, c.transport._sock
+assert len({a_socket.getsockname(), b_socket.getsockname(), c_socket.getsockname()}) == 3
 a1, ah1 = opened(a, "a", "a1.txt" if writable else "owned.txt")
 a2, ah2 = opened(a, "a", "a2.txt" if writable else "owned.txt")
 b1, bh1 = opened(b, "b")
+c1, ch1 = opened(c, "c")
 if writable:
-    c = connect()
-    c1, ch1 = opened(c, "c")
     assert ah1.write(expected, 0) == len(expected)
     assert ah2.write(expected, 0) == len(expected)
     assert bh1.write(expected, 0) == len(expected)
@@ -371,17 +372,22 @@ assert a1.connection is a and a2.connection is a
 assert a.transport is a_transport and a_transport._sock is a_socket
 a_handles = (bytes(ah1.file_id), bytes(ah2.file_id))
 b_id, b_handle_id = b1.session_id, bytes(bh1.file_id)
+c_id, c_handle_id = c1.session_id, bytes(ch1.file_id)
 
 
-def unchanged_b():
+def unchanged_peers():
     assert b.transport is b_transport and b_transport._sock is b_socket
     assert b_transport.connected and b.session_table[b_id] is b1
     assert b1.session_id == b_id and b1.encrypt_data
     assert bytes(bh1.file_id) == b_handle_id
+    assert c.transport is c_transport and c_transport._sock is c_socket
+    assert c_transport.connected and c.session_table[c_id] is c1
+    assert c1.session_id == c_id and c1.encrypt_data
+    assert bytes(ch1.file_id) == c_handle_id
 
 
-unchanged_b()
-print("two original A sessions and one original B session", flush=True)
+unchanged_peers()
+print("two original A sessions and separate original B and C sessions", flush=True)
 assert sys.stdin.readline() == "settled\n"
 deadline = time.monotonic() + 3
 while a_transport.connected and time.monotonic() < deadline:
@@ -401,20 +407,21 @@ else:
     raise AssertionError("fresh A login unexpectedly succeeded")
 fresh.disconnect()
 
-unchanged_b()
+unchanged_peers()
 assert bh1.read(0, len(expected)) == expected
+assert ch1.read(0, len(expected)) == expected
 if writable:
     new_bytes = b"B" * len(expected)
     assert bh1.write(new_bytes, 0) == len(expected)
     assert bh1.read(0, len(new_bytes)) == new_bytes
     assert ch1.read(0, len(new_bytes)) == new_bytes
-    ch1.close()
-    c1.disconnect()
-    c.disconnect()
-unchanged_b()
+unchanged_peers()
+ch1.close()
+c1.disconnect()
+c.disconnect()
 bh1.close()
 b1.disconnect()
 b.disconnect()
-print(("A original closed and fresh A denied; original B still writes; C remains read-only"
-       if writable else "A original closed and fresh A denied; original B still reads"), flush=True)
+print(("A original closed and fresh A denied; original B still writes; original C reads"
+       if writable else "A original closed and fresh A denied; original B and C still read"), flush=True)
 `
