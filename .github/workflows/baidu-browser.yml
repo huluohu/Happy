@@ -12,7 +12,7 @@ on:
       - 'internal/cloudstorage/browser_connection.go'
       - 'internal/server/regional_baidu*'
       - 'internal/server/regional_storage*.go'
-      - 'internal/server/regional_assets/workspace.js'
+      - 'internal/server/regional_assets/**'
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [owned-lifecycle, scheduled-upload, scheduled-upload-grant-loss, scheduled-pair]
+        fixture: [first-use, owned-lifecycle, scheduled-upload, scheduled-upload-grant-loss, scheduled-pair]
     env:
       GOTOOLCHAIN: local
       HAPPY_OWNED_BAIDU_MODE: ${{ matrix.fixture }}
@@ -75,7 +75,7 @@ jobs:
           SH
           chmod 700 "$launcher"
           case "$HAPPY_OWNED_BAIDU_MODE" in
-            owned-lifecycle|scheduled-upload|scheduled-upload-grant-loss|scheduled-pair) ;;
+            first-use|owned-lifecycle|scheduled-upload|scheduled-upload-grant-loss|scheduled-pair) ;;
             *) echo "Unsupported owned Baidu fixture" >&2; exit 2 ;;
           esac
           sh "scripts/interop/baidu/$HAPPY_OWNED_BAIDU_MODE.sh" "$launcher"

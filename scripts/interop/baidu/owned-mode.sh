@@ -11,7 +11,7 @@ case "$chromium" in /*) ;; *) echo "Use an absolute Chromium path" >&2; exit 2;;
 early=${HAPPY_TEST_BAIDU_EARLY_WRITE-} preset=${HAPPY_TEST_BAIDU_PRESET-}
 if [ "$mode" = scheduled-upload ]; then early=${early:-lost}; fi
 case "$mode:$early" in
-  owned-lifecycle:|owned-lifecycle:lost|owned-lifecycle:instant|scheduled-upload:lost|scheduled-upload:instant|scheduled-upload-grant-loss:*|scheduled-pair:*|two-way-fill:*) ;;
+  first-use:|owned-lifecycle:|owned-lifecycle:lost|owned-lifecycle:instant|scheduled-upload:lost|scheduled-upload:instant|scheduled-upload-grant-loss:*|scheduled-pair:*|two-way-fill:*) ;;
   *) echo "Unknown Baidu fixture mode or early-write option" >&2; exit 2;;
 esac
 # Consume names only, never values or shell syntax. Reserved test namespaces
@@ -20,6 +20,9 @@ exported=$(env | LC_ALL=C awk -F= '/^(HAPPY_TEST_[A-Z0-9_]+|HAPPY_REGIONAL_[A-Z0
 for name in $exported; do unset "$name"; done
 export HAPPY_REGIONAL_CHROMIUM="$chromium"
 case "$mode" in
+  first-use)
+    export HAPPY_TEST_BAIDU_DIRECTORY=1 HAPPY_TEST_BAIDU_SETUP_UI=1
+    export HAPPY_TEST_BAIDU_AUTH_TAB=1 HAPPY_TEST_BAIDU_AUTH_END=1;;
   owned-lifecycle) export HAPPY_TEST_BAIDU_LIFECYCLE=1;;
   scheduled-upload) export HAPPY_TEST_BAIDU_LIFECYCLE=1 HAPPY_TEST_BAIDU_TIMED_UPLOAD=1;;
   scheduled-upload-grant-loss)
