@@ -169,6 +169,66 @@ class Hub(unittest.TestCase):
                         expected.append("admitted")
                     self.assertEqual(seen, expected)
 
+    @patch.dict(os.environ, {}, clear=True)
+    def test_bad_policy_never_creates_compose_project_state(self):
+        docker = ["docker", "--host", LOCAL]
+        policy = b"owned malformed policy fixture"
+        for arch, image_id in IDS.items():
+            with self.subTest(arch=arch):
+                seen = []
+
+                def execute(argv, env, timeout):
+                    self.assertEqual(argv[:3], docker)
+                    op = argv[3:]
+                    if op[:2] in (["network", "ls"], ["volume", "ls"]):
+                        return b""
+                    if op[-3:] == ["config", "--format", "json"]:
+                        return b"{}"
+                    if op[:1] == ["buildx"]:
+                        return PAYLOAD if op[-1] == IMAGE else CHILDREN[arch]
+                    if op[:2] == ["image", "pull"]:
+                        return b""
+                    if op[:2] == ["image", "inspect"]:
+                        return json.dumps([image_id, [IMAGE], "10001:10001", "linux", arch,
+                                           ["/usr/local/bin/happy"], "https://github.com/huluohu/Happy",
+                                           "v1.2.3", "c"*40, None]).encode()
+                    if op[:1] == ["run"]:
+                        self.assertIn(app["EMPTY"], op)
+                        return b""
+                    self.fail(("unexpected Docker command before policy validation", op))
+
+                def launch(argv, **kwargs):
+                    self.assertEqual(argv[:4], [*docker, "run"],
+                                     "invalid policy got as far as a Compose project write")
+                    self.assertEqual(argv[argv.index("--network")+1], "none")
+                    self.assertEqual(argv[argv.index("--pull")+1], "never")
+                    self.assertEqual(argv[argv.index("--user")+1], "10001:10001")
+                    for flag in ("--rm", "--read-only", "--no-healthcheck", "--tmpfs"):
+                        self.assertIn(flag, argv)
+                    for flag in ("--mount", "--volume", "-v"):
+                        self.assertNotIn(flag, argv)
+                    self.assertIn(IMAGE, argv)
+                    self.assertEqual(argv[argv.index("--platform")+1], "linux/" + arch)
+                    self.assertEqual(kwargs["input"], policy)
+                    self.assertIn(hashlib.sha256(policy).hexdigest(), argv)
+                    seen.append("policy")
+                    raise subprocess.CalledProcessError(1, argv, stderr=b"private fixture detail")
+
+                with tempfile.TemporaryDirectory() as tmp, \
+                     patch.dict(app["install"].__globals__, {"empty_media": lambda *_: None,
+                         "check_management_port": lambda: None, "render": lambda *_: None,
+                         "private_file": lambda *_: policy}), \
+                     patch.dict(app["storage"], {"docker_connection": lambda _: (docker, {})}), \
+                     patch.dict(app["fresh"], {"verify": lambda *_a, **_kw: LOCAL + " engine disk:1:2"}), \
+                     patch.dict(app["ca"], {"inputs": lambda *_: hashlib.sha256(policy).hexdigest()+" "+"b"*64}), \
+                     patch.object(Path, "read_text", return_value="owned fixture"), \
+                     patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                     patch("subprocess.run", launch):
+                    with self.assertRaisesRegex(ValueError, "^initial_password_policy_unavailable$"):
+                        app["install"](IMAGE, arch, PROJECT, MEDIA, "v1.2.3", Path(tmp), True, execute)
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertEqual(seen, ["policy"])
+
     def test_empty_directory_checked_without_creating_anything(self):
         with tempfile.TemporaryDirectory() as tmp:
             info = os.stat(tmp)
@@ -697,10 +757,21 @@ class Hub(unittest.TestCase):
         held_config = []
         real_run = subprocess.run
         compose_parser = os.environ.get('HAPPY_COMPOSE_PARSER')
+        policy_checked = False
+
         def launch(argv, **kwargs):
-            nonlocal stock_hash
+            nonlocal stock_hash, policy_checked
             self.assertFalse(checking, "status readback cannot create a one-off container")
+            if argv[:4] == ["docker", "--host", LOCAL, "run"]:
+                self.assertFalse(policy_checked)
+                self.assertEqual(events, ["pull", "disk"])
+                self.assertIn(app["POLICY_CHECK"], argv)
+                self.assertEqual(kwargs["input"], b"fixture:password-policy.json")
+                self.assertEqual(argv[-1], hashlib.sha256(kwargs["input"]).hexdigest())
+                policy_checked = True
+                return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}\n')
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
+            self.assertTrue(policy_checked, "password policy must pass before any project write")
             if argv[4:10] == ["--project-directory", str(ROOT), "-p", PROJECT, "-f", "-"]:
                 payload = kwargs["input"]
                 self.assertTrue(kwargs["check"])

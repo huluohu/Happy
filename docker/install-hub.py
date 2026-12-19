@@ -46,6 +46,18 @@ test "${actual%% *}" = "$1"
 ln -T -- "$tmp" /var/lib/happy/password-policy.json
 """
 
+POLICY_CHECK = r"""
+set -eu
+umask 077
+scratch=$(mktemp -d /tmp/happy-policy.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+file="$scratch/password-policy.json"
+head -c 4194305 > "$file"
+actual=$(sha256sum < "$file")
+test "${actual%% *}" = "$1"
+/usr/local/bin/happy password-policy-check --file "$file"
+"""
+
 
 def selection(image, arch, project, media):
     repository = image.removeprefix("docker.io/").partition("@")[0]
@@ -62,6 +74,10 @@ def selection(image, arch, project, media):
 
 
 class HostMediaUnreadable(PermissionError):
+    pass
+
+
+class InitialPasswordPolicyUnavailable(ValueError):
     pass
 
 
@@ -779,6 +795,18 @@ def install(reference, arch, project, media, version, private, apply, execute=st
          "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
          "--entrypoint", "/bin/sh", reference, "-c", EMPTY, "--", media_id)
 
+    # The image's own validator sees exactly the bytes we would later import.
+    # This one-off container has no app/file mounts and receives no TLS material.
+    try:
+        subprocess.run([*docker, "run", "--rm", "-i", "--pull", "never", "--network", "none", "--read-only",
+                        "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--no-healthcheck",
+                        "--user", "10001:10001", "--platform", "linux/" + arch, "--log-driver", "none",
+                        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777",
+                        "--entrypoint", "/bin/sh", reference, "-c", POLICY_CHECK, "--", policy_sha],
+                       input=policy, env=env, capture_output=True, timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise InitialPasswordPolicyUnavailable("initial_password_policy_unavailable") from None
+
     # Compose run does not universally accept --pull. Recheck the actual
     # service's pull_policy: never, absence of build and local ID before each run.
     def verify(phase, proof):
@@ -919,6 +947,9 @@ def main():
     except ResumePostCreatePort:
         sys.exit("Management port became unavailable after container creation. Freeing it is not enough to resume. "
                  "Do not replay resume or apply. Keep both storage roots and all receipts.")
+    except InitialPasswordPolicyUnavailable:
+        sys.exit("Cannot validate password-policy.json with the selected image. No Happy application volume "
+                 "or install receipt was created. Check the policy before retrying installation.")
     except HostMediaUnreadable:
         sys.exit("Cannot read the file directory on the host. Docker access alone is not enough. "
                  "Use an authorized local account that can inspect the directory and its own private inputs. "
