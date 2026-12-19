@@ -21,7 +21,7 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def bundle(arch="amd64", fault=None):
+def bundle(arch="amd64", fault=None, *, restart=False, profile_overrides=None):
     cpu = 62 if arch == "amd64" else 183
     def elf(machine):
         return b"\x7fELF\x02\x01\x01" + bytes(11) + machine.to_bytes(2, "little") + bytes(44)
@@ -36,6 +36,14 @@ def bundle(arch="amd64", fault=None):
                             mode=0o755 if name in ("happy", "happy-native") else 0o644))
     doc = dict(format="happy-native-linux-v1", adapterABI=2 if fault == "abi" else 1,
                arch=arch, os="linux", sourceCommit="a"*40, sourceTree="b"*40, files=members)
+    if restart:
+        doc.update(format="happy-native-linux-v2", adapterABI=2, releaseSequence=1,
+                   releaseId="candidate-v2-"+doc["sourceCommit"], cliProfile="happy-native-restart-v2",
+                   cgoEnabled=False, isa="v1" if arch == "amd64" else "v8.0",
+                   goVersion="go"+Path(__file__).resolve().parents[1].joinpath(".go-version").read_text().strip(),
+                   stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)],
+                   stateWriteCeiling=36, upgradeFrom=[])
+        doc.update(profile_overrides or {})
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as out:
         for row in members + [dict(path="manifest.json", mode=0o644)]:
@@ -179,12 +187,13 @@ class Receive(unittest.TestCase):
         self.assertFalse(list(self.dest.iterdir()))
 
 
-    def release_assets(self, arch="amd64", fault=None):
-        data, self.helper = bundle(arch)
-        tag = "v1.2.3"
+    def release_assets(self, arch="amd64", fault=None, *, restart=False, release_restart=False,
+                       profile_overrides=None):
+        data, self.helper = bundle(arch, restart=restart, profile_overrides=profile_overrides)
+        tag = "v0.1.2" if release_restart else "v1.2.3"
         rows, products = [], {}
         for candidate in ("amd64", "arm64"):
-            archive, helper = (data, self.helper) if candidate == arch else bundle(candidate)
+            archive, helper = (data, self.helper) if candidate == arch else bundle(candidate, restart=restart)
             name = f"happy-native-{tag}-linux-{candidate}.tar.gz"
             with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
                 products[candidate] = sha(tar.extractfile("happy").read())
@@ -204,6 +213,9 @@ class Receive(unittest.TestCase):
         doc = dict(version=tag, mode="release" if fault != "preview" else "dry-run",
                    sourceCommit=commit, sourceTree=tree, files=files, products=products,
                    linuxInstallerHelpers=review)
+        if release_restart:
+            doc.update(linuxSystemd="fresh-install-and-same-release-restart",
+                       releaseScope="linux-openwrt-docker" if fault != "wrong-scope" else "full")
         metadata = self.root / "release.json"
         metadata.write_text(json.dumps(doc))
         pins = dict(files, **{"release.json":sha(metadata.read_bytes())})
@@ -253,6 +265,45 @@ class Receive(unittest.TestCase):
                 self.assertTrue(os.path.samestat(original, target.stat()))
                 target.unlink()
                 self.path.unlink()
+
+    def test_three_platform_release_receiver_stages_fresh_only_restart_and_reads_back(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                args = self.release_assets(arch, restart=True, release_restart=True)
+                args += ["--attempt-id", "c"*64]
+                first = self.release_command(args)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertEqual(json.loads(first.stdout)["status"], "helper_staged_not_executed")
+                binary = self.dest / "happy-native"
+                self.assertEqual(binary.read_bytes(), self.helper)
+                self.assertEqual(binary.stat().st_mode & 0o7777, 0o500)
+                self.assertEqual(list(self.dest.iterdir()), [binary])
+                self.assertEqual(self.release_command(args).returncode, 1)
+                again = self.release_command(["check-staged-release", *args[1:]])
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual(json.loads(again.stdout)["status"], "staged_helper_verified_not_executed")
+                binary.unlink()
+
+    def test_restart_release_cannot_substitute_other_profiles(self):
+        for restart, release_restart, fault, profile in (
+            (True, False, None, None),  # ABI2 package in an ordinary ABI1 release.
+            (False, True, None, None),  # ABI1 package under the ABI2 release declaration.
+            (True, True, "wrong-scope", None),
+            (True, True, None, {"cliProfile": "happy-native-restart-https-v2"}),
+            (True, True, None, {"upgradeFrom": ["other-release"]}),
+            (True, True, None, {"releaseSequence": True}),
+        ):
+            with self.subTest(restart=restart, release_restart=release_restart, fault=fault, profile=profile):
+                args = self.release_assets(restart=restart, release_restart=release_restart,
+                                           fault=fault, profile_overrides=profile)
+                self.assertEqual(self.release_command(args).returncode, 1)
+                self.assertFalse(list(self.dest.iterdir()))
+        data, helper = bundle(restart=True)
+        self.path.write_bytes(data)
+        self.helper = helper
+        self.run_cli(["--arch", "amd64", "--bundle", str(self.path), "--directory", str(self.dest),
+                      "--bundle-sha256", sha(data), "--helper-sha256", sha(helper)], 1)
+        self.assertFalse(list(self.dest.iterdir()))
 
     def test_formal_release_receipt_readback_binds_original_attempt_inode(self):
         import stat

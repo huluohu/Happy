@@ -119,6 +119,19 @@ def linux_payload(outer, inventory, records):
             need(file_digest(stream, "sha256").hexdigest() == entry["sha256"], "native payload content differs")
 
 
+def plain_restart_manifest(doc, source, arch, go_version):
+    # Shared with the formal Release receiver. This is the loopback HTTP
+    # build for fresh installation and same-release restart, not another
+    # ABI2 profile or an archive with an upgrade relation.
+    return dict(format="happy-native-linux-v2", adapterABI=2, releaseSequence=1,
+                releaseId="candidate-v2-"+source[0], cliProfile="happy-native-restart-v2",
+                sourceCommit=source[0], sourceTree=source[1], os="linux", arch=arch,
+                cgoEnabled=False, isa="v1" if arch == "amd64" else "v8.0",
+                goVersion=go_version,
+                stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)],
+                stateWriteCeiling=36, files=doc["files"], upgradeFrom=[])
+
+
 def linux_programs(outer, doc, row, wanted):
     arch = row["architecture"]
     binary(outer, "happy", arch, wanted)

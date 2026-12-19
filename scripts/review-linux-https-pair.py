@@ -63,10 +63,13 @@ def inspect(path, source, arch, row, https, *, plain_restart=False):
                         files=doc["files"], upgradeFrom=[])
         if https or plain_restart:
             require(sha256(raw).hexdigest() == row["manifestSHA256"], "Different candidate manifest")
-            variant = "-https" if https else ""
-            expected.update(format=f"happy-native-linux{variant}-v2", adapterABI=2,
-                            cliProfile=f"happy-native-restart{variant}-v2",
-                            releaseId=f"candidate{variant}-v2-" + source["sourceCommit"],
+        if plain_restart:
+            expected = cohort["plain_restart_manifest"](
+                doc, (source["sourceCommit"], source["sourceTree"]), arch, expected["goVersion"])
+        if https:
+            expected.update(format="happy-native-linux-https-v2", adapterABI=2,
+                            cliProfile="happy-native-restart-https-v2",
+                            releaseId="candidate-https-v2-" + source["sourceCommit"],
                             stateReadSchemas=[*range(1, 13), *range(16, 29), *range(31, 37)],
                             stateWriteCeiling=36)
         require(canonical(doc) == canonical(expected), "Different native profile")

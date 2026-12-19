@@ -63,7 +63,8 @@ class Regular(tarfile.TarInfo):
         return info
 
 
-def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, source=None, product_pin=None):
+def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *,
+                source=None, product_pin=None, release_restart=False):
     need(arch in ("amd64", "arm64") and check["H"].fullmatch(archive_pin)
          and check["H"].fullmatch(helper_pin) and archive_pin != helper_pin, "two separate pins required")
     need(hashlib.file_digest(stream, "sha256").hexdigest() == archive_pin, "different archive")
@@ -78,11 +79,20 @@ def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *, sour
         need(1024 <= len(end) <= 10240 and not end.strip(b"\0"), "invalid USTAR end")
         with check["select"](outer, "manifest.json", 256 << 10) as f:
             doc = check["obj"](f.read())
-        need(outer.getmember("manifest.json").mode == 0o644 and doc["format"] == "happy-native-linux-v1"
-             and type(doc["adapterABI"]) is int and doc["adapterABI"] == 1
+        need(outer.getmember("manifest.json").mode == 0o644
              and doc["os"] == "linux" and doc["arch"] == arch
              and check["REV"].fullmatch(doc["sourceCommit"]) and check["REV"].fullmatch(doc["sourceTree"]),
-             "expected matching native Linux ABI1 manifest")
+             "expected matching native Linux manifest")
+        if release_restart:
+            need(source is not None and product_pin is not None, "expected sealed Release inputs")
+            go_version = "go" + (Path(__file__).resolve().parents[1] / ".go-version").read_text().strip()
+            expected = check["plain_restart_manifest"](doc, source, arch, go_version)
+            need(json.dumps(doc, sort_keys=True, allow_nan=False) ==
+                 json.dumps(expected, sort_keys=True, allow_nan=False), "different fresh-only restart profile")
+        else:
+            need(doc["format"] == "happy-native-linux-v1"
+                 and type(doc["adapterABI"]) is int and doc["adapterABI"] == 1,
+                 "expected matching native Linux ABI1 manifest")
         if source is not None:
             need((doc["sourceCommit"], doc["sourceTree"]) == source, "release source differs")
         product, = (item["sha256"] for item in doc["files"] if item["path"] == "happy")
@@ -280,6 +290,11 @@ def receive_release(args, *, existing=False):
         source = (doc["sourceCommit"], doc["sourceTree"])
         need(doc["version"] == args.version and doc["mode"] == "release"
              and all(check["REV"].fullmatch(x) for x in source), "not the selected formal Release")
+        release_restart = "linuxSystemd" in doc
+        if release_restart:
+            need(doc.get("releaseScope") == "linux-openwrt-docker"
+                 and doc["linuxSystemd"] == "fresh-install-and-same-release-restart",
+                 "unknown Linux systemd Release profile")
         products = doc["products"]
         need(type(products) is dict and set(products) == {"amd64", "arm64"}
              and all(isinstance(p, str) and pin.fullmatch(p) and p != "0"*64 for p in products.values())
@@ -311,7 +326,8 @@ def receive_release(args, *, existing=False):
 
         approved = SimpleNamespace(arch=args.arch, bundle=root/name, directory=args.directory,
                                   bundle_sha256=entries[name], helper_sha256=args.helper_sha256,
-                                   source=source, product_pin=products[args.arch])
+                                  source=source, product_pin=products[args.arch],
+                                  release_restart=release_restart)
         attempt = None if attempt_id is None else (
             attempt_id, args.version, args.arch, args.release_checksums_sha256,
             entries[name], args.helper_sha256, *source)
@@ -354,7 +370,7 @@ def receive(args, *, review_guard=None, attempt=None, existing=False):
                  and os.path.samestat(info, os.stat(NAME, dir_fd=dest, follow_symlinks=False))
                  and os.getxattr(staged, RELEASE_ATTEMPT_XATTR) == mark, "not the original staged helper")
         with os.fdopen(os.dup(source), "rb") as stream:
-            extra = {k: getattr(args, k) for k in ("source", "product_pin") if hasattr(args, k)}
+            extra = {k: getattr(args, k) for k in ("source", "product_pin", "release_restart") if hasattr(args, k)}
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256, **extra)
 
         def recheck():

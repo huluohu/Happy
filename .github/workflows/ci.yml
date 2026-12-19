@@ -40,6 +40,7 @@ jobs:
         run: |
           python3 -IBS scripts/test-release-downloads.py RetryContract NASPlan
           python3 -IBS scripts/test-release-preview.py
+          python3 -IBS scripts/test-receive-native-helper.py
           GITHUB_ACTOR='github-actions[bot]' GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=huluohu/Happy \
             GITHUB_REF=refs/tags/v0.1.0 DEFAULT_BRANCH=main NEW_RELEASE_TAG=true GH_TOKEN='' GH_PROMPT_DISABLED=1 \
             python3 -IBS scripts/test-release-downloads.py Release.test_existing_or_manual_tag_refused

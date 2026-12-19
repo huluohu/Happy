@@ -48,6 +48,11 @@ automatic Actions preview both have `approved: false`; neither that value nor
 the hash inside the download replaces independent approval. If approval is
 missing or a digest differs, stop rather than extracting or running the helper.
 
+For the first Docker/Linux/OpenWrt release, the Linux systemd bundles are
+fresh-install and same-release restart only (ABI 2). Use the same
+`from-release` command below; do not use these bundles to replace or
+upgrade an existing installation.
+
 On the receiving Linux machine, use a trusted checkout of the matching
 source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
 Set `PRIVATE_DIR` to an absolute path to an existing empty, exclusive 0700
