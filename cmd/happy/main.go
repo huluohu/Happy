@@ -209,7 +209,7 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 		return runBaiduJournal(os.Args[2:], os.Stdout)
 	}
 	if slices.Contains(os.Args[1:], baiduJournalCommand) {
-		return fmt.Errorf("baidu_upload_journal_expected_fingerprint")
+		return errBaiduJournalUsage
 	}
 	if len(os.Args) > 1 && os.Args[1] == oneDrivePairJournalCommand {
 		return runOneDrivePairJournal(os.Args[2:], os.Stdout)

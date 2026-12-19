@@ -122,3 +122,39 @@ func TestBaiduJournalCLIConcurrentInitHasOneReceipt(t *testing.T) {
 		t.Fatalf("wanted one successful receipt, got %d", successes)
 	}
 }
+
+func TestBaiduJournalCLIHelpDoesNotInitialize(t *testing.T) {
+	var out bytes.Buffer
+	if err := runBaiduJournal([]string{"--help"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, help := range []string{"--init-new", "--fingerprint", "empty", "Do not remove an existing marker"} {
+		if !strings.Contains(out.String(), help) {
+			t.Fatalf("missing help text %q", help)
+		}
+	}
+}
+
+func TestBaiduJournalCLISetupFailureIsNotAnUploadAttempt(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	historic := filepath.Join(root, "historic")
+	if err := os.Mkdir(historic, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(historic, "previous"), []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(root, "missing"): "existing private directory",
+		historic:                       "journal directory is not empty",
+	} {
+		var out bytes.Buffer
+		e := runBaiduJournal([]string{"--init-new", path}, &out)
+		if e == nil || !strings.Contains(e.Error(), want) || strings.Contains(e.Error(), "prior durable attempt") || out.Len() != 0 {
+			t.Fatalf("expected no receipt and an actionable setup error %q, got %v", want, e)
+		}
+	}
+}
