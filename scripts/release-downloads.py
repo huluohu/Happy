@@ -765,9 +765,10 @@ def distribution_links(identity, final):
             "Expected an OCI index digest and a signed feed digest")
     image = f"docker.io/{hub}@{oci}"
     github = "https://github.com/huluohu/Happy"
-    guide = f"{github}/blob/{revision}/docs/docker-hub-install.md"
+    readme = f"{github}/blob/{revision}/README.md"
+    guide = f"{readme}#docker-快速启动"
     source_archive = f"{github}/archive/{revision}.tar.gz"
-    linux_guide = f"{github}/blob/{revision}/docs/native-operator-guide.md"
+    linux_guide = f"{readme}#linux-原生快速启动"
     openwrt_guide = f"{github}/blob/{revision}/packaging/native/openwrt-procd/README.md#为一台设备准备软件源"
     commit = os.environ.get("PLANNED_FEED_COMMIT", "")
     require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit != "0"*40, "Missing planned OpenWrt feed commit")

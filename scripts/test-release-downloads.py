@@ -1876,10 +1876,10 @@ class DraftResume(unittest.TestCase):
         draft = self.state["body"]
         revision = self.identity["sourceCommit"]
         github = "https://github.com/huluohu/Happy"
-        self.assertIn(f"[first-install guide]({github}/blob/{revision}/docs/docker-hub-install.md)", draft)
+        self.assertIn(f"[first-install guide]({github}/blob/{revision}/README.md#docker-快速启动)", draft)
         self.assertIn(f"[source archive for this build]({github}/archive/{revision}.tar.gz)", draft)
         self.assertIn(f"Use version `{self.tag}`", draft)
-        self.assertIn(f"[portable and systemd installation]({github}/blob/{revision}/docs/native-operator-guide.md)", draft)
+        self.assertIn(f"[portable and systemd installation]({github}/blob/{revision}/README.md#linux-原生快速启动)", draft)
         self.assertIn(f"[OpenWrt software source setup]({github}/blob/{revision}/packaging/native/openwrt-procd/README.md#为一台设备准备软件源)", draft)
         self.assertIn("Verify the operator keys independently before installing.", draft)
         self.assertIn("docker pull docker.io/"+self.env["HUB"]+"@"+self.env["OCI"], draft)
