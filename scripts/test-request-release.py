@@ -17,6 +17,7 @@ class ReleaseRequest(TestCase):
         self.refs = []
         self.main = COMMIT
         self.relation = {}
+        self.dispatch_receipt = {"workflow_run_id": 690012}
 
     def api(self, method, endpoint, body=None):
         self.calls.append((method, endpoint, body))
@@ -31,11 +32,11 @@ class ReleaseRequest(TestCase):
             self.refs.append(entry)
             return entry
         if endpoint == REPO+"/actions/workflows/release.yml/dispatches":
-            return None
+            return self.dispatch_receipt
         self.fail(endpoint)
 
     def test_verified_version_is_tagged_once_and_dispatched(self):
-        self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "dispatched")
+        self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "dispatched https://github.com/huluohu/Happy/actions/runs/690012")
         self.assertEqual([x for x in self.calls if x[0] == "POST"], [
             ("POST", REPO+"/git/refs", {"ref":"refs/tags/v0.1.0", "sha":COMMIT}),
             ("POST", REPO+"/actions/workflows/release.yml/dispatches",
@@ -57,7 +58,7 @@ class ReleaseRequest(TestCase):
         self.main = "b"*40
         self.relation = dict(status="ahead", behind_by=0,
                              base_commit={"sha":COMMIT}, merge_base_commit={"sha":COMMIT})
-        self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "dispatched")
+        self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "dispatched https://github.com/huluohu/Happy/actions/runs/690012")
         tagged = next(row[2] for row in self.calls if row[0] == "POST" and row[1].endswith("/git/refs"))
         self.assertEqual(tagged, {"ref":"refs/tags/v0.1.0", "sha":COMMIT})
 
@@ -67,6 +68,14 @@ class ReleaseRequest(TestCase):
                              base_commit={"sha":COMMIT}, merge_base_commit={"sha":"a"*40})
         self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "not-eligible")
         self.assertFalse(any(x[0] == "POST" for x in self.calls))
+
+    def test_missing_dispatch_receipt_does_not_claim_success_or_repeat_writes(self):
+        self.dispatch_receipt = None
+        with self.assertRaisesRegex(ValueError, "no Actions run receipt"):
+            request(self.run, COMMIT, "v0.1.0", self.api)
+        self.assertEqual(len(self.refs), 1)
+        self.assertEqual([route for method, route, _ in self.calls if method == "POST"],
+                         [REPO+"/git/refs", REPO+"/actions/workflows/release.yml/dispatches"])
 
     def test_existing_other_commit_is_never_moved(self):
         self.refs = [{"ref":"refs/tags/v0.1.0","object":{"type":"commit","sha":"a"*40}}]

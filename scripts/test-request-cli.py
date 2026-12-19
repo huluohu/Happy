@@ -16,6 +16,10 @@ MOCK = '''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
+api_version = None
+if len(a) >= 3 and a[1] == "--header":
+    api_version = a.pop(2)
+    a.pop(1)
 if len(a) == 2:
     method, route, body = "GET", a[1], None
 else:
@@ -35,7 +39,8 @@ elif route.endswith("/git/refs"):
     out={}
 elif route.endswith("/actions/workflows/release.yml/dispatches"):
     assert body["ref"] == "v0.1.0" and body["inputs"]["automated"] == "true"
-    sys.exit(0)
+    assert api_version == "X-GitHub-Api-Version: 2026-03-10"
+    out={"workflow_run_id":690012,"html_url":"https://github.com/huluohu/Happy/actions/runs/690012"}
 else:
     raise AssertionError(route)
 print(json.dumps(out))
@@ -65,7 +70,7 @@ class CLI(TestCase):
 
     def test_explicit_release_subject_creates_and_dispatches(self):
         out, calls = self.run_cli("Release v0.1.0\n\nReviewed source")
-        self.assertEqual(out, "Release v0.1.0 dispatched")
+        self.assertEqual(out, "Release v0.1.0 dispatched https://github.com/huluohu/Happy/actions/runs/690012")
         self.assertEqual([row[1].rsplit("/",1)[-1] for row in calls if row[0]=="POST"], ["refs","dispatches"])
 
     def test_release_without_configured_hub_destination_never_creates_tag(self):

@@ -7,6 +7,7 @@ import runpy
 import subprocess
 
 REPO = "repos/huluohu/Happy"
+DISPATCH = REPO+"/actions/workflows/release.yml/dispatches"
 ID = 1443073202
 VERSION = re.compile(r"v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})")
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -58,17 +59,25 @@ def request(run, request_sha, version, api):
     created = [x for x in api("GET", lookup) if x.get("ref") == ref]
     if len(created) != 1 or not matches_commit(created[0], request_sha):
         raise ValueError("Tag read-back does not match the requested commit")
-    api("POST", REPO+"/actions/workflows/release.yml/dispatches", {
+    receipt = api("POST", DISPATCH, {
         "ref":version, "inputs":{"version":version,"automated":"true"},
     })
-    return "dispatched"
+    run_id = receipt.get("workflow_run_id") if isinstance(receipt, dict) else None
+    if type(run_id) is not int or run_id <= 0:
+        raise ValueError("Tag created but dispatch returned no Actions run receipt; verify the run before retrying")
+    return f"dispatched https://github.com/huluohu/Happy/actions/runs/{run_id}"
 
 def gh(method, endpoint, body=None):
-    command = ["gh", "api", endpoint]
+    command = ["gh", "api"]
     data = None
     if method == "POST":
-        command = ["gh", "api", "--method", "POST", endpoint, "--input", "-"]
+        if endpoint == DISPATCH:
+            # This API version returns the created run instead of an empty 204.
+            command += ["--header", "X-GitHub-Api-Version: 2026-03-10"]
+        command += ["--method", "POST", endpoint, "--input", "-"]
         data = json.dumps(body).encode()
+    else:
+        command.append(endpoint)
     result = subprocess.run(command, input=data, stdout=subprocess.PIPE, check=True, timeout=30)
     return json.loads(result.stdout) if result.stdout.strip() else None
 
