@@ -89,6 +89,31 @@ def formatted(template, record):
 
 
 class Review(unittest.TestCase):
+    def test_preflight_and_apply_failures_have_different_recovery_advice(self):
+        cli = runpy.run_path(str(ROOT / 'docker/upgrade-hub.py'))['main']
+        argv = ['upgrade-hub.py', '--source-container', CID, '--project', PROJECT,
+                '--arch', 'amd64', '--storage-dir', '/media', '--private-dir', '/private',
+                '--private-parent', '/backup', '--source', *release(1, 'amd64')[0],
+                '--target', *release(2, 'amd64')[0]]
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                def fail(args):
+                    self.assertIs(args.apply, apply)
+                    raise ValueError('synthetic failure detail')
+                with patch('sys.argv', argv + (['--apply'] if apply else [])), \
+                        patch.dict(cli.__globals__, upgrade=fail), patch.object(os, 'umask'), \
+                        self.assertRaises(SystemExit) as failure:
+                    cli()
+                message = str(failure.exception)
+                self.assertNotIn('synthetic failure detail', message)
+                if apply:
+                    self.assertIn('do not retry or reinitialize', message)
+                    self.assertNotIn('rerun without --apply', message)
+                else:
+                    self.assertIn('Read-only Hub upgrade check failed', message)
+                    self.assertIn('rerun without --apply', message)
+                    self.assertNotIn('do not retry or reinitialize', message)
+
     def test_anchored_tls_substitution_is_refused_before_read(self):
         with tempfile.TemporaryDirectory() as scratch:
             private = Path(scratch)

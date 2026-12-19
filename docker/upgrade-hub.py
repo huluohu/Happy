@@ -314,6 +314,9 @@ def main():
         print(json.dumps(upgrade(args)))
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
             subprocess.SubprocessError):
+        if not args.apply:
+            sys.exit('Read-only Hub upgrade check failed. Verify both exact images are present locally and '
+                     'check the original project, storage path and installation receipt; rerun without --apply.')
         sys.exit('Hub upgrade incomplete. Keep both roots, backup and receipts. Inspect state; do not retry or reinitialize.')
 
 
