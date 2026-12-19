@@ -724,7 +724,14 @@ func TestHTTPTransferAPIApprovalAuthority(t *testing.T) {
 	for _, change := range []string{"expired", "cancelled", "config", "session"} {
 		t.Run(change, func(t *testing.T) {
 			g, p := credentialGateway(t)
-			s := Spec{Name: "approval", Kind: "http", Listen: freeAddress(t), Target: freeAddress(t), HTTPTransfer: transferPolicyFixture()}
+			// Keep the target bound while choosing the frontend address so the
+			// kernel cannot hand both endpoints the same ephemeral port.
+			target, e := net.Listen("tcp4", "127.0.0.1:0")
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer target.Close()
+			s := Spec{Name: "approval", Kind: "http", Listen: freeAddress(t), Target: target.Addr().String(), HTTPTransfer: transferPolicyFixture()}
 			plan, e := g.Preview(p, s)
 			if e != nil {
 				t.Fatal(e)
