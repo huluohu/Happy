@@ -1440,7 +1440,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		quark.attach(t, s)
 	}
 	maps := "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
-	cmd := exec.Command(bin, "--no-proxy-server", "--disable-background-networking", "--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir="+profile, "--host-resolver-rules="+maps, "--ignore-certificate-errors-spki-list="+pins, "about:blank")
+	// These disposable profiles cannot complete a browser first-run dialog.
+	cmd := exec.Command(bin, "--no-first-run", "--no-proxy-server", "--disable-background-networking", "--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir="+profile, "--host-resolver-rules="+maps, "--ignore-certificate-errors-spki-list="+pins, "about:blank")
 	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+filepath.Join(profile, "cache"))
 	log, e := os.Create(filepath.Join(profile, "chromium.log"))
 	if e != nil {
