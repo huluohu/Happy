@@ -236,6 +236,8 @@ func TestBaiduPriorAttemptRequiresOriginalCustodyAndCanonicalRecord(t *testing.T
 
 func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 	const denied = `{"errno":-6}`
+	const expired = `{"errno":20016}`
+	const invalid = `{"errno":20017}`
 	const name, body = "pending.txt", "pending"
 	for _, tc := range []struct {
 		name, stage, reply string
@@ -244,6 +246,9 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 		{"precreate denied", "precreate", denied, false},
 		{"create denied", "create", denied, false},
 		{"late create denial", "create", denied, true},
+		{"expired precreate", "precreate", expired, false},
+		{"invalid create", "create", invalid, false},
+		{"late expired create", "create", expired, true},
 		{"lost create receipt", "create", "", false},
 		{"temporary failure", "precreate", `{"errno":-1}`, false},
 		{"malformed denial", "create", `{"errno":-6,"errno":0}`, false},
@@ -337,13 +342,14 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 				return job.UploadMissing(t.Context(), []BaiduCompareFile{{Name: name, Data: []byte(body)}}, func() bool { return true }, func(context.Context) error { return nil })
 			}
 			out, err := run()
+			rejected := tc.reply == denied || tc.reply == expired || tc.reply == invalid
 			want := []string{"precreate"}
 			if tc.stage == "create" {
 				want = append(want, "create")
 			}
 			if !terminal || !slices.Equal(writes, want) || out != (BaiduScheduledUploadRound{CheckName: name}) ||
-				!errors.Is(err, ErrBaiduScheduledWrite) || (tc.reply == denied && !errors.Is(err, ErrBaiduUploadUncertain)) ||
-				errors.Is(err, ErrBaiduGrant) != (tc.reply == denied) {
+				!errors.Is(err, ErrBaiduScheduledWrite) || (rejected && !errors.Is(err, ErrBaiduUploadUncertain)) ||
+				errors.Is(err, ErrBaiduGrant) != rejected {
 				t.Fatalf("missing exact uncertainty or authorization decision: writes=%v result=%+v err=%v", writes, out, err)
 			}
 			st := c.Status("owner")
@@ -352,7 +358,7 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 				if !st.Connected || st.BaiduGrantID != replacement.baiduDirectoryGrant || next.Err() != nil {
 					t.Fatal("retired new authorization")
 				}
-			case tc.reply == denied:
+			case rejected:
 				if st.Connected || st.BaiduGrantID != "" || source.Context().Err() == nil {
 					t.Fatal("rejected grant still connected")
 				}
@@ -361,7 +367,7 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 					t.Fatal("ambiguous response cleared approval")
 				}
 			}
-			if tc.reply == denied {
+			if rejected {
 				if retry, e := run(); !errors.Is(e, ErrScope) || retry != (BaiduScheduledUploadRound{}) {
 					t.Fatal("rejected job remained usable")
 				}

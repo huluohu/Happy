@@ -36,6 +36,7 @@ type baiduOwnedPairProvider struct {
 	coldComparison                                                    bool
 	compareOnly                                                       bool
 	expireCompare                                                     atomic.Bool
+	listFailure                                                       atomic.Int32
 	outbound                                                          string
 	flipAfterAdmission                                                atomic.Bool
 	createBarrier                                                     *baiduCreateBarrier
@@ -103,6 +104,10 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 				case <-time.After(5 * time.Second):
 					return nil, false
 				}
+			}
+			if code := p.listFailure.Swap(0); code != 0 {
+				response = fmt.Sprintf(`{"errno":%d}`, code)
+				break
 			}
 			if p.expireCompare.Swap(false) {
 				response = `{"errno":-6}`

@@ -40,6 +40,20 @@ func (*BaiduApprovedCatalog) Features() Features {
 func (*BaiduApprovedCatalog) String() string     { return "[Baidu catalog settings redacted]" }
 func (c *BaiduApprovedCatalog) GoString() string { return c.String() }
 
+// baiduGrantRejected recognizes documented XPan authorization failures.
+// Rate limits, missing files and unparseable replies do not retire a grant.
+func baiduGrantRejected(errno *int) bool {
+	if errno == nil {
+		return false
+	}
+	switch *errno {
+	case -6, 20016, 20017, 31045:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *BaiduApprovedCatalog) List(ctx context.Context) (Catalog, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return Catalog{}, ErrInvalid
@@ -75,7 +89,7 @@ func (c *BaiduApprovedCatalog) List(ctx context.Context) (Catalog, error) {
 		if e = readJSON(resp, &rows); e != nil {
 			return Catalog{}, e
 		}
-		if rows.Status != nil && *rows.Status == -6 {
+		if baiduGrantRejected(rows.Status) {
 			return Catalog{}, ErrBaiduGrant
 		}
 		if rows.Status == nil || *rows.Status != 0 || rows.List == nil || len(rows.List) > maxPageItems {

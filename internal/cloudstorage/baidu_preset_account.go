@@ -151,7 +151,7 @@ func (c *BaiduApprovedCatalog) baiduAccountBinding(call context.Context, app str
 	}
 	// Match the directory roster and metadata paths. An unavailable UK
 	// does not by itself mean the grant has been rejected.
-	if *out.Errno == -6 {
+	if baiduGrantRejected(out.Errno) {
 		return "", ErrBaiduGrant
 	}
 	if *out.Errno != 0 || out.UK <= 0 {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -106,6 +107,11 @@ func AssembleReadArchive(ctx context.Context, r BinaryReader, selected []Entry) 
 		return BrowserArchive{}, ErrInvalid
 	}
 	catalog, err := r.List(ctx)
+	if errors.Is(err, ErrBaiduGrant) {
+		// Preserve explicit authorization loss so the caller can retire
+		// exactly this lease, rather than suggesting another ZIP attempt.
+		return BrowserArchive{}, err
+	}
 	if err != nil || catalog.Coverage != AuthorizedSubset {
 		return BrowserArchive{}, ErrIncomplete
 	}

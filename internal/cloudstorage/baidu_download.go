@@ -78,7 +78,7 @@ func (c *BaiduApprovedCatalog) fileMetadata(ctx context.Context, id string, need
 	if err := readJSON(resp, &outer); err != nil {
 		return baiduFileSnapshot{}, err
 	}
-	if outer.Errno != nil && *outer.Errno == -6 {
+	if baiduGrantRejected(outer.Errno) {
 		return baiduFileSnapshot{}, ErrBaiduGrant
 	}
 	if outer.Errno == nil || *outer.Errno != 0 || len(outer.List) != 1 {

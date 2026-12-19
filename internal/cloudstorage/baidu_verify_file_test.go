@@ -80,6 +80,12 @@ func TestBaiduRecoveryVerifyRetiresOnlyRejectedGrant(t *testing.T) {
 				body := ok[i]
 				if i == tc.at {
 					body = reject
+					switch tc.at {
+					case 1:
+						body = `{"errno":20017}`
+					case 3:
+						body = `{"errno":31045}`
+					}
 					if tc.replaced {
 						c.mu.Lock()
 						c.lease = replacement
@@ -168,6 +174,7 @@ func TestBaiduRecoveryAccountGrantRejection(t *testing.T) {
 	}{
 		{"first identity denied", rejected, 0, false, ErrBaiduGrant},
 		{"last identity denied", rejected, 3, false, ErrBaiduGrant},
+		{"expired identity", `{"errno":20016}`, 0, false, ErrBaiduGrant},
 		{"late denial", rejected, 3, true, ErrScope},
 		{"unavailable identity", `{"errno":0}`, 0, false, ErrBaiduRecoveryAccount},
 		{"temporary failure", `{"errno":-1}`, 3, false, ErrBaiduRecoveryAccount},

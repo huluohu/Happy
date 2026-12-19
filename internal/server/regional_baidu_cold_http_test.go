@@ -550,8 +550,8 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		if library.reviewImport {
 			defer gateway.Close()
 			defer server.Close()
-			testBaiduOwnedReviewedImport(t, original, pairProvider, func() { authorizeFixture(original, callback, retiredReview) })
-			if exchanges.Load() != 2 || denied.Load() != 0 || pairProvider.writes() != ([3]int32{}) {
+			testBaiduOwnedReviewedImport(t, original, pairProvider, func() { retiredReview = authorizeFixture(original, callback, retiredReview) })
+			if exchanges.Load() != 3 || denied.Load() != 0 || pairProvider.writes() != ([3]int32{}) {
 				t.Fatal("unexpected transfer or authorization")
 			}
 			return
@@ -1453,6 +1453,37 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 		if w := c.call(t, base+"batch/commit", batchReq); w.status != 412 || p.operations.Load() != before || p.writes() != ([3]int32{}) {
 			t.Fatal("completed batch replayed or attempted a remote write", w.status)
 		}
+	}
+	p.listFailure.Store(31034) // A rate limit is not evidence that authorization expired.
+	if w := c.callWithHeaders(t, base+"list", nil, approvedGrant); w.status != 409 {
+		t.Fatalf("unexpected rate-limit handling: %d", w.status)
+	}
+	live, _ := read()
+	if live.Grant != fresh.Grant {
+		t.Fatal("rate limit retired a valid grant")
+	}
+	route, code := "list", int32(20016)
+	var payload any
+	if p.withListedDigest {
+		route, code, payload = "export", 20017, archive
+	}
+	p.listFailure.Store(code)
+	at := p.operations.Load()
+	if w := c.callWithHeaders(t, base+route, payload, approvedGrant); w.status != 410 || p.operations.Load() != at+1 {
+		t.Fatalf("documented grant rejection did not retire %s: %d", route, w.status)
+	}
+	var view cloudstorage.BrowserStatus
+	if w := c.call(t, base+"status", nil); w.status != 200 || json.Unmarshal(w.body, &view) != nil ||
+		view.Connected || view.Awaiting || view.BaiduGrantID != "" {
+		t.Fatalf("expired grant still displayed as active: %d", w.status)
+	}
+	if w := c.callWithHeaders(t, base+route, payload, approvedGrant); w.status != 412 || p.operations.Load() != at+1 {
+		t.Fatalf("retired grant read the provider again: %d", w.status)
+	}
+	reauthorize()
+	replacement, _ := read()
+	if replacement.Grant == fresh.Grant {
+		t.Fatal("owner could not start a distinct fresh authorization")
 	}
 }
 
