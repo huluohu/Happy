@@ -365,6 +365,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			s.regionalAlipanList(w, r, p, c)
 			return
 		}
+		if grants := r.Header.Values("X-Happy-Baidu-Directory-Grant"); provider == "baidu" && len(grants) != 0 {
+			s.regionalBaiduDirectoryList(w, r, p, c, grants)
+			return
+		}
 		cat, e := c.List(r.Context(), p.Session)
 		if !s.regionalAfterProvider(w, r, p, e) {
 			return
@@ -940,6 +944,36 @@ func writeAlipanAttachment(w http.ResponseWriter, file cloudstorage.Download) {
 	w.Header().Set("X-Happy-Alipan-ID", file.Entry.ID)
 	w.Header().Set("X-Happy-Alipan-Name", url.PathEscape(file.Entry.Name))
 	writeRegionalAttachment(w, file)
+}
+
+// An explicitly reviewed directory listing never falls back to the latest
+// Baidu grant. No review header preserves the current-grant API for older clients.
+func (s *Server) regionalBaiduDirectoryList(w http.ResponseWriter, r *http.Request, p core.Principal, c regionalStorageProvider, grants []string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if len(grants) != 1 || len(grants[0]) != 43 {
+		problem(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	client, ok := c.(*cloudstorage.BrowserConnection)
+	if !ok {
+		problem(w, http.StatusNotFound, "cloud_storage_unavailable")
+		return
+	}
+	grant := grants[0]
+	cat, err := client.ListBaiduDirectoryReviewed(r.Context(), p.Session, grant)
+	if !errors.Is(err, cloudstorage.ErrBaiduGrant) {
+		current := client.Status(p.Session)
+		if errors.Is(err, cloudstorage.ErrBaiduRecoveryGrant) ||
+			!current.Connected || !current.Directory || current.BaiduGrantID != grant {
+			if s.regionalAfterProvider(w, r, p, nil) {
+				problem(w, http.StatusPreconditionFailed, "baidu_directory_review_changed")
+			}
+			return
+		}
+	}
+	if s.regionalAfterProvider(w, r, p, err) {
+		write(w, http.StatusOK, cat)
+	}
 }
 
 func writeRegionalAttachment(w http.ResponseWriter, file cloudstorage.Download) {

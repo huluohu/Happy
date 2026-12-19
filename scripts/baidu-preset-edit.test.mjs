@@ -647,6 +647,15 @@ async function scenario(kind){
       return response;
     }
     case "list":
+      if(kind.browseGrant){
+        const second=traces.filter(([url])=>url.endsWith("/baidu/list")).length===2;
+        assert.equal(init.headers["X-Happy-Baidu-Directory-Grant"],second?grantB:grantA);
+        if(kind.browseGrant==="stale"&&!second){
+          grant=grantB;
+          return result({code:"baidu_directory_review_changed"},412);
+        }
+        return result({coverage:"authorized-subset",entries});
+      }
       if(managedInstalled&&grant)return result({coverage:"authorized-subset",entries});
       if(guarded&&outcome.startsWith("leave")){
         if(outcome==="leaveGrant"||outcome==="leaveFolder"){
@@ -1189,6 +1198,32 @@ async function scenario(kind){
   await tick();
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
+  if(kind.browseGrant){
+    const pane=root.children.find(x=>x.id==="provider-baidu");
+    const browse=pane.querySelector("[data-action=baidu-browse]");
+    assert.ok(browse);
+    const offset=traces.length;
+    await browse.click();
+    const attempts=traces.slice(offset).filter(([url])=>url.endsWith("/baidu/list"));
+    assert.equal(attempts.length,1);
+    if(kind.browseGrant==="stale"){
+      assert.equal(browse.isConnected,false);
+      assert.equal(pane.querySelector("[data-action=baidu-download]"),null);
+      assert.equal(traces.slice(offset).filter(([,method])=>method==="POST").length,0);
+      assert.equal(feedback.textContent,env.window.happyRegionalTranslate("baiduDownloadRebrowse"));
+      await browse.click();
+      assert.equal(traces.slice(offset).filter(([url])=>url.endsWith("/baidu/list")).length,1);
+      const current=pane.querySelector("[data-action=baidu-browse]");
+      assert.ok(current?.isConnected && current!==browse);
+      await current.click();
+      assert.equal(traces.slice(offset).filter(([url])=>url.endsWith("/baidu/list")).length,2);
+      assert.ok(pane.querySelector("[data-action=baidu-download]"));
+    }else{
+      assert.ok(pane.querySelector("[data-action=baidu-download]"));
+    }
+    assert.deepEqual(unexpected,[]);
+    return;
+  }
   if(revisit){
     const pane=root.children.find(x=>x.id==="provider-baidu");
     const zone=verification?panel:pane.querySelector("[data-schedule-direction=outbound]");
@@ -5341,4 +5376,8 @@ for(const finishStatusFault of ["redirect","ready","retired","connected","unavai
 
 for(const finishRecovery of ["accepted","replaced","pending","missing","new-owner","detached","closed","closed-refused","closed-changed","closed-ambiguous"]){
   test("Baidu exact Finish receipt after loss: "+finishRecovery,()=>scenario({finishRecovery}));
+}
+
+for (const browseGrant of ["current","stale"]) {
+  test("Baidu directory browse uses the original grant: "+browseGrant,()=>scenario({attachmentHandoff:"download-ok",browseGrant}));
 }

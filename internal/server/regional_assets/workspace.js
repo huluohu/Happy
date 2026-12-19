@@ -38,12 +38,14 @@
     report(t("login"));
     return;
   }
-  const req = async (provider, action, payload, alipanListReview) => {
+  const req = async (provider, action, payload, listReview) => {
     const headers = {"X-Happy-Session": stamp};
-    if (provider==="alipan-open"&&action==="list"&&alipanListReview) {
-      headers["X-Happy-Alipan-Folder"]=alipanListReview.folder;
-      headers["X-Happy-Alipan-Read-Revision"]=alipanListReview.revision;
+    if (provider==="alipan-open"&&action==="list"&&listReview) {
+      headers["X-Happy-Alipan-Folder"]=listReview.folder;
+      headers["X-Happy-Alipan-Read-Revision"]=listReview.revision;
     }
+    if (provider==="baidu"&&action==="list"&&listReview)
+      headers["X-Happy-Baidu-Directory-Grant"]=listReview.grant;
     const init = {...base, headers};
     if (payload !== undefined) {
       init.method = "POST";
@@ -4481,6 +4483,13 @@
           // Check local custody on both sides of the one requested listing.
           const currentAliList=()=>generation===pageGeneration&&listButton.isConnected&&!document.hidden;
           const alipanListReview=openAli?aliReviewFor(s):null;
+          const baiduDirectoryBrowse=provider==="baidu"&&s.directory===true;
+          const baiduListReview=baiduDirectoryBrowse&&typeof s.baiduDirectoryGrant==="string"&&
+            /^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)?{grant:s.baiduDirectoryGrant}:null;
+          if(baiduDirectoryBrowse&&!baiduListReview){
+            report(t("baiduDownloadRebrowse"));
+            return;
+          }
           const verifyAliList=async()=>{
             const original=alipanListReview;
             if(!currentAliList())return false;
@@ -4494,12 +4503,23 @@
           if(openAli&&(!await verifyAliList()||!currentAliList()))return;
           let snapshot;
           try {
-            const response=await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list",undefined,alipanListReview));
+            const response=await (nested ? req(provider,"folder/list",{handle}) : req(provider,"list",undefined,alipanListReview||baiduListReview));
+            if(baiduListReview&&(response.status!==200||response.redirected===true))throw Error();
             if(openAli&&(response.status!==200||response.redirected!==false||
                response.url!==window.location.origin+"/api/cloud-storage/alipan-open/list"))throw Error();
             snapshot=await response.json();
           }
-          catch(e){await refError(e);return;}
+          catch(e){
+            if(baiduListReview&&e?.status===412){
+              if(generation!==pageGeneration||!listButton.isConnected)return;
+              // Read local status only. The old click must never browse a
+              // replacement grant, even if its directory name is unchanged.
+              listButton.remove();
+              await paint();
+              if(pageGeneration===generation+1)report(t("baiduDownloadRebrowse"));
+            }else await refError(e);
+            return;
+          }
           if (generation !== pageGeneration) return;
           if(openAli&&(!await verifyAliList()||!currentAliList()))return;
           if(ref115||quark||openAli)report("");
@@ -4745,7 +4765,7 @@
             updateSelection();
           }
         };
-        const listButton=button(actions,t("browse"),()=> (!(openAli||open115||baiduImports)||listButton.isConnected)&&browse());
+        const listButton=button(actions,t("browse"),()=> (!(openAli||open115||provider==="baidu")||listButton.isConnected)&&browse());
         listButton.dataset.action=provider+"-browse";
         const disconnect=button(actions, t("disconnect"), async () => {
           if(open115){

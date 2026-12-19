@@ -1317,6 +1317,20 @@ func testBaiduOwnedReviewedImport(t *testing.T, c *deviceHTTPSClient, p *baiduOw
 	if old.Revision == fresh.Revision || old.Grant == fresh.Grant || selected != same {
 		t.Fatal("expected new lease for identical entry")
 	}
+	const grantHeader = "X-Happy-Baidu-Directory-Grant"
+	priorOperations := p.operations.Load()
+	for grant, want := range map[string]int{old.Grant: 412, "malformed": 400} {
+		reply := c.callWithHeaders(t, base+"list", nil, map[string]string{grantHeader: grant})
+		if reply.status != want || reply.tls == 0 || p.operations.Load() != priorOperations {
+			t.Fatalf("unreviewed listing reached replacement provider: status=%d want=%d", reply.status, want)
+		}
+	}
+	var approvedListing cloudstorage.Catalog
+	reply := c.callWithHeaders(t, base+"list", nil, map[string]string{grantHeader: fresh.Grant})
+	if reply.status != 200 || reply.tls == 0 || json.Unmarshal(reply.body, &approvedListing) != nil ||
+		len(approvedListing.Entries) != 1 || approvedListing.Entries[0] != same || p.operations.Load() != priorOperations+1 {
+		t.Fatalf("missing exact reviewed directory roster: status=%d", reply.status)
+	}
 	listed := baiduListedObservation(t, c, cloudBatchTarget{Parent: dst.Parent, Revision: dst.ParentRevision, Version: dst.Version, Generation: dst.Generation})
 	request := map[string]any{"selected": selected, "confirm": true, "destination": dst, "localObservation": listed}
 	before := p.operations.Load()
