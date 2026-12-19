@@ -753,6 +753,8 @@ def distribution_links(identity, final):
     github = "https://github.com/huluohu/Happy"
     guide = f"{github}/blob/{revision}/docs/docker-hub-install.md"
     source_archive = f"{github}/archive/{revision}.tar.gz"
+    linux_guide = f"{github}/blob/{revision}/docs/native-operator-guide.md"
+    openwrt_guide = f"{github}/blob/{revision}/packaging/native/openwrt-procd/README.md#为一台设备准备软件源"
     commit = os.environ.get("PLANNED_FEED_COMMIT", "")
     require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit != "0"*40, "Missing planned OpenWrt feed commit")
     raw = "https://raw.githubusercontent.com/huluohu/Happy/"
@@ -770,8 +772,10 @@ def distribution_links(identity, final):
         f"For a fresh install with separate app data and file storage, follow the [first-install guide]({guide}) "
         f"using the [source archive for this build]({source_archive}). Use version `{tag}` and the exact "
         "index reference above. Pulling the image does not create the volumes or enroll an owner.\n"
+        f"\n### Linux installation\n\nSee [portable and systemd installation]({linux_guide}).\n"
         f"\n### OpenWrt · {tag}\n\n"
-        "Use only the matching architecture. Verify the operator keys independently before installing.\n\n"
+        f"Follow [OpenWrt software source setup]({openwrt_guide}) for your firmware and architecture. "
+        "Verify the operator keys independently before installing.\n\n"
         "| Architecture | 25.12 APK index | 24.10 opkg source |\n"
         "| --- | --- | --- |\n"
         + "".join(f"| {arch} | [packages.adb]({base}/25.12/{arch}/packages.adb) | "

@@ -1838,7 +1838,7 @@ class DraftResume(unittest.TestCase):
         self.assertIs(self.state["draft"], True)
         self.assertEqual(self.events, old)
 
-    def test_public_docker_first_install_uses_same_sealed_index_version_and_source(self):
+    def test_public_install_guides_use_the_same_sealed_version_and_source(self):
         self.assertEqual(self.stage(), 77)
         draft = self.state["body"]
         revision = self.identity["sourceCommit"]
@@ -1846,6 +1846,9 @@ class DraftResume(unittest.TestCase):
         self.assertIn(f"[first-install guide]({github}/blob/{revision}/docs/docker-hub-install.md)", draft)
         self.assertIn(f"[source archive for this build]({github}/archive/{revision}.tar.gz)", draft)
         self.assertIn(f"Use version `{self.tag}`", draft)
+        self.assertIn(f"[portable and systemd installation]({github}/blob/{revision}/docs/native-operator-guide.md)", draft)
+        self.assertIn(f"[OpenWrt software source setup]({github}/blob/{revision}/packaging/native/openwrt-procd/README.md#为一台设备准备软件源)", draft)
+        self.assertIn("Verify the operator keys independently before installing.", draft)
         self.assertIn("docker pull docker.io/"+self.env["HUB"]+"@"+self.env["OCI"], draft)
         self.assertNotIn("/blob/main/", draft)
         self.assertNotIn("/archive/refs/tags/", draft)
