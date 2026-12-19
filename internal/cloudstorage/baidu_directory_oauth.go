@@ -217,12 +217,14 @@ func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL,
 			s.cancel()
 			return
 		}
+		// The local review must be ready before the browser can receive
+		// the acknowledgement and read its status. Only an explicit
+		// owner confirmation consumes this queued code.
+		s.codes <- code
 		_, _ = w.Write([]byte("Authorization was received. Return to Happy."))
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		s.codes <- code
-
 	})
 }
 

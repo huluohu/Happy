@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,53 @@ type baiduDirectoryFixtureTransport func(*http.Request) (*http.Response, error)
 
 func (f baiduDirectoryFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+type baiduCallbackAckRecorder struct {
+	*httptest.ResponseRecorder
+	onWrite func()
+}
+
+func (w baiduCallbackAckRecorder) Write(body []byte) (int, error) {
+	w.onWrite()
+	return w.ResponseRecorder.Write(body)
+}
+
+func TestBaiduDirectoryReviewReadyBeforeAcknowledgingCallback(t *testing.T) {
+	const owner = "fixture-owner"
+	now := time.Now()
+	state, _, consent, err := newRegionalConsent("baidu", owner, now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback := "http://127.0.0.1:8902/registered/baidu"
+	target, err := url.Parse(callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	transport := baiduDirectoryFixtureTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, ErrProvider
+	})
+	session := newBaiduDirectoryState(t.Context(), baiduDirectoryConfig{callback: callback}, state, consent, transport)
+	defer session.cancel()
+	connection := &BrowserConnection{clock: time.Now, lease: &browserLease{owner: owner, directoryPending: session, expires: now.Add(time.Minute)}}
+	retired := false
+	writer := baiduCallbackAckRecorder{ResponseRecorder: httptest.NewRecorder(), onWrite: func() {
+		status := connection.Status(owner)
+		if !retired || !status.Ready || status.BaiduReviewID != session.reviewID || status.Connected || calls != 0 {
+			t.Error("browser acknowledgement preceded the local review, listener retirement, or required manual exchange")
+		}
+	}}
+	query := url.Values{"code": {"owned-once"}, "state": {state}}
+	handler := session.callbackHandler(owner, target, func(*http.Request) bool { return true }, func() { retired = true }, true)
+	request := httptest.NewRequest(http.MethodGet, target.Path+"?"+query.Encode(), nil)
+	request.Host = target.Host
+	handler.ServeHTTP(writer, request)
+	if writer.Code != http.StatusOK || len(session.codes) != 1 || calls != 0 {
+		t.Fatal("owned callback did not acknowledge exactly one pending review")
+	}
 }
 
 func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
