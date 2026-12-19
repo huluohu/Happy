@@ -381,17 +381,40 @@ func (c *BaiduApprovedCatalog) uploadBaiduPart(ctx context.Context, remote, uplo
 		return ErrBaiduUploadUncertain
 	}
 	var slice struct {
-		Errno *int   `json:"errno"`
-		MD5   string `json:"md5"`
+		Errno     json.RawMessage `json:"errno"`
+		MD5       string          `json:"md5"`
+		RequestID json.Number     `json:"request_id"`
+		ErrorCode json.RawMessage `json:"error_code"`
+		ErrorNo   json.RawMessage `json:"error_no"`
+		Error     json.RawMessage `json:"error"`
 	}
 	q := url.Values{"method": {"upload"}, "type": {"tmpfile"}, "path": {remote}, "uploadid": {uploadID}, "partseq": {strconv.Itoa(index)}}
 	e = c.baiduUploadRequest(ctx, baiduDownloadOrigin, "/rest/2.0/pcs/superfile2", q, multi.FormDataContentType(), body.Bytes(), &slice)
-	if e == nil && baiduGrantRejected(slice.Errno) {
-		// The original reservation is still uncertain. Stop before create;
-		// authorization loss cannot authorize a repeat of the part or job.
-		return errors.Join(ErrBaiduUploadUncertain, ErrBaiduGrant)
+	if e != nil || slice.ErrorCode != nil || slice.ErrorNo != nil || slice.Error != nil {
+		return ErrBaiduUploadUncertain
 	}
-	if e != nil || slice.Errno == nil || *slice.Errno != 0 || strings.ToLower(slice.MD5) != digest {
+	if slice.Errno != nil {
+		var errno *int
+		if json.Unmarshal(slice.Errno, &errno) != nil || errno == nil {
+			return ErrBaiduUploadUncertain
+		}
+		if baiduGrantRejected(errno) {
+			// The original reservation is still uncertain. Stop before create;
+			// authorization loss cannot authorize a repeat of the part or job.
+			return errors.Join(ErrBaiduUploadUncertain, ErrBaiduGrant)
+		}
+		if *errno != 0 {
+			return ErrBaiduUploadUncertain
+		}
+	} else {
+		// The PCS part receipt may contain only the part digest and request
+		// ID. This is not a final file receipt and cannot authorize replay.
+		id := slice.RequestID.String()
+		if len(id) < 1 || len(id) > 32 || strings.Trim(id, "0123456789") != "" || strings.Trim(id, "0") == "" {
+			return ErrBaiduUploadUncertain
+		}
+	}
+	if strings.ToLower(slice.MD5) != digest {
 		return ErrBaiduUploadUncertain
 	}
 	return nil

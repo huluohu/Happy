@@ -398,3 +398,91 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestBaiduMultipartReceiptWithoutErrno(t *testing.T) {
+	const name, content, token = "owned-verified.txt", "approved multipart fixture", "fixture-token"
+	partDigest := fmt.Sprintf("%x", md5.Sum([]byte(content)))
+	fullDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	const requestID = "2033381801001568557"
+	for _, tc := range []struct {
+		name, reply            string
+		verified, rejectsGrant bool
+	}{
+		{"provider reply", fmt.Sprintf(`{"md5":%q,"request_id":%s}`, partDigest, requestID), true, false},
+		{"provider string request id", fmt.Sprintf(`{"md5":%q,"request_id":%q}`, partDigest, requestID), true, false},
+		{"explicit success", fmt.Sprintf(`{"errno":0,"md5":%q}`, partDigest), true, false},
+		{"explicit null", fmt.Sprintf(`{"errno":null,"md5":%q,"request_id":%s}`, partDigest, requestID), false, false},
+		{"missing request id", fmt.Sprintf(`{"md5":%q}`, partDigest), false, false},
+		{"invalid request id", fmt.Sprintf(`{"md5":%q,"request_id":"not-a-provider-id"}`, partDigest), false, false},
+		{"wrong digest", fmt.Sprintf(`{"md5":%q,"request_id":%s}`, strings.Repeat("b", 32), requestID), false, false},
+		{"missing digest", fmt.Sprintf(`{"request_id":%s}`, requestID), false, false},
+		{"explicit expiry", fmt.Sprintf(`{"errno":20016,"md5":%q,"request_id":%s}`, partDigest, requestID), false, true},
+		{"ambiguous path or expiry", fmt.Sprintf(`{"errno":31024,"md5":%q,"request_id":%s}`, partDigest, requestID), false, false},
+		{"alternate error", fmt.Sprintf(`{"error_code":111,"md5":%q,"request_id":%s}`, partDigest, requestID), false, false},
+		{"conflicting outcome", fmt.Sprintf(`{"errno":0,"error_no":5,"md5":%q,"request_id":%s}`, partDigest, requestID), false, false},
+		{"OAuth refusal", fmt.Sprintf(`{"error":"invalid_grant","md5":%q,"request_id":%s}`, partDigest, requestID), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []string
+			var meta int
+			tr := verifyGrantFixtureTransport(func(r *http.Request) (*http.Response, error) {
+				q := r.URL.Query()
+				if q.Get("access_token") != token {
+					t.Fatal("unexpected provider grant")
+				}
+				step := q.Get("method")
+				if step == "" {
+					step = "content"
+				}
+				steps = append(steps, step)
+				switch step {
+				case "list":
+					return deviceBatchResponse(`{"errno":0,"list":[]}`)
+				case "precreate":
+					return deviceBatchResponse(`{"errno":0,"return_type":1,"uploadid":"owned-part","block_list":[0]}`)
+				case "upload":
+					if r.Method != http.MethodPost || r.URL.Host != "d.pcs.baidu.com" || r.URL.Path != "/rest/2.0/pcs/superfile2" ||
+						q.Get("path") != "/approved/"+name || q.Get("partseq") != "0" || q.Get("uploadid") != "owned-part" {
+						t.Fatal("unexpected part request")
+					}
+					return deviceBatchResponse(tc.reply)
+				case "create":
+					if !tc.verified || r.ParseForm() != nil || r.PostForm.Get("uploadid") != "owned-part" ||
+						r.PostForm.Get("path") != "/approved/"+name || r.PostForm.Get("rtype") != "0" {
+						t.Fatal("unexpected final write")
+					}
+					return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"fs_id":42,"path":"/approved/%s","size":%d,"isdir":0}`, name, len(content)))
+				case "filemetas":
+					meta++
+					link := ""
+					if meta == 1 {
+						link = `,"dlink":"https://d.pcs.baidu.com/file/fixture"`
+					}
+					return deviceBatchResponse(fmt.Sprintf(`{"errno":0,"list":[{"fs_id":42,"path":"/approved/%s","filename":"%s","isdir":0,"size":%d,"md5":%q%s}]}`, name, name, len(content), partDigest, link))
+				case "content":
+					return deviceBatchResponse(content)
+				default:
+					t.Fatal("unplanned request")
+					return nil, ErrScope
+				}
+			})
+			c, err := newBaiduApprovedCatalog(baiduAPIOrigin, "/approved", token, tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := c.sendBaiduUpload(t.Context(), name, []byte(content), fullDigest, true, ctxAliveBaidu)
+			want := []string{"list", "precreate", "upload"}
+			if tc.verified {
+				want = append(want, "create", "filemetas", "content", "filemetas")
+				if err != nil || receipt.Status != "stored" || receipt.ID != "42" || receipt.SHA256 != fullDigest {
+					t.Fatalf("valid part never reached exact verified final receipt: %v (%v)", err, steps)
+				}
+			} else if receipt != (BaiduUploadReceipt{}) || !errors.Is(err, ErrBaiduUploadUncertain) || errors.Is(err, ErrBaiduGrant) != tc.rejectsGrant {
+				t.Fatalf("unexpected receipt or classification: %+v %v", receipt, err)
+			}
+			if !slices.Equal(steps, want) {
+				t.Fatalf("unexpected replay or missing stage %v, wanted %v", steps, want)
+			}
+		})
+	}
+}
