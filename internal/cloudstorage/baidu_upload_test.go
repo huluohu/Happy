@@ -248,6 +248,9 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 		{"late create denial", "create", denied, true},
 		{"expired precreate", "precreate", expired, false},
 		{"invalid create", "create", invalid, false},
+		{"expired part", "upload", expired, false},
+		{"late invalid part", "upload", invalid, true},
+		{"part rate limit", "upload", `{"errno":31034}`, false},
 		{"late expired create", "create", expired, true},
 		{"lost create receipt", "create", "", false},
 		{"temporary failure", "precreate", `{"errno":-1}`, false},
@@ -297,7 +300,14 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 						return deviceBatchResponse(`{"errno":0,"list":[]}`)
 					}
 				}
-				if r.Method != http.MethodPost || r.URL.Path != "/rest/2.0/xpan/file" || r.ParseForm() != nil ||
+				if method == "upload" {
+					q := r.URL.Query()
+					if tc.stage != "upload" || r.Method != http.MethodPost || r.URL.Host != "d.pcs.baidu.com" ||
+						r.URL.Path != "/rest/2.0/pcs/superfile2" || q.Get("partseq") != "0" ||
+						q.Get("uploadid") != "owned-ready" || q.Get("path") != "/approved/"+name {
+						t.Fatal("unexpected part target")
+					}
+				} else if r.Method != http.MethodPost || r.URL.Path != "/rest/2.0/xpan/file" || r.ParseForm() != nil ||
 					r.PostForm.Get("path") != "/approved/"+name || r.PostForm.Get("rtype") != "0" {
 					t.Fatal("unexpected target")
 				}
@@ -305,6 +315,9 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 				if method != tc.stage {
 					if method != "precreate" || len(writes) != 1 {
 						t.Fatal("unexpected write")
+					}
+					if tc.stage == "upload" {
+						return deviceBatchResponse(`{"errno":0,"return_type":1,"uploadid":"owned-ready","block_list":[0]}`)
 					}
 					return deviceBatchResponse(`{"errno":0,"return_type":1,"uploadid":"owned-ready","block_list":[]}`)
 				}
@@ -344,8 +357,8 @@ func TestBaiduTimedWriteGrantRejection(t *testing.T) {
 			out, err := run()
 			rejected := tc.reply == denied || tc.reply == expired || tc.reply == invalid
 			want := []string{"precreate"}
-			if tc.stage == "create" {
-				want = append(want, "create")
+			if tc.stage != "precreate" {
+				want = append(want, tc.stage)
 			}
 			if !terminal || !slices.Equal(writes, want) || out != (BaiduScheduledUploadRound{CheckName: name}) ||
 				!errors.Is(err, ErrBaiduScheduledWrite) || (rejected && !errors.Is(err, ErrBaiduUploadUncertain)) ||

@@ -385,8 +385,13 @@ func (c *BaiduApprovedCatalog) uploadBaiduPart(ctx context.Context, remote, uplo
 		MD5   string `json:"md5"`
 	}
 	q := url.Values{"method": {"upload"}, "type": {"tmpfile"}, "path": {remote}, "uploadid": {uploadID}, "partseq": {strconv.Itoa(index)}}
-	if e = c.baiduUploadRequest(ctx, baiduDownloadOrigin, "/rest/2.0/pcs/superfile2", q, multi.FormDataContentType(), body.Bytes(), &slice); e != nil ||
-		slice.Errno == nil || *slice.Errno != 0 || strings.ToLower(slice.MD5) != digest {
+	e = c.baiduUploadRequest(ctx, baiduDownloadOrigin, "/rest/2.0/pcs/superfile2", q, multi.FormDataContentType(), body.Bytes(), &slice)
+	if e == nil && baiduGrantRejected(slice.Errno) {
+		// The original reservation is still uncertain. Stop before create;
+		// authorization loss cannot authorize a repeat of the part or job.
+		return errors.Join(ErrBaiduUploadUncertain, ErrBaiduGrant)
+	}
+	if e != nil || slice.Errno == nil || *slice.Errno != 0 || strings.ToLower(slice.MD5) != digest {
 		return ErrBaiduUploadUncertain
 	}
 	return nil
