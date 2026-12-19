@@ -29,7 +29,7 @@ class ReleasePreview(unittest.TestCase):
         cls.formal = (WORKFLOWS / "release.yml").read_text()
         cls.blocks = jobs(cls.workflow)
 
-    def test_standard_ci_preserves_only_an_owned_ordinary_main_push(self):
+    def test_standard_ci_reserves_the_release_request_sha_from_ordinary_push_replacement(self):
         document = (WORKFLOWS / "ci.yml").read_text()
         raw = document.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
         # Fold the YAML block scalars without a third-party YAML dependency.
@@ -45,13 +45,25 @@ class ReleasePreview(unittest.TestCase):
             "github.event.after == github.sha"
         )
         self.assertEqual(values, {
-            "group": "${{ (" + ordinary + ") && 'ci-owned-main-push' || "
+            "group": "${{ (" + ordinary + ") && "
+                     "(startsWith(github.event.head_commit.message, 'Release ') && "
+                     "format('ci-owned-release-request-{0}', github.sha) || "
+                     "'ci-owned-main-push') || "
                      "format('ci-{0}-{1}', github.workflow, "
                      "github.event.pull_request.number || github.ref) }}",
             "cancel-in-progress": "${{ !(" + ordinary + ") }}",
         })
         self.assertNotIn("queue:", raw)  # GitHub's default: one waiting run.
         self.assertIn("  pull_request:\n  push:\n    branches: ['**']\n  workflow_dispatch:", document)
+
+    def test_release_dispatcher_keeps_waiting_completions_while_serializing_tag_writes(self):
+        dispatcher = (WORKFLOWS / "release-from-commit.yml").read_text()
+        raw = dispatcher.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertEqual(raw.strip().splitlines(), [
+            "group: happy-release-from-commit",
+            "  queue: max",
+            "  cancel-in-progress: false",
+        ])
 
     def test_only_ordinary_owned_main_pushes(self):
         self.assertIn("on:\n  push:\n    branches: [main]\n\n", self.workflow)
