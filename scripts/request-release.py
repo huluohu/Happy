@@ -7,7 +7,9 @@ import runpy
 import subprocess
 
 REPO = "repos/huluohu/Happy"
-DISPATCH = REPO+"/actions/workflows/release.yml/dispatches"
+WORKFLOW = REPO+"/actions/workflows/release.yml"
+DISPATCH = WORKFLOW+"/dispatches"
+API_ERRORS = (OSError, subprocess.SubprocessError, json.JSONDecodeError)
 ID = 1443073202
 VERSION = re.compile(r"v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})")
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -24,6 +26,40 @@ def eligible_run(run, source):
         run.get("event"), run.get("status"), run.get("conclusion"), run.get("head_branch"),
         run.get("head_sha"), repository.get("id"), run.get("path"),
     ) == ("push", "completed", "success", "main", source, ID, ".github/workflows/ci.yml")
+
+
+def actions_url(run_id):
+    return f"https://github.com/huluohu/Happy/actions/runs/{run_id}"
+
+
+def existing_dispatch(version, sha, api):
+    # The API response to the write can be lost after GitHub accepts it.
+    # Reconcile a unique exact run; never turn a readback into another dispatch.
+    try:
+        page = api("GET", WORKFLOW+f"/runs?branch={version}&head_sha={sha}&event=workflow_dispatch&per_page=2")
+    except API_ERRORS:
+        return None
+    if not isinstance(page, dict) or type(page.get("total_count")) is not int or page["total_count"] != 1:
+        return None
+    runs = page.get("workflow_runs")
+    if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict):
+        return None
+    run = runs[0]
+
+    def field(parent, key):
+        value = run.get(parent)
+        return value.get(key) if isinstance(value, dict) else None
+
+    run_id = run.get("id")
+    if (type(run_id) is int and run_id > 0
+            and run.get("event") == "workflow_dispatch" and run.get("head_sha") == sha
+            and run.get("head_branch") == version
+            and run.get("path") in (".github/workflows/release.yml",
+                                     f".github/workflows/release.yml@refs/tags/{version}")
+            and field("actor", "login") == "github-actions[bot]"
+            and field("repository", "id") == ID and field("head_repository", "id") == ID):
+        return "found existing Actions run " + actions_url(run_id)
+    return None
 
 
 def request(run, request_sha, version, api):
@@ -53,19 +89,25 @@ def request(run, request_sha, version, api):
     tags = [x for x in api("GET", lookup) if x.get("ref") == ref]
     if tags:
         if len(tags) == 1 and matches_commit(tags[0], request_sha):
-            return "already-tagged"
+            return existing_dispatch(version, request_sha, api) or "already-tagged"
         raise ValueError("Version already points to a different Git object")
     api("POST", REPO+"/git/refs", {"ref":ref, "sha":request_sha})
     created = [x for x in api("GET", lookup) if x.get("ref") == ref]
     if len(created) != 1 or not matches_commit(created[0], request_sha):
         raise ValueError("Tag read-back does not match the requested commit")
-    receipt = api("POST", DISPATCH, {
-        "ref":version, "inputs":{"version":version,"automated":"true"},
-    })
+    try:
+        receipt = api("POST", DISPATCH, {
+            "ref":version, "inputs":{"version":version,"automated":"true"},
+        })
+    except API_ERRORS:
+        receipt = None
     run_id = receipt.get("workflow_run_id") if isinstance(receipt, dict) else None
-    if type(run_id) is not int or run_id <= 0:
-        raise ValueError("Tag created but dispatch returned no Actions run receipt; verify the run before retrying")
-    return f"dispatched https://github.com/huluohu/Happy/actions/runs/{run_id}"
+    if type(run_id) is int and run_id > 0:
+        return "dispatched " + actions_url(run_id)
+    observed = existing_dispatch(version, request_sha, api)
+    if observed is not None:
+        return observed
+    raise ValueError("Tag created but dispatch returned no Actions run receipt; no second dispatch was sent")
 
 def gh(method, endpoint, body=None):
     command = ["gh", "api"]

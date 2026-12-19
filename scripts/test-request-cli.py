@@ -40,7 +40,14 @@ elif route.endswith("/git/refs"):
 elif route.endswith("/actions/workflows/release.yml/dispatches"):
     assert body["ref"] == "v0.1.0" and body["inputs"]["automated"] == "true"
     assert api_version == "X-GitHub-Api-Version: 2026-03-10"
+    if os.environ["NO_RECEIPT"] == "true":
+        sys.exit(0)
     out={"workflow_run_id":690012,"html_url":"https://github.com/huluohu/Happy/actions/runs/690012"}
+elif route.endswith("/actions/workflows/release.yml/runs?branch=v0.1.0&head_sha="+"c"*40+"&event=workflow_dispatch&per_page=2"):
+    assert method == "GET"
+    out={"total_count":1, "workflow_runs":[{"id":690012, "head_branch":"v0.1.0", "head_sha":"c"*40,
+        "event":"workflow_dispatch", "path":".github/workflows/release.yml", "actor":{"login":"github-actions[bot]"},
+        "repository":{"id":1443073202}, "head_repository":{"id":1443073202}}]}
 else:
     raise AssertionError(route)
 print(json.dumps(out))
@@ -48,7 +55,7 @@ print(json.dumps(out))
 
 
 class CLI(TestCase):
-    def run_cli(self, subject, run=RUN, hub="owner/happy", expect_failure=False):
+    def run_cli(self, subject, run=RUN, hub="owner/happy", expect_failure=False, *, no_receipt=False):
         with TemporaryDirectory() as tmp:
             p=Path(tmp)
             gh=p/"gh"
@@ -60,7 +67,7 @@ class CLI(TestCase):
             env=os.environ | {
                 "PATH":str(p)+os.pathsep+os.environ["PATH"], "FAKE_LOG":str(log), "SUBJECT":subject,
                 "GITHUB_EVENT_PATH":str(event), "GITHUB_REPOSITORY":"huluohu/Happy",
-                "GITHUB_EVENT_NAME":"workflow_run", "HUB":hub,
+                "GITHUB_EVENT_NAME":"workflow_run", "HUB":hub, "NO_RECEIPT":str(no_receipt).lower(),
             }
             x=subprocess.run([sys.executable,"-IBS",str(SCRIPT)], env=env, check=not expect_failure, capture_output=True, text=True)
             if expect_failure:
@@ -71,6 +78,11 @@ class CLI(TestCase):
     def test_explicit_release_subject_creates_and_dispatches(self):
         out, calls = self.run_cli("Release v0.1.0\n\nReviewed source")
         self.assertEqual(out, "Release v0.1.0 dispatched https://github.com/huluohu/Happy/actions/runs/690012")
+        self.assertEqual([row[1].rsplit("/",1)[-1] for row in calls if row[0]=="POST"], ["refs","dispatches"])
+
+    def test_accepted_dispatch_without_response_details_reads_back_original_run(self):
+        out, calls = self.run_cli("Release v0.1.0", no_receipt=True)
+        self.assertEqual(out, "Release v0.1.0 found existing Actions run https://github.com/huluohu/Happy/actions/runs/690012")
         self.assertEqual([row[1].rsplit("/",1)[-1] for row in calls if row[0]=="POST"], ["refs","dispatches"])
 
     def test_release_without_configured_hub_destination_never_creates_tag(self):
