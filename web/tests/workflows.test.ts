@@ -605,7 +605,7 @@ test("official grpc interoperability remains an explicit required nested-module 
   assert.ok(gate);
   assert.match(
     steps[index - 1] ?? "",
-    /sh scripts\/check\.sh --hosted-core-complete/,
+    /sh scripts\/check\.sh --hosted-preview-core-native-web-complete/,
   );
   assert.match(steps[index + 1] ?? "", /Private synthetic browser fixture/);
   assert.doesNotMatch(gate, /\bif:/);
@@ -615,16 +615,23 @@ test("official grpc interoperability remains an explicit required nested-module 
   assert.ok(gate.includes('test "$(go env GOMOD)" = "$PWD/go.mod"'));
   assert.match(gate, /go test -race -count=1 -timeout=90s \.\/\.\.\./);
   assert.doesNotMatch(quality, /^ {4}(?:if|needs|permissions):/m);
-  assert.match(checks, /^ {4}needs: \[core-race, quality\]$/m);
+  assert.match(
+    checks,
+    /^ {4}needs: \[core-race, quality, native-quality, web-quality\]$/m,
+  );
   assert.match(checks, /^ {4}permissions: \{\}$/m);
   assert.ok(checks.includes("always() && !cancelled()"));
-  assert.ok(checks.includes("CORE_RACE_RESULT: ${{ needs.core-race.result }}"));
-  assert.ok(checks.includes("QUALITY_RESULT: ${{ needs.quality.result }}"));
-  assert.ok(
-    checks.includes(
-      '$CORE_RACE_RESULT" != success ] || [ "$QUALITY_RESULT" != success',
-    ),
-  );
+  for (const [envName, jobName] of [
+    ["CORE_RACE_RESULT", "core-race"],
+    ["QUALITY_RESULT", "quality"],
+    ["NATIVE_RESULT", "native-quality"],
+    ["WEB_RESULT", "web-quality"],
+  ]) {
+    assert.ok(
+      checks.includes(envName + ": ${{ needs." + jobName + ".result }}"),
+    );
+    assert.ok(checks.includes('[ "$' + envName + '" != success ]'));
+  }
   assert.doesNotMatch(quality + checks, /continue-on-error/);
 });
 
