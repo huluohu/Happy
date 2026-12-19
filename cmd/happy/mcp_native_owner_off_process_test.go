@@ -53,18 +53,19 @@ func exerciseStockNativeMCPOwnerOff(t *testing.T, throughTLS bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	addr := func() string {
-		listener, e := net.Listen("tcp4", "127.0.0.1:0")
-		if e != nil {
-			t.Fatal(e)
+	reserve := func() net.Listener {
+		t.Helper()
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-		defer listener.Close()
-		return listener.Addr().String()
+		t.Cleanup(func() { _ = listener.Close() })
+		return listener
 	}
-	bind, forward := addr(), addr()
-	if bind == forward {
-		t.Fatal("distinct listener addresses required")
-	}
+	// Keep both reservations while the upstream takes its socket. Otherwise
+	// the kernel can recycle the just-closed forwarding port for the upstream.
+	managementListener, forwardListener := reserve(), reserve()
+	bind, forward := managementListener.Addr().String(), forwardListener.Addr().String()
 	tlsInput, _, roots := nativeManagementTLSFixture(t, dir, true)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "owned-alpha")
@@ -148,7 +149,9 @@ func exerciseStockNativeMCPOwnerOff(t *testing.T, throughTLS bool) {
 		}
 		defer res.Body.Close()
 		if res.StatusCode != want {
-			t.Fatalf("%s %s status=%d want=%d", method, path, res.StatusCode, want)
+			var problem struct{ Code string }
+			_ = json.NewDecoder(io.LimitReader(res.Body, 1024)).Decode(&problem)
+			t.Fatalf("%s %s status=%d want=%d code=%q", method, path, res.StatusCode, want, problem.Code)
 		}
 		if out != nil {
 			if e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(out); e != nil {
@@ -172,10 +175,16 @@ func exerciseStockNativeMCPOwnerOff(t *testing.T, throughTLS bool) {
 			t.Fatal("ordinary forwarding response changed", e)
 		}
 	}
+	if err := managementListener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	control, url, stop := start("http")
 	login(control, url)
 	var srv core.Plan
 	do(control, url, "POST", "/api/preview", core.Spec{Name: "alpha", Listen: forward, Target: upstreamAddr, Enabled: true}, "", "", 200, &srv)
+	if err := forwardListener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	do(control, url, "POST", "/api/execute", map[string]any{"planId": srv.ID, "key": "stock-owner-off-alpha", "confirm": true}, "", "", 200, nil)
 	readForward()
 	var inventory core.MCPGrantList
