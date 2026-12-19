@@ -32,7 +32,7 @@ def asset_names(table):
 
 class NativeDownloads(unittest.TestCase):
     def test_direct_links_match_signed_release_roster(self):
-        for tag, include_macos in (("v0.1.1", False), ("v1.2.3", True)):
+        for tag, include_macos in (("v0.1.1", False), ("v0.1.2", False), ("v1.2.3", True)):
             with self.subTest(tag=tag):
                 roster = rows(tag, include_macos)
                 expected = asset_names(roster)
@@ -55,7 +55,7 @@ class NativeDownloads(unittest.TestCase):
                 self.assertNotIn("raw.githubusercontent", table)
 
     def test_missing_sealed_asset_or_bad_tag_refused(self):
-        for tag, include_macos in (("v0.1.1", False), ("v1.2.3", True)):
+        for tag, include_macos in (("v0.1.1", False), ("v0.1.2", False), ("v1.2.3", True)):
             files = dict.fromkeys(asset_names(rows(tag, include_macos)), "1"*64)
             for missing in files.keys():
                 with self.subTest(tag=tag, missing=missing), self.assertRaisesRegex(ValueError, "Missing sealed native download"):

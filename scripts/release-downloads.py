@@ -74,7 +74,7 @@ def checksums(directory, names):
 
 def core_release(tag):
     # A missing NAS approval must never silently narrow a different release.
-    return tag in {"v0.1.0", "v0.1.1"}
+    return tag in {"v0.1.0", "v0.1.1", "v0.1.2"}
 
 
 def scoped_linux_names(tag):

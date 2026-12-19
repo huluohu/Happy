@@ -62,10 +62,9 @@ class NASPlan(unittest.TestCase):
         self.validate(json.dumps(self.config), True)
         self.validate(json.dumps(dict(self.config, dsmReadback="staged-media-v2-read-only")), True)
 
-    def test_first_delivery_and_its_replacement_have_core_scope(self):
-        for version in ("v0.1.0", "v0.1.1"):
+    def test_first_delivery_versions_keep_core_scope(self):
+        for version in ("v0.1.0", "v0.1.1", "v0.1.2"):
             with self.subTest(version=version), TemporaryDirectory() as temp:
-                self.assertTrue(m["core_release"](version))
                 out = Path(temp)/"outputs"
                 identity = dict(self.identity, version=version)
                 env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(out), DEFAULT_BRANCH="main",
@@ -80,7 +79,7 @@ class NASPlan(unittest.TestCase):
                     ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
                     ancestry.assert_called_once()
                 self.assertEqual(out.read_text(), f"version={version}\nhttps=off\nstcp=off\nnas=off\nhub=owner/happy\n")
-        self.assertFalse(m["core_release"]("v0.1.2"))
+        self.assertFalse(m["core_release"]("v0.1.3"))
         self.assertFalse(m["core_release"]("v1.2.3"))
 
     def test_require_both_producer_tool_pins(self):
