@@ -424,6 +424,15 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			fmt.Fprintf(w, `<!doctype html><title>Owned authorization test</title><a id="approve" href="%s">Approve %s</a>`, html.EscapeString(want+"?"+v.Encode()), provider)
 			return
 		}
+		// Chrome may fetch an icon from the local consent page. This is not a
+		// provider request; retain the strict provider count for every other path.
+		if host, _, err := net.SplitHostPort(r.Host); err == nil &&
+			(host == "localhost" || host == "127.0.0.1") &&
+			r.Method == http.MethodGet && r.URL.Path == "/favicon.ico" && r.URL.RawQuery == "" {
+			t.Log("browser fetched the loopback consent icon, not a provider API")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		calls.Add(1)
 		switch r.Host {
 		case "oauth2.googleapis.com":
@@ -1851,8 +1860,9 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				wait("received callback is visible, enables Finish, and removes the old authorization link", func() bool {
 					return js(`(()=>{const x=document.querySelector("#provider-baidu");return x?.querySelector("[data-baidu-directory-finish]")?.disabled===false&&x?.querySelector("[data-baidu-directory-status]")?.textContent.includes("已收到百度授权回调")&&!x?.querySelector("a[target=_blank]")&&!x?.innerText.includes("浏览目录")})()`) == true
 				})
-				if (separateTab && js(`performance.timeOrigin`) != originalTabDocument) || calls.Load() != beforeProvider || directoryExchanges.Load() != expectExchanges-1 {
-					t.Fatal("callback review reloaded the original tab, called the provider or automatically exchanged the credential")
+				reloaded := separateTab && js(`performance.timeOrigin`) != originalTabDocument
+				if providerCalls, exchanges := calls.Load()-beforeProvider, directoryExchanges.Load()-expectExchanges+1; reloaded || providerCalls != 0 || exchanges != 0 {
+					t.Fatalf("before explicit Baidu approval: original tab reloaded=%t, provider requests=%d, directory exchanges=%d", reloaded, providerCalls, exchanges)
 				}
 				if retiredReview != "" && (postReview("finish", retiredReview) != float64(409) || directoryExchanges.Load() != expectExchanges-1 || calls.Load() != beforeProvider || statusReview() != review) {
 					t.Fatal("a stale confirmation affected the newly ready local review")
