@@ -30,8 +30,13 @@ jobs:
       github.event.after == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [owned-lifecycle, scheduled-upload, scheduled-upload-grant-loss, scheduled-pair]
     env:
       GOTOOLCHAIN: local
+      HAPPY_OWNED_BAIDU_MODE: ${{ matrix.fixture }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -69,4 +74,8 @@ jobs:
           exec "${HAPPY_OWNED_CHROME_BINARY:?}" --headless "$@"
           SH
           chmod 700 "$launcher"
-          sh scripts/interop/baidu/owned-lifecycle.sh "$launcher"
+          case "$HAPPY_OWNED_BAIDU_MODE" in
+            owned-lifecycle|scheduled-upload|scheduled-upload-grant-loss|scheduled-pair) ;;
+            *) echo "Unsupported owned Baidu fixture" >&2; exit 2 ;;
+          esac
+          sh "scripts/interop/baidu/$HAPPY_OWNED_BAIDU_MODE.sh" "$launcher"
