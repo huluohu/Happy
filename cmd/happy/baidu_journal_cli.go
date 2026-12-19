@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,13 +12,25 @@ import (
 const baiduJournalCommand = "baidu-upload-journal"
 
 func runBaiduJournal(args []string, out io.Writer) error {
-	if len(args) != 2 || args[0] != "--fingerprint" {
-		return errors.New("expected: happy baidu-upload-journal --fingerprint ABSOLUTE_PRIVATE_DIRECTORY")
+	const usage = "expected: happy baidu-upload-journal (--init-new | --fingerprint) ABSOLUTE_PRIVATE_DIRECTORY"
+	if len(args) != 2 {
+		return errors.New(usage)
 	}
-	fingerprint, e := cloudstorage.BaiduUploadJournalFingerprint(args[1])
-	if e != nil {
-		return e
+	switch args[0] {
+	case "--init-new":
+		enrollment, err := cloudstorage.InitNewBaiduUploadJournal(args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(enrollment)
+	case "--fingerprint":
+		fingerprint, err := cloudstorage.BaiduUploadJournalFingerprint(args[1])
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, fingerprint)
+		return err
+	default:
+		return errors.New(usage)
 	}
-	_, e = fmt.Fprintln(out, fingerprint)
-	return e
 }

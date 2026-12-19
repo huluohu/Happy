@@ -98,14 +98,26 @@ func TestBaiduNativeInstallProfileRestartAndDisable(t *testing.T) {
 	v := map[string]any{"version": 1, "clientId": "ownedFixtureBaidu", "clientSecretFile": secret, "folder": "/approved", "callback": callback}
 	raw, _ := json.Marshal(v)
 	write(profile, raw)
-	v["uploadJournalDirectory"] = journal
-	journalIdentity := strings.Repeat("a", 64)
-	v["uploadJournalIdentity"] = journalIdentity
-	write(filepath.Join(journal, "baidu-journal.identity"), []byte(journalIdentity+"\n"))
-	fingerprint, e := cloudstorage.BaiduUploadJournalFingerprint(journal)
+	initArgs := []string{baiduJournalCommand, "--init-new", journal}
+	var initJournal *exec.Cmd
+	if exe := os.Getenv("HAPPY_TEST_BAIDU_PROFILE_EXECUTABLE"); exe != "" {
+		initJournal = exec.CommandContext(t.Context(), exe, initArgs...)
+	} else {
+		initJournal = exec.CommandContext(t.Context(), os.Args[0],
+			append([]string{"-test.run=^TestRcloneCLIHelperProcess$", "--"}, initArgs...)...)
+		initJournal.Env = append(os.Environ(), "HAPPY_TEST_RCLONE_CLI=1")
+	}
+	initialized, e := initJournal.Output()
 	if e != nil {
 		t.Fatal(e)
 	}
+	var enrollment cloudstorage.BaiduJournalEnrollment
+	if e = json.Unmarshal(initialized, &enrollment); e != nil || enrollment.Directory != journal {
+		t.Fatal("fresh journal receipt does not name the private fixture root", e)
+	}
+	journalIdentity, fingerprint := enrollment.Identity, enrollment.Fingerprint
+	v["uploadJournalDirectory"] = enrollment.Directory
+	v["uploadJournalIdentity"] = journalIdentity
 	v["uploadJournalFingerprint"] = fingerprint
 
 	raw, _ = json.Marshal(v)

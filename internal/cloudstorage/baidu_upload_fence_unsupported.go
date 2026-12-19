@@ -7,3 +7,7 @@ func openBaiduUploadFence(string, string, ...string) (baiduUploadFence, error) {
 }
 
 func BaiduUploadJournalFingerprint(string) (string, error) { return "", ErrUnsupported }
+
+func InitNewBaiduUploadJournal(string) (BaiduJournalEnrollment, error) {
+	return BaiduJournalEnrollment{}, ErrUnsupported
+}

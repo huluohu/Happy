@@ -58,14 +58,21 @@ happy-native start-baidu-managed
 
 ## 可选启用上传
 
-在 Linux 便携入口，只有确认应用和目录允许写入后，才同时配置 `uploadJournalDirectory`、`uploadJournalIdentity` 和 `uploadJournalFingerprint`。先停机，选定权威的最新上传记录目录。它应由同一系统账号独占（权限 0700），不能和密钥或数据目录重叠或使用符号链接。首次启用或从尚无标记的旧版本升级时，核对这是权威目录，再以运行用户生成随机标识，在该目录**仅创建一次** `baidu-journal.identity`（权限 0600，内容为 64 位小写十六进制加一个换行），把相同的一行去掉换行填入私有配置的 `uploadJournalIdentity`。例如，仅在确认的原记录目录中执行：
+在 Linux 便携入口，先确认应用和指定目录允许写入，并停止 Happy。全新启用上传时，选一个专用的空目录，由 Happy 的运行账号独占（权限 0700），不能和密钥、数据目录或文件库重叠，也不能使用符号链接。以同一运行账号执行：
 
 ~~~sh
-(umask 077; set -C; openssl rand -hex 32 > /path/to/separate/baidu-journal/baidu-journal.identity)
+happy baidu-upload-journal --init-new /path/to/separate/baidu-journal
 ~~~
 
-已有标记不得覆盖。在已停机且确认是最新、权威的原记录目录后，以同一个运行账号执行
-`happy baidu-upload-journal --fingerprint /path/to/separate/baidu-journal`，把输出填入 `uploadJournalFingerprint`，与私有配置单独保留。命令不会写入或重新标记目录。已经使用旧版写入配置的安装也需要这一步；不能确认原目录时，移除三个写入选项，以只读启动。使用旧环境变量配置时，对应的新增字段为 `HAPPY_BAIDU_NETDISK_UPLOAD_JOURNAL_FINGERPRINT`。
+将输出中的 `uploadJournalDirectory`、`uploadJournalIdentity`、`uploadJournalFingerprint` 三项合并进现有私有配置，不要覆盖其他字段。命令只初始化本地记录，不会启动 Happy、访问百度、增加授权或上传文件。非空目录、已有标记或中断留下的标记都会拒绝；失败后不要删除标记来重试。
+
+已有上传历史时不要使用新建命令。先核对原目录确实是最新、权威的原上传记录，再保留原标记与原身份。旧版从未标记过的记录仅在停机、确认原目录后，才以运行账号在原目录创建一次标记，不覆盖任何文件：
+
+~~~sh
+(umask 077; set -C; openssl rand -hex 32 > /path/to/original/baidu-journal/baidu-journal.identity)
+~~~
+
+将原标记中去掉换行的一行填为 `uploadJournalIdentity`；在同一目录运行只读的 `happy baidu-upload-journal --fingerprint /path/to/original/baidu-journal` 取得 `uploadJournalFingerprint`。无法确认原记录时移除三个写入选项，以只读启动。旧环境变量配置对应的指纹字段为 `HAPPY_BAIDU_NETDISK_UPLOAD_JOURNAL_FINGERPRINT`。
 
 指纹校验目录的设备、文件系统目录身份及原标记。目录副本即使放回同一路径、具有同样的权限且包含同一标记，也不恢复写权限。实际运行中如果原记录目录被更换，现有读取仍可用，但手动上传和补齐不再发起下一步传输。如果原卷身份改变，使用只读恢复并先核对云端状态；不要为过关而给旧副本重新生成指纹。这一检查不能识别人为把旧记录直接覆盖进同一个原目录，因此升级与恢复必须保留其最新完整内容，不在两个实例间共用。详见[手动上传](baidu-manual-upload.md)。
 
