@@ -12,6 +12,7 @@ const httpsReviewSecret = "HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE";
 const automatedTag =
   "(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))";
 const policy = {
+  "baidu-browser.yml": [[], []],
   "ci.yml": [[], []],
   "core-race.yml": [[], []],
   "docker-hub.yml": [[], hubSecrets],
