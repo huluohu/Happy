@@ -38,7 +38,7 @@
 以下用于 **Linux 全新安装**。需要 Docker Engine 28+、Buildx、Compose 2.24.4+、Python 3.11+ 和本地默认 Docker 套接字。下载发布说明里链接的**同版本源码归档**并解压，仅用其中的安装脚本和根目录 `docker-compose.yml`，不在本机构建镜像。
 
 1. 从可信发布记录取得完整版本号和 `docker.io/…@sha256:…` 双架构索引引用。没有已发布且核对过的索引，不要猜镜像名，也不要用 `latest`。
-2. 准备一个新项目名、一个已有的空文件目录（属主 `10001:10001`、权限 `0700`），以及项目和文件盘之外的私有目录（`0700`）。私有目录内放三个 `0600` 普通文件：[含 localhost 证书及匹配私钥的 management-tls.json](docs/native-management-https.md)、`management-ca.pem` 和[密码策略](docs/password-policy.md#format-and-provenance) `password-policy.json`。首装前确认本机 `127.0.0.1:16666` 未占用。
+2. 准备一个新项目名、一个已有的空文件目录（属主 `10001:10001`、权限 `0700`），以及项目和文件盘之外的私有目录（`0700`）。执行安装的本机账号必须能读取文件目录和自己的私有输入；仅有 Docker 权限不够，不要放宽目录权限。私有目录内放三个 `0600` 普通文件：[含 localhost 证书及匹配私钥的 management-tls.json](docs/native-management-https.md)、`management-ca.pem` 和[密码策略](docs/password-policy.md#format-and-provenance) `password-policy.json`。首装前确认本机 `127.0.0.1:16666` 未占用。
 3. 在解压目录用 Bash 预检，再安装。填入实际 `IMAGE` 和 `VERSION`，改成自己的路径；64 位 ARM 用 `--arch arm64`。
 
 ```bash

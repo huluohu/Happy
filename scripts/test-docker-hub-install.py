@@ -9,6 +9,7 @@ import runpy
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -178,6 +179,29 @@ class Hub(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app["empty_media"](tmp)
                 self.assertEqual(old.read_bytes(), b"untouched")
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_preflight_explains_host_file_access_before_any_docker_write(self):
+        docker = ["docker", "--host", LOCAL]
+
+        def no_docker(*args, **kwargs):
+            self.fail("unexpected Docker call after the file directory was refused")
+
+        def run_install(*args, **kwargs):
+            return app["install"](*args[:7], execute=no_docker, **kwargs)
+
+        argv = ["install-hub.py", "--image", IMAGE, "--arch", "amd64", "--project", PROJECT,
+                "--storage-dir", MEDIA, "--version", "v1.2.3"]
+        with (
+            patch.dict(app["main"].__globals__, {"install": run_install}),
+            patch.dict(app["storage"], {"docker_connection": lambda _execute: (docker, {}),
+                                        "host_identity": lambda _path: (12, 34)}),
+            patch.dict(app["fresh"], {"verify": lambda *_args, **_kwargs: LOCAL}),
+            patch.object(sys, "argv", argv),
+            patch.object(os, "open", side_effect=PermissionError(MEDIA)),
+            self.assertRaisesRegex(SystemExit, "Cannot read the file directory on the host"),
+        ):
+            app["main"]()
 
     def test_management_port_rejects_occupancy_and_releases_probe(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:

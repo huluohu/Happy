@@ -61,16 +61,23 @@ def selection(image, arch, project, media):
                  HAPPY_HUB_ARCH=arch))
 
 
+class HostMediaUnreadable(PermissionError):
+    pass
+
+
 def empty_media(media):
-    expected = storage["host_identity"](media)
-    fd = os.open(media, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
-        info = os.fstat(fd)
-        with os.scandir(fd) as entries:
-            need((info.st_dev, info.st_ino) == expected and next(entries, None) is None
-                 and storage["host_identity"](media) == expected, "media_not_empty_or_changed")
-    finally:
-        os.close(fd)
+        expected = storage["host_identity"](media)
+        fd = os.open(media, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            info = os.fstat(fd)
+            with os.scandir(fd) as entries:
+                need((info.st_dev, info.st_ino) == expected and next(entries, None) is None
+                     and storage["host_identity"](media) == expected, "media_not_empty_or_changed")
+        finally:
+            os.close(fd)
+    except PermissionError as exc:
+        raise HostMediaUnreadable() from exc
 
 
 PRESTART_OBSERVE = r"""
@@ -912,6 +919,11 @@ def main():
     except ResumePostCreatePort:
         sys.exit("Management port became unavailable after container creation. Freeing it is not enough to resume. "
                  "Do not replay resume or apply. Keep both storage roots and all receipts.")
+    except HostMediaUnreadable:
+        sys.exit("Cannot read the file directory on the host. Docker access alone is not enough. "
+                 "Use an authorized local account that can inspect the directory and its own private inputs. "
+                 "Keep the directory at 10001:10001 and 0700. If setup has already started, "
+                 "keep the existing volumes and receipts; do not initialize again.")
     except ManagementPortUnavailable:
         sys.exit("Local management port 127.0.0.1:16666 is unavailable. Free the port before starting "
                  "a fresh installation. Keep any existing volumes and original receipt.")
