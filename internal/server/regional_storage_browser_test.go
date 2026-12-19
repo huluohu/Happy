@@ -1453,7 +1453,21 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		t.Fatal(e)
 	}
 	browserExited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(browserExited) }()
+	var browserExitErr error
+	go func() {
+		browserExitErr = cmd.Wait()
+		close(browserExited)
+	}()
+	// Only report before any navigation or test credentials enter the browser.
+	startupLog := func() string {
+		logFile, err := os.Open(log.Name())
+		if err != nil {
+			return ""
+		}
+		defer logFile.Close()
+		output, _ := io.ReadAll(io.LimitReader(logFile, 4096))
+		return string(bytes.TrimSpace(output))
+	}
 	defer func() {
 		select {
 		case <-browserExited:
@@ -1484,13 +1498,20 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 				return
 			}
 		}
-		if browserProbe != nil {
+		if desc == "Chromium debugging port" {
+			t.Logf("Chromium startup output: %q", startupLog())
+		} else if browserProbe != nil {
 			t.Logf("browser state: %v", browserProbe())
 		}
 		t.Fatalf("did not observe %s", desc)
 	}
 	var port string
 	wait("Chromium debugging port", func() bool {
+		select {
+		case <-browserExited:
+			t.Fatalf("Chromium exited before opening its debugging port (%v); startup output: %q", browserExitErr, startupLog())
+		default:
+		}
 		b, e := os.ReadFile(filepath.Join(profile, "DevToolsActivePort"))
 		if e != nil {
 			return false
