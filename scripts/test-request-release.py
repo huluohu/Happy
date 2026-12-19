@@ -16,11 +16,14 @@ class ReleaseRequest(TestCase):
         self.calls = []
         self.refs = []
         self.main = COMMIT
+        self.relation = {}
 
     def api(self, method, endpoint, body=None):
         self.calls.append((method, endpoint, body))
         if endpoint == REPO+"/git/ref/heads/main":
             return {"object": {"type":"commit","sha": self.main, "url":"https://api.github.com/repos/huluohu/Happy/git/commits/"+self.main}}
+        if endpoint == REPO+f"/compare/{COMMIT}...{self.main}?per_page=1":
+            return self.relation
         if endpoint == REPO+"/git/matching-refs/tags/v0.1.0":
             return list(self.refs)
         if endpoint == REPO+"/git/refs":
@@ -50,8 +53,18 @@ class ReleaseRequest(TestCase):
                 self.assertEqual(request(self.run | delta, COMMIT, "v0.1.0", self.api), "not-eligible")
                 self.assertEqual(self.calls, [])
 
-    def test_main_moves_before_tag_creation(self):
+    def test_newer_push_keeps_exact_release_source(self):
         self.main = "b"*40
+        self.relation = dict(status="ahead", behind_by=0,
+                             base_commit={"sha":COMMIT}, merge_base_commit={"sha":COMMIT})
+        self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "dispatched")
+        tagged = next(row[2] for row in self.calls if row[0] == "POST" and row[1].endswith("/git/refs"))
+        self.assertEqual(tagged, {"ref":"refs/tags/v0.1.0", "sha":COMMIT})
+
+    def test_ci_source_no_longer_on_main_is_not_tagged(self):
+        self.main = "b"*40
+        self.relation = dict(status="diverged", behind_by=1,
+                             base_commit={"sha":COMMIT}, merge_base_commit={"sha":"a"*40})
         self.assertEqual(request(self.run, COMMIT, "v0.1.0", self.api), "not-eligible")
         self.assertFalse(any(x[0] == "POST" for x in self.calls))
 

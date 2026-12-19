@@ -34,7 +34,19 @@ def request(run, request_sha, version, api):
         return "not-eligible"
     head = api("GET", REPO+"/git/ref/heads/main")
     if not matches_commit(head, request_sha):
-        return "not-eligible"
+        current = head.get("object") or {}
+        current_sha = current.get("sha")
+        if current.get("type") != "commit" or not isinstance(current_sha, str) or not SHA.fullmatch(current_sha):
+            return "not-eligible"
+        # Ordinary pushes may advance main while this exact CI run completes.
+        # Tag only the reviewed source, never the newer head or a removed commit.
+        relation = api("GET", REPO+f"/compare/{request_sha}...{current_sha}?per_page=1")
+        if not isinstance(relation, dict) or relation.get("status") != "ahead" or relation.get("behind_by") != 0:
+            return "not-eligible"
+        for key in ("base_commit", "merge_base_commit"):
+            item = relation.get(key)
+            if not isinstance(item, dict) or item.get("sha") != request_sha:
+                return "not-eligible"
     ref = "refs/tags/"+version
     lookup = REPO+"/git/matching-refs/tags/"+version
     tags = [x for x in api("GET", lookup) if x.get("ref") == ref]
