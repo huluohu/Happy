@@ -113,7 +113,7 @@ jobs:
           NATIVE_ID: ${{ needs.native.outputs.artifact_id }}
         shell: bash
         run: '[[ "$NATIVE_ID" =~ ^[1-9][0-9]{0,14}$ ]]'
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
