@@ -124,7 +124,7 @@ jobs:
             /usr/bin/id
             /usr/bin/stat -f -c 'Go test temporary filesystem: %T' "${TMPDIR:-/tmp}"
           fi
-          sh scripts/check.sh --hosted-core-complete
+          sh scripts/check.sh --hosted-preview-core-native-web-complete
       - name: Official gRPC interoperability (owned loopback)
         working-directory: tests/grpc-interop
         env:
@@ -154,21 +154,75 @@ jobs:
           (cd web && npm audit --audit-level=high)
           sh scripts/go.sh run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/... ./internal/... ./web
 
-  # Keep the existing check name and require both same-run jobs to pass.
+  # Run these independent source checks alongside the rest of CI.
+  native-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the current workflow source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Verify the standalone Linux native adapter
+        run: |
+          dependencies=$(sh scripts/go.sh list -test -deps ./packaging/native/linux-systemd/...)
+          if printf '%s\n' "$dependencies" | grep -Eq '^happy[.]local/happy/web($|[ /])'; then
+            printf '%s\n' 'Linux native checks unexpectedly need generated web assets' >&2
+            exit 1
+          fi
+          sh packaging/native/linux-systemd/check.sh
+
+  # This read-only source check needs neither compiled programs nor web/dist.
+  web-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the current workflow source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: |
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts
+        working-directory: web
+      - run: sh scripts/check.sh --hosted-preview-web-only
+
+  # Keep the existing check name and require every same-run lane to pass.
   checks:
-    needs: [core-race, quality]
+    needs: [core-race, quality, native-quality, web-quality]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
     steps:
-      - name: Require all same-run core race and quality checks
+      - name: Require all same-run CI lanes
         env:
           CORE_RACE_RESULT: ${{ needs.core-race.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
+          NATIVE_RESULT: ${{ needs.native-quality.result }}
+          WEB_RESULT: ${{ needs.web-quality.result }}
         run: |
-          if [ "$CORE_RACE_RESULT" != success ] || [ "$QUALITY_RESULT" != success ]; then
-            printf 'CI requires both lanes: core-race=%s quality=%s\n' "$CORE_RACE_RESULT" "$QUALITY_RESULT" >&2
+          if [ "$CORE_RACE_RESULT" != success ] || [ "$QUALITY_RESULT" != success ] ||
+             [ "$NATIVE_RESULT" != success ] || [ "$WEB_RESULT" != success ]; then
+            printf 'CI requires every lane: core-race=%s quality=%s native-quality=%s web-quality=%s\n' \
+              "$CORE_RACE_RESULT" "$QUALITY_RESULT" "$NATIVE_RESULT" "$WEB_RESULT" >&2
             exit 1
           fi
 

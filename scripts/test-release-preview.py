@@ -440,24 +440,30 @@ python3() { printf 'python:%s\n' "$*"; }
 
     def test_ci_quality_runs_in_parallel_but_required_checks_fail_closed(self):
         ci = jobs((WORKFLOWS / "ci.yml").read_text())
-        self.assertIn("quality", ci, "Non-core CI is still serialized behind the race lanes")
-        quality = ci["quality"]
-        self.assertNotRegex(quality, r"(?m)^    (needs|if|continue-on-error):")
-        self.assertIn("sh scripts/check.sh --hosted-core-complete", quality)
+        for lane in ("quality", "native-quality", "web-quality"):
+            self.assertIn(lane, ci, f"{lane} must have its own runner")
+            self.assertNotRegex(ci[lane], r"(?m)^    (needs|if|continue-on-error):")
+        self.assertIn("sh scripts/check.sh --hosted-preview-core-native-web-complete", ci["quality"])
+        self.assertIn("sh packaging/native/linux-systemd/check.sh", ci["native-quality"])
+        self.assertIn("sh scripts/check.sh --hosted-preview-web-only", ci["web-quality"])
+        for lane in ("native-quality", "web-quality"):
+            self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', ci[lane])
+            self.assertIn("contents: read", ci[lane])
+            self.assertNotIn("secrets.", ci[lane])
         checks = ci["checks"]
-        self.assertIn("needs: [core-race, quality]", checks)
+        self.assertIn("needs: [core-race, quality, native-quality, web-quality]", checks)
         self.assertIn("always() && !cancelled()", checks)
-        self.assertIn("CORE_RACE_RESULT: ${{ needs.core-race.result }}", checks)
-        self.assertIn("QUALITY_RESULT: ${{ needs.quality.result }}", checks)
+        lanes = {"CORE_RACE_RESULT": "core-race", "QUALITY_RESULT": "quality",
+                 "NATIVE_RESULT": "native-quality", "WEB_RESULT": "web-quality"}
+        for var, lane in lanes.items():
+            self.assertIn(f"{var}: " + "${{ needs." + lane + ".result }}", checks)
         shell = textwrap.dedent(checks.split("        run: |\n", 1)[1])
         results = ("success", "failure", "skipped", "cancelled", "")
-        for core in results:
-            for quality in results:
-                with self.subTest(core=core, quality=quality):
-                    run = subprocess.run(["bash", "-euo", "pipefail", "-c", shell],
-                                         env={"CORE_RACE_RESULT": core, "QUALITY_RESULT": quality},
-                                         capture_output=True, text=True)
-                    self.assertEqual(run.returncode == 0, core == quality == "success", run.stderr)
+        for states in product(results, repeat=len(lanes)):
+            with self.subTest(states=states):
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", shell],
+                                     env=dict(zip(lanes, states)), capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, all(x == "success" for x in states), run.stderr)
 
     def test_reuses_the_same_runner_outputs_for_all_three_consumers(self):
         for name in ("openwrt", "docker-build", "nas"):
