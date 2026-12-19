@@ -1256,6 +1256,16 @@ class NativeProductCohortPreflight(unittest.TestCase):
                     self.assertEqual(seen, expected)
 
 
+class NativeManagerDependencies(unittest.TestCase):
+    def test_package_manager_does_not_compile_application_core(self):
+        result = subprocess.run(
+            ['sh', 'scripts/go.sh', 'list', '-deps', './packaging/native/linux-systemd/cmd/happy-native'],
+            cwd=REPO, env={**os.environ, **build.target_environment('linux', 'amd64')},
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        )
+        self.assertNotIn('happy.local/happy/internal/core', result.stdout.splitlines())
+
+
 class NativeFixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

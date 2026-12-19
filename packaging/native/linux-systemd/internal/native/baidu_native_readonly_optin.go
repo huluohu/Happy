@@ -8,7 +8,7 @@ import (
 	"path"
 	"strings"
 
-	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/cloudstorage"
 )
 
 const (
@@ -142,7 +142,7 @@ func validateBaiduManagedInputs(review baiduManagedReviewedUnit, profile, key []
 	if !baiduManagedDigestValid(review.policySHA) || review.approval.Format != baiduManagedApprovalFormat {
 		return fail()
 	}
-	p, err := core.DecodeBaiduManagedReadOnlyMaterial(profile, key, review.approval.ProfileSHA, review.approval.AppKeySHA)
+	p, err := cloudstorage.DecodeBaiduManagedReadOnlyMaterial(profile, key, review.approval.ProfileSHA, review.approval.AppKeySHA)
 	if err != nil {
 		return fail()
 	}

@@ -1,4 +1,4 @@
-package core
+package cloudstorage
 
 import (
 	"crypto/sha256"
@@ -21,14 +21,13 @@ func TestBaiduManagedReadOnlyMaterial(t *testing.T) {
 	}
 	p, err := DecodeBaiduManagedReadOnlyMaterial(profile, key, pin(profile), pin(key))
 	if err != nil || p.ClientID != app || p.Folder != dir || p.Callback != cb || p.Secret != keyText ||
-		p.UploadJournal != "" || p.JournalIdentity != "" || p.JournalFingerprint != "" ||
 		strings.Contains(fmt.Sprintf("%v %#v", p, p), keyText) {
 		t.Fatal("exact read-only material did not match the native directory profile")
 	}
 	reject := func(t *testing.T, profile, key []byte, profileSHA, keySHA string) {
 		t.Helper()
 		p, err := DecodeBaiduManagedReadOnlyMaterial(profile, key, profileSHA, keySHA)
-		if err == nil || p != (BaiduNativeProfile{}) || strings.Contains(err.Error(), keyText) {
+		if err == nil || p != (BaiduManagedReadOnlyMaterial{}) || strings.Contains(err.Error(), keyText) {
 			t.Fatal("unapproved material was not rejected privately")
 		}
 	}
@@ -47,6 +46,8 @@ func TestBaiduManagedReadOnlyMaterial(t *testing.T) {
 			strings.TrimSuffix(raw, "}") + `,"accessToken":"ignored"}`,
 			strings.TrimSuffix(raw, "}") + `,"uploadJournalDirectory":null}`,
 			strings.TrimSuffix(raw, "}") + `,"clientId":"duplicate"}`,
+			strings.Replace(raw, `"clientId":`, `"ClientId":`, 1),
+			raw + `{}`,
 		} {
 			mutated := []byte(body)
 			reject(t, mutated, key, pin(mutated), pin(key))

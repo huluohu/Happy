@@ -12,5 +12,9 @@ import (
 )
 
 func ReadBaiduManagedForProduct(ctx context.Context) (core.BaiduNativeProfile, error) {
-	return native.ReadBaiduManagedForProduct(ctx)
+	material, err := native.ReadBaiduManagedForProduct(ctx)
+	if err != nil {
+		return core.BaiduNativeProfile{}, err
+	}
+	return core.BaiduNativeProfile{ClientID: material.ClientID, Secret: material.Secret, Folder: material.Folder, Callback: material.Callback}, nil
 }

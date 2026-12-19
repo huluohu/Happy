@@ -3,7 +3,7 @@ package native
 import (
 	"encoding/json"
 
-	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/cloudstorage"
 )
 
 // Build the same closed, canonical payload the existing independent-review
@@ -23,7 +23,7 @@ func buildBaiduReviewProposal(r Release, receipt InstallationReceipt, manager, q
 	if profileSHA == keySHA {
 		return nil, errBaiduManagedOptInRefused
 	}
-	if _, err := core.DecodeBaiduManagedReadOnlyMaterial(profile, key, profileSHA, keySHA); err != nil {
+	if _, err := cloudstorage.DecodeBaiduManagedReadOnlyMaterial(profile, key, profileSHA, keySHA); err != nil {
 		return nil, errBaiduManagedOptInRefused
 	}
 	return json.Marshal(baiduManagedApprovalV1{

@@ -1,13 +1,13 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+
+	"happy.local/happy/internal/jsonbound"
 )
 
 type BusinessAuthPolicy struct {
@@ -16,37 +16,12 @@ type BusinessAuthPolicy struct {
 	ExcludedPaths []string `json:"excludedPaths,omitempty"`
 }
 
-// strictObject rejects duplicate, case-aliased and unknown fields before normal decoding.
 func strictObject(raw []byte, fields map[string]bool, out any) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	tok, e := d.Token()
-	if e != nil || tok != json.Delim('{') {
+	e := jsonbound.DecodeObject(raw, fields, out)
+	if e == jsonbound.ErrObject {
 		return fail("invalid_policy")
 	}
-	seen := map[string]bool{}
-	for d.More() {
-		tok, e = d.Token()
-		if e != nil {
-			return fail("invalid_policy")
-		}
-		k, ok := tok.(string)
-		if !ok || seen[k] || !fields[k] {
-			return fail("invalid_policy")
-		}
-		seen[k] = true
-		var v json.RawMessage
-		if d.Decode(&v) != nil {
-			return fail("invalid_policy")
-		}
-	}
-	if tok, e = d.Token(); e != nil || tok != json.Delim('}') {
-		return fail("invalid_policy")
-	}
-	var tail any
-	if d.Decode(&tail) != io.EOF {
-		return fail("invalid_policy")
-	}
-	return json.Unmarshal(raw, out)
+	return e
 }
 func (p *BusinessAuthPolicy) UnmarshalJSON(raw []byte) error {
 	type plain BusinessAuthPolicy

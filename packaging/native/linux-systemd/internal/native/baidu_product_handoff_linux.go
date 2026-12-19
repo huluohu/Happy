@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"happy.local/happy/internal/core"
+	"happy.local/happy/internal/cloudstorage"
 )
 
 const baiduProductHandoff = "/run/happy-baidu-native-start-v1.sock"
@@ -156,7 +156,7 @@ func credentialLeafMatchesReceipt(v baiduCredentialLeafObservation, r baiduRootS
 
 // ReadBaiduManagedForProduct is valid only for the exact executable and
 // invocation already checked by the root-owned manager transaction.
-func ReadBaiduManagedForProduct(parent context.Context) (out core.BaiduNativeProfile, err error) {
+func ReadBaiduManagedForProduct(parent context.Context) (out cloudstorage.BaiduManagedReadOnlyMaterial, err error) {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	reader, err := newServiceReader(renderBaiduManagedOptInUnit)
@@ -225,7 +225,7 @@ func ReadBaiduManagedForProduct(parent context.Context) (out core.BaiduNativePro
 				return errBaiduRootReceiptRefused
 			}
 			defer clear(key)
-			got, err := core.DecodeBaiduManagedReadOnlyMaterial(profile, key, receipt.Approval.ProfileSHA, receipt.Approval.KeySHA)
+			got, err := cloudstorage.DecodeBaiduManagedReadOnlyMaterial(profile, key, receipt.Approval.ProfileSHA, receipt.Approval.KeySHA)
 			if err != nil || !still() {
 				return errBaiduRootReceiptRefused
 			}
@@ -233,7 +233,7 @@ func ReadBaiduManagedForProduct(parent context.Context) (out core.BaiduNativePro
 			return nil
 		})
 	if err != nil {
-		out = core.BaiduNativeProfile{}
+		out = cloudstorage.BaiduManagedReadOnlyMaterial{}
 	}
 	return out, err
 }
