@@ -149,6 +149,14 @@ func (l *browserLease) owned(owner string) bool {
 }
 
 func (c *BrowserConnection) prune(now time.Time) {
+	if l := c.lease; l != nil && l.directoryPending != nil && !l.directoryBusy && l.directoryPending.declined.Load() {
+		// The directory-only lease has no reader or other grant. Its listener
+		// is already retired; let its handler flush the denial page before
+		// canceling the old lease's parent. A new Begin binds independently.
+		c.lease = nil
+		context.AfterFunc(l.directoryPending.ctx, l.cancel)
+		return
+	}
 	if l := c.lease; l != nil && (!now.Before(l.expires) || (l.directoryPending != nil && !l.directoryBusy && l.directoryPending.ctx.Err() != nil)) {
 		c.clear()
 		return

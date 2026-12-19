@@ -38,6 +38,7 @@ type baiduDirectorySession struct {
 	codes               chan string
 	used                atomic.Bool
 	sealed              atomic.Bool
+	declined            atomic.Bool
 	http                *http.Client
 }
 
@@ -207,6 +208,9 @@ func (s *baiduDirectorySession) callbackHandler(owner string, callback *url.URL,
 		s.sealed.Store(true)
 		retireCallback()
 		if denied {
+			// The owner can return as soon as the response bytes arrive.
+			// Retire the review before acknowledging, not after Flush.
+			s.declined.Store(true)
 			if deniedForbidden {
 				w.WriteHeader(http.StatusForbidden)
 			}

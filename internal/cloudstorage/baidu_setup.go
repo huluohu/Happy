@@ -38,7 +38,7 @@ func (c *BrowserConnection) BaiduSetupStatus(owner string) BaiduSetup {
 		switch {
 		case l.reader != nil:
 			s.Consent = "connected"
-		case l.directoryPending != nil && l.directoryPending.ctx.Err() != nil:
+		case l.directoryPending != nil && (l.directoryPending.declined.Load() || l.directoryPending.ctx.Err() != nil):
 			// Expired pending consent is not a usable review.
 		case l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1:
 			s.Consent = "review-required"

@@ -69,6 +69,70 @@ func TestBaiduDirectoryReviewReadyBeforeAcknowledgingCallback(t *testing.T) {
 	}
 }
 
+func TestBaiduDirectoryDenialIsFinalBeforeAcknowledgingCallback(t *testing.T) {
+	const owner = "fixture-owner"
+	const callback = "http://127.0.0.1:8902/registered/baidu"
+	target, err := url.Parse(callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	transport := baiduDirectoryFixtureTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, ErrProvider
+	})
+	connection := &BrowserConnection{provider: "baidu", clock: time.Now, folder: "/owned"}
+	connection.openDirectory = func(ctx context.Context, owner string) (*baiduDirectorySession, error) {
+		state, _, consent, err := newRegionalConsent("baidu", owner, time.Now(), false)
+		if err != nil {
+			return nil, err
+		}
+		s := newBaiduDirectoryState(ctx, baiduDirectoryConfig{callback: callback}, state, consent, transport)
+		s.server = &http.Server{}
+		return s, nil
+	}
+	start, err := connection.Begin(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connection.lease.directoryPending
+	defer session.close()
+	defer func() {
+		connection.mu.Lock()
+		defer connection.mu.Unlock()
+		connection.clear()
+	}()
+	retired := false
+	writer := baiduCallbackAckRecorder{ResponseRecorder: httptest.NewRecorder(), onWrite: func() {
+		if !retired || calls != 0 {
+			t.Fatal("denial did not retire the callback without a token exchange")
+		}
+		if setup := connection.BaiduSetupStatus(owner); setup.Consent != "required" {
+			t.Errorf("denial response still presents consent as %s", setup.Consent)
+		}
+		if status := connection.Status(owner); status.Awaiting || status.Connected || status.BaiduReviewID != "" {
+			t.Error("denial response still presents its old review")
+		}
+		retry, err := connection.Begin(owner)
+		if err != nil || retry.BaiduDirectoryReview == "" || retry.BaiduDirectoryReview == start.BaiduDirectoryReview {
+			t.Fatalf("cannot prepare a fresh review when the denial is acknowledged: %v", err)
+		}
+		if session.ctx.Err() != nil {
+			t.Fatal("reading the next review canceled the original denial response before flush")
+		}
+	}}
+	query := url.Values{"error": {"access_denied"}, "state": {session.state}}
+	request := httptest.NewRequest(http.MethodGet, target.Path+"?"+query.Encode(), nil)
+	request.Host = target.Host
+	session.callbackHandler(owner, target, func(*http.Request) bool { return true }, func() { retired = true }, true).ServeHTTP(writer, request)
+	if writer.Code != http.StatusForbidden || len(session.codes) != 0 || calls != 0 {
+		t.Fatal("denied consent did not return a no-exchange acknowledgment")
+	}
+	if status := connection.Status(owner); !status.Awaiting || status.BaiduReviewID == start.BaiduDirectoryReview {
+		t.Fatal("closing the denied callback disturbed the new review")
+	}
+}
+
 func TestBaiduDirectoryOwnedLoopbackGrantAndCatalog(t *testing.T) {
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
