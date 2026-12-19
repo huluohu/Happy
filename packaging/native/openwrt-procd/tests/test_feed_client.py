@@ -134,6 +134,10 @@ class FeedClient(unittest.TestCase):
         self.assertNotEqual(apk[2], alias[2])
         malformed = self.key("bad-pem", b"not a PEM")
         invalid = self.key("bad-ipk", b"untrusted comment: bad\nYWJj\n")
+        # The client accepts arbitrary comments in installed public keys, but
+        # publishing must not export the operator's custom comment.
+        stock_ipk = self.key("stock-ipk", b"untrusted comment: public key 0001020304050607\n"
+                             + Path(self.ipk[1]).read_bytes().splitlines()[1] + b"\n")
         # No signing: inert inputs stand in for the three private files.
         raw = {role: base64.b64encode(("fixture-"+role).encode()).decode() for role in feed["KEYS"]}
 
@@ -145,8 +149,9 @@ class FeedClient(unittest.TestCase):
             with patch.dict(os.environ, env):
                 return feed["signing_options"](published, raw)
 
-        for case, second, third in (("alias", alias, self.ipk), ("pem", malformed, self.ipk),
-                                    ("usign", index, invalid), ("last-pin", index, [*self.ipk[:2], "0"*64])):
+        for case, second, third in (("alias", alias, stock_ipk), ("pem", malformed, stock_ipk),
+                                    ("usign", index, invalid), ("usign-custom-comment", index, self.ipk),
+                                    ("last-pin", index, [*stock_ipk[:2], "0"*64])):
             published = self.root/("material-"+case)
             published.mkdir()
             with self.subTest(case=case):
@@ -156,8 +161,8 @@ class FeedClient(unittest.TestCase):
         self.prepare(apk+["--index", *alias[1:]], "25.12", reject=True)
         published = self.root/"valid"
         published.mkdir()
-        result = options(published, apk, index, self.ipk)
-        for role, key in zip(feed["KEYS"], (apk, index, self.ipk), strict=True):
+        result = options(published, apk, index, stock_ipk)
+        for role, key in zip(feed["KEYS"], (apk, index, stock_ipk), strict=True):
             private, args = result[role]
             self.assertEqual(private.read_bytes(), base64.b64decode(raw[role]))
             self.assertEqual(args[1].read_bytes(), Path(key[1]).read_bytes())
