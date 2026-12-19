@@ -45,6 +45,7 @@ type baiduOwnedPairProvider struct {
 	changeUK                                                          atomic.Bool
 	loseCreateReply                                                   bool
 	withListedDigest                                                  bool
+	pcsWithoutErrno                                                   bool
 	listedDigestOverride                                              string // held under mu
 	outboundNamesake                                                  string // held under mu; after restart only
 	outboundReads                                                     atomic.Int32
@@ -200,7 +201,11 @@ func (p *baiduOwnedPairProvider) handle(r *http.Request, gen int32) (*http.Respo
 			return nil, false
 		}
 		*sent = true
-		response = fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data))
+		if p.pcsWithoutErrno {
+			response = fmt.Sprintf(`{"md5":"%x","request_id":2033381801001568557}`, md5.Sum(data))
+		} else {
+			response = fmt.Sprintf(`{"errno":0,"md5":"%x"}`, md5.Sum(data))
+		}
 	case "d.pcs.baidu.com/file/owned":
 		if r.Method != "GET" {
 			return nil, false

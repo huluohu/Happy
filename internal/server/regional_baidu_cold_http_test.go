@@ -87,6 +87,20 @@ func TestBaiduOwnedColdHTTPTimedOutbound(t *testing.T) {
 	}
 }
 
+func TestBaiduOwnedColdHTTPProviderPCSReceipt(t *testing.T) {
+	t.Run("paired import and upload after fresh authorization", func(t *testing.T) {
+		testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, pcsWithoutErrno: true})
+	})
+	t.Run("timed upload verifies completed receipt after reopening", func(t *testing.T) {
+		testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true,
+			standaloneHistory: true, timedAllKeptOriginal: "settled", pcsWithoutErrno: true})
+	})
+	t.Run("lost final receipt does not repeat the original upload after reopening", func(t *testing.T) {
+		testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true,
+			standaloneHistory: true, loseCreateReply: true, pcsWithoutErrno: true})
+	})
+}
+
 func TestBaiduOwnedColdHTTPTimedUploadOriginalAttempt(t *testing.T) {
 	testBaiduOwnedColdHTTPFreshGrant(t, false, &baiduColdLibrary{appLocal: true, unsavedPair: true, loseCreateReply: true, standaloneHistory: true})
 }
@@ -180,6 +194,7 @@ type baiduColdLibrary struct {
 	standaloneHistory    bool
 	timedCloseFault      bool
 	timedAllKeptOriginal string
+	pcsWithoutErrno      bool
 }
 
 func TestBaiduOwnedColdHTTPMountedPair(t *testing.T) {
@@ -207,6 +222,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		pairProvider = newBaiduOwnedPairProvider(folder, "明细.txt", payload)
 		pairProvider.loseCreateReply = library.loseCreateReply
 		pairProvider.withListedDigest = library.listedDigest
+		pairProvider.pcsWithoutErrno = library.pcsWithoutErrno
 		pairProvider.coldComparison = library.history
 		pairProvider.unsavedPair = library.unsavedPair
 		pairProvider.standaloneTimedOriginal = library.standaloneHistory
