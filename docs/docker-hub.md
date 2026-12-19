@@ -8,7 +8,7 @@
 
 1. 在 Docker Hub 建好**公开**目标仓库，给版本标签开启[不可变标签](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)（可选全部标签不可变）。工作流不替换已有版本；服务端锁定可防止其他发布者在检查和上传之间抢写同一版本。
 2. 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中，新增变量 `DOCKERHUB_REPOSITORY`（实际的 `namespace/repository`，小写，不带域名或标签）。在 **Settings → Environments → happy-release** 设置环境变量 `HAPPY_RELEASE_ENABLED=true`，并只在该环境添加机密 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，不要设置同名仓库或组织机密。仅授予目标仓库所需的读取与推送权限，无需删除权限。组织仓库名不必与登录名相同。
-3. 将 `happy-release` 环境限制为受信任的版本标签并配置审批。GitHub 标签保护可按需设置，不是发版前提。仅从已审核的提交创建新版本标签，例如 `v1.2.3`。
+3. 按[正式发布流程](release.md#触发正式发布)从默认分支发版。无需为了发布启用 GitHub 标签保护或环境人工审批；若环境本身已设审批，发布作业仍会遵守。
 
 统一工作流先构建两个架构，按同一次运行的索引摘要取回并复核镜像。发布后不使用发布凭据，按版本标签和摘要分别核对索引，再按摘要核对两个平台的清单。全部从匿名入口可读且字节相符才输出发布回执。这不等同于已拉取所有层。没有 `latest`，也不会逐个架构改写版本标签。
 
