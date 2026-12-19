@@ -532,6 +532,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
+		if status := s.runningBuildAuthority(r, p); status != http.StatusOK {
+			problem(w, status, "cloud_storage_owner_required")
+			return
+		}
 		if installed == nil && in.InstalledSelection != nil {
 			problem(w, http.StatusBadRequest, "invalid_input")
 			return
@@ -575,6 +579,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			Review string `json:"review"`
 		}
 		if !decodeFrontendTLS(w, r, &input) {
+			return
+		}
+		if status := s.runningBuildAuthority(r, p); status != http.StatusOK {
+			problem(w, status, "cloud_storage_owner_required")
 			return
 		}
 		var e error
