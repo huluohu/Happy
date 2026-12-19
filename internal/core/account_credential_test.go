@@ -128,7 +128,7 @@ func TestCredentialWritesRequirePolicyReauthAndSingleUseSecret(t *testing.T) {
 		t.Fatal("blocked secret accepted", e)
 	}
 	now := time.Now()
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	plan, e := g.PreviewAccountCredential(p, AccountDraft{Operation: "password", TargetID: p.Actor}, "synthetic persistent identity fixture", newSyntheticSecret)
 	if e != nil {
 		t.Fatal(e)
@@ -143,7 +143,7 @@ func TestCredentialWritesRequirePolicyReauthAndSingleUseSecret(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	now = now.Add(3 * time.Minute)
+	setSchedulerClock(g, now.Add(3*time.Minute))
 	if _, e = g.ExecuteAccountChange(p, plan.ID, "expired-secret"); e == nil || e.Error() != "approval_expired" {
 		t.Fatal("expired secret consumed", e)
 	}

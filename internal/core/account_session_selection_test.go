@@ -116,7 +116,7 @@ func TestSelectiveOthersRequiresExactReviewedMembershipAndPreservesCurrent(t *te
 				g.RevokeAccountSession(first)
 			case "expired":
 				now := first.authority.expires
-				g.now = func() time.Time { return now }
+				setSchedulerClock(g, now)
 			}
 			job, e := g.ExecuteAccountChange(p, plan.ID, "selected-others-"+kind)
 			if kind != "unchanged" {
@@ -277,7 +277,7 @@ func TestSelectiveCancelExpiryConflictAndConcurrentExecution(t *testing.T) {
 				}
 			case "expiry":
 				now := plan.Expires
-				g.now = func() time.Time { return now }
+				setSchedulerClock(g, now)
 			case "identity-version":
 				book, e := g.state.Identity.ApplyProfile(p.Actor, plan.IdentityVersion, "Synthetic changed profile")
 				if e != nil {
@@ -360,7 +360,7 @@ func TestSelectiveReviewDeadlineClipsToActorAndSelectedExpiry(t *testing.T) {
 	}
 	_, chosen := issuedFixture(t, g, "synthetic-expiry-selection")
 	now := p.authority.expires.Add(-time.Minute)
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	plan, e := g.PreviewSelectiveSessions(p, SessionRevokeDraft{TargetID: p.Actor, Mode: "one", SessionID: chosen.ID}, "synthetic persistent identity fixture")
 	if e != nil {
 		t.Fatal(e)

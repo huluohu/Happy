@@ -77,7 +77,7 @@ func TestAccountProfileRequiresReauthAndAtomicBoundApproval(t *testing.T) {
 func TestAccountProfileCancelExpiryAndConcurrentVersions(t *testing.T) {
 	g, p := profileGateway(t)
 	now := time.Now()
-	g.now = func() time.Time { return now }
+	setSchedulerClock(g, now)
 	draft := AccountDraft{Operation: "profile", DisplayName: "Cancelled"}
 	plan, e := g.PreviewAccountChange(p, draft, "synthetic persistent identity fixture")
 	if e != nil {
@@ -94,7 +94,7 @@ func TestAccountProfileCancelExpiryAndConcurrentVersions(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	now = now.Add(3 * time.Minute)
+	setSchedulerClock(g, now.Add(3*time.Minute))
 	if _, e = g.ExecuteAccountChange(p, plan.ID, "expired-profile"); e == nil || e.Error() != "approval_expired" {
 		t.Fatal("expired approval applied", e)
 	}
