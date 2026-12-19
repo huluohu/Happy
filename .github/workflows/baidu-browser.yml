@@ -1,0 +1,64 @@
+name: Baidu owned browser lifecycle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/baidu-browser.yml'
+      - '.go-version'
+      - '.node-version'
+      - 'scripts/interop/baidu/**'
+      - 'internal/cloudstorage/baidu*'
+      - 'internal/cloudstorage/browser_connection.go'
+      - 'internal/server/regional_baidu*'
+      - 'internal/server/regional_storage*.go'
+      - 'internal/server/regional_assets/workspace.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: happy-baidu-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  owned-browser:
+    if: >-
+      github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build the exact web assets
+        working-directory: web
+        run: |
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts
+          npm run build
+      - name: Exercise only owned credentials, HTTPS and loopback callbacks
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          test "$(id -u)" -ne 0
+          browser=$(command -v google-chrome)
+          test -x "$browser"
+          "$browser" --version
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24 -nolisten tcp' \
+            sh scripts/interop/baidu/owned-lifecycle.sh "$browser"

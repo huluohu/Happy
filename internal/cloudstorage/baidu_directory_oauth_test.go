@@ -224,6 +224,14 @@ func TestBaiduDirectoryRejectsMissingWrongOrBroadGrants(t *testing.T) {
 			t.Error("accepted invalid provider response:", v)
 		}
 	}
+	for _, flat := range []string{`null`, `""`, `"fixture"`} {
+		// A directory grant must be one nested authority, not a mixed envelope.
+		body := strings.Replace(envelope("netdisk", `["/批准的目录"]`, `""`),
+			`"errno":0,`, `"errno":0,"access_token":`+flat+`,`, 1)
+		if err := check(body); err == nil {
+			t.Errorf("accepted mixed token envelope with flat member %s", flat)
+		}
+	}
 	if e := check(envelope("basic,netdisk", `["/批准的目录"]`, `"http://localhost:8902/baidu/oauth?state=test-state"`)); e != nil {
 		t.Fatal(e)
 	}

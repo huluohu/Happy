@@ -279,10 +279,10 @@ func readBaiduDirectoryGrant(resp *http.Response, folder, callback, state string
 	copyResp := *resp
 	copyResp.Body = io.NopCloser(watched)
 	var envelope struct {
-		Errno      *int             `json:"errno"`
-		Data       json.RawMessage  `json:"data"`
-		Access     *json.RawMessage `json:"access_token"`
-		OAuthError string           `json:"error"`
+		Errno      *int            `json:"errno"`
+		Data       json.RawMessage `json:"data"`
+		Access     json.RawMessage `json:"access_token"`
+		OAuthError string          `json:"error"`
 	}
 	if e := readJSON(&copyResp, &envelope); e != nil || watched.N == 0 || envelope.Errno == nil || *envelope.Errno != 0 || envelope.Access != nil || envelope.OAuthError != "" || len(envelope.Data) == 0 {
 		return ephemeralGoogleGrant{}, ErrProvider
