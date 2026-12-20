@@ -90,6 +90,7 @@ type BrowserConnection struct {
 
 	// Protected by mu; a fresh startup loads the verified mode independently.
 	baiduModeChangeUnconfirmed bool
+	official115DeviceRetired   bool
 
 	baiduDirectoryApp      string
 	baiduDirectoryCallback string

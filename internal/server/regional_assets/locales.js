@@ -860,6 +860,15 @@ let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";
 const items = translations[locale];
+
+keys.push("official115SetupOpen", "official115SetupApp", "official115SetupFolder", "official115SetupOrigin", "official115SetupHint", "official115SetupReview", "official115SetupConfirm", "official115SetupInvalid", "official115SetupUnconfirmed");
+translations["zh-Hans"].push("配置 115 扫码接入", "开放平台应用 ID", "115 目录 ID", "下载地址来源（HTTPS）", "保存后不会自动扫码或运行任务。Happy 只读取所选目录。", "核对设置", "保存扫码设置", "检查应用 ID、目录 ID 和 HTTPS 下载来源。", "无法确认保存结果。请刷新核对，不要重复提交。");
+translations["zh-Hant"].push("設定 115 掃碼接入", "開放平台應用程式 ID", "115 資料夾 ID", "下載來源（HTTPS）", "儲存後不會自動掃碼或執行工作。Happy 只讀取所選資料夾。", "核對設定", "儲存掃碼設定", "請檢查應用程式 ID、資料夾 ID 和 HTTPS 下載來源。", "無法確認儲存結果。請重新整理核對，勿重複送出。");
+translations["lzh-Hant"].push("設 115 掃碼接入", "開放臺應用之號", "115 目錄之號", "下載所自（HTTPS）", "存之不自掃、不自作。Happy 惟讀所擇之目錄。", "核其設", "存掃碼之設", "請核應用之號、目錄之號及 HTTPS 下載所自。", "存之果未可證，刷新而核，勿再送。");
+translations.en.push("Set up 115 QR access", "Open platform app ID", "115 folder ID", "Download origin (HTTPS)", "Saving does not start a scan or a job. Happy reads only the selected folder.", "Review settings", "Save QR settings", "Check the app ID, folder ID and HTTPS download origin.", "Could not confirm the save. Refresh and check before submitting again.");
+translations.fr.push("Configurer l’accès QR à 115", "Identifiant de l’application ouverte", "Identifiant du dossier 115", "Origine du téléchargement (HTTPS)", "L’enregistrement ne lance ni lecture du code ni tâche. Happy ne lit que le dossier choisi.", "Vérifier les paramètres", "Enregistrer les paramètres QR", "Vérifiez les identifiants de l’application et du dossier, ainsi que l’origine HTTPS.", "Enregistrement non confirmé. Actualisez et vérifiez avant tout nouvel envoi.");
+translations.eo.push("Agordi QR-aliron al 115", "Aplikaĵa identigilo de la malferma platformo", "115-dosieruja identigilo", "Elŝuta origino (HTTPS)", "Konservado ne lanĉas skanadon aŭ taskon. Happy legas nur la elektitan dosierujon.", "Kontroli agordojn", "Konservi QR-agordojn", "Kontrolu la aplikaĵan kaj dosierujan identigilojn kaj la HTTPS-elŝutan originon.", "Konservado ne konfirmiĝis. Refreŝigu kaj kontrolu antaŭ ol resendi.");
+
 const dictionary = new Map(keys.map((key,i)=>[key, items[i]]));
 const translate = (key) => dictionary.get(key) || key;
 window.happyRegionalTranslate = translate;

@@ -1181,3 +1181,81 @@ for(const mode of ["candidate","different job","no attempt","retired grant","cha
     if(mode==="candidate")assert.equal(get("receipt").dataset.totalCopied,"5");
   });
 }
+
+test("115 clean installation: save reviewed device settings without starting a scan",async()=>{
+  const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+  body.append(root);body.append(feedback);
+  const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+  const prefix="/api/cloud-storage/115-open/",origin="https://happy.test",rev="A".repeat(43);
+  const setup={revision:rev,appId:"owned115",folder:"9007199254740993",downloadOrigin:"https://files115.example"};
+  const calls=[];
+  let saved=false;
+  const fetch=async(url,init)=>{
+    if(url==="/api/state")return result({sessionStamp:"local"});
+    if(!url.startsWith(prefix))return result({available:false});
+    const action=url.slice(prefix.length);
+    const reply=(data,status=200)=>({...result(data,status),url:origin+url});
+    calls.push([action,init.method||"GET"]);
+    if(action==="status")return saved?reply({available:true,connected:false,folder:setup.folder,official115Device:true}):
+      reply({available:false,connected:false,official115Setup:true});
+    if(action==="setup/status")return reply({editable:true,configured:false,revision:rev});
+    if(action==="setup/device"){
+      assert.equal(init.method,"POST");
+      assert.deepEqual(JSON.parse(init.body),setup);
+      saved=true;
+      return reply({configured:true});
+    }
+    if(action==="schedule/status")return reply({active:false,state:"idle"});
+    throw Error("Unexpected request");
+  };
+  await vm.runInNewContext(source,{
+    document:page,location:{assign(){assert.fail("must not navigate");}},window:{setInterval(){},location:{origin}},
+    crypto:webcrypto,fetch,queueMicrotask,setTimeout,URL,
+  },{contextCodeGeneration:{strings:false,wasm:false}});
+  await tick();
+  const pane=root.all().find(node=>node.id==="provider-115-open");
+  assert.ok(pane&&!pane.hidden,"the unconfigured official card must offer operator setup");
+  const get=id=>pane.querySelector("[data-official115-setup-"+id+"]");
+  assert.ok(get("open"));
+  await get("open").click();
+  get("app").value=setup.appId;
+  get("folder").value=setup.folder;
+  get("origin").value=setup.downloadOrigin;
+  await get("review").click();
+  assert.ok(get("confirm"));
+  assert.equal(calls.some(([,method])=>method==="POST"),false);
+  await get("confirm").click();
+  assert.equal(saved,true);
+  assert.deepEqual(calls.filter(([,method])=>method==="POST"),[["setup/device","POST"]]);
+  assert.ok(pane.all().find(x=>x.tag==="button"&&x.textContent==="official115DeviceStart"));
+});
+
+test("115 device disconnect returns directly to in-app settings and a fresh scan",async()=>{
+  const body=new Element("body"),root=new Element("main"),feedback=new Element("p");
+  body.append(root);body.append(feedback);
+  const page={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:feedback};
+  const prefix="/api/cloud-storage/115-open/",origin="https://happy.test",folder="73",pin="d".repeat(64);
+  let local={available:true,connected:true,authorized:true,folder,official115Device:true,official115ReadRevision:pin};
+  const posts=[];
+  const fetch=async(url,init)=>{
+    if(url==="/api/state")return result({sessionStamp:"local"});
+    if(!url.startsWith(prefix))return result({available:false});
+    const action=url.slice(prefix.length),reply=(data,status=200)=>({...result(data,status),url:origin+url});
+    if(action==="status")return reply(local);
+    if(action==="schedule/status")return reply({active:false,state:"idle"});
+    if(action==="disconnect"){
+      posts.push([action,JSON.parse(init.body)]);
+      local={available:true,connected:false,folder,official115Device:true,official115Setup:true};
+      return reply({disconnected:true});
+    }
+    assert.fail("unexpected request: "+action);
+  };
+  await vm.runInNewContext(source,{document:page,window:{setInterval(){},location:{origin}},crypto:webcrypto,fetch,queueMicrotask,setTimeout,URL},
+    {contextCodeGeneration:{strings:false,wasm:false}});
+  await tick();
+  const pane=root.all().find(node=>node.id==="provider-115-open");
+  await pane.all().find(x=>x.tag==="button"&&x.textContent==="disconnect").click();
+  assert.deepEqual(posts,[["disconnect",{readRevision:pin}]]);
+  assert.ok(pane.querySelector("[data-official115-setup-open]"),"should return to the owner settings control");
+  assert.ok(pane.all().find(x=>x.tag==="button"&&x.textContent==="official115DeviceStart"));
+});

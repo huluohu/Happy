@@ -1941,6 +1941,7 @@
       }
       else if(s.connected!==false)return false;
       else if(s.awaiting===true)allowed.push("awaiting");
+      else if(device&&s.official115Setup===true)allowed.push("official115Setup");
       return Object.keys(s).every(k=>allowed.includes(k));
     };
     // Recheck only Happy's live owner status. A matching object digest is
@@ -3099,6 +3100,71 @@
       if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/"+action)throw Error();
       return r.json();
     };
+    function offerOfficial115Setup(paintID, repaint) {
+      const path="/api/cloud-storage/115-open/";
+      const current=()=>paintID===paintRequest&&actions.isConnected&&!document.hidden;
+      const exact=(response,route)=>response.status===200&&!response.redirected&&
+        response.url===window.location.origin+path+route;
+      const open=button(actions,t("official115SetupOpen"),async()=>{
+        if(!current()||!open.isConnected)return;
+        try{
+          const response=await req(provider,"setup/status");
+          const saved=await response.json();
+          if(!current()||!open.isConnected)return;
+          if(!exact(response,"setup/status")||saved?.editable!==true||typeof saved.configured!=="boolean"||
+             !/^[-_A-Za-z0-9]{43}$/.test(saved.revision||""))throw Error();
+          open.remove();
+          const panel=add(actions,"div");
+          const fields=add(panel,"div");
+          const field=(key,initial,limit)=>{
+            const label=add(fields,"label",t("official115Setup"+key));
+            const input=add(label,"input");
+            input.type="text";input.required=true;input.maxLength=limit;
+            input.autocomplete="off";input.spellcheck=false;input.setAttribute("dir","ltr");
+            input.value=typeof initial==="string"?initial:"";
+            input.dataset["official115Setup"+key]="";
+            return input;
+          };
+          const app=field("App",saved.appId,192), folder=field("Folder",saved.folder,20), origin=field("Origin",saved.downloadOrigin,261);
+          add(fields,"p",t("official115SetupHint"));
+          const review=button(fields,t("official115SetupReview"),()=>{
+            if(!current()||!review.isConnected)return;
+            const next={revision:saved.revision,appId:app.value.trim(),folder:folder.value.trim(),downloadOrigin:origin.value.trim()};
+            if(!/^[A-Za-z0-9_-]{1,192}$/.test(next.appId)||!/^[1-9][0-9]{0,19}$/.test(next.folder)||
+               !/^https:\/\/[a-z0-9.-]+$/.test(next.downloadOrigin)){
+              report(t("official115SetupInvalid"));return;
+            }
+            fields.remove();
+            const details=add(panel,"dl");
+            for(const [key,value] of [["App",next.appId],["Folder",next.folder],["Origin",next.downloadOrigin]]){
+              add(details,"dt",t("official115Setup"+key));
+              add(details,"dd",value).setAttribute("dir","ltr");
+            }
+            let sent=false;
+            const confirm=button(panel,t("official115SetupConfirm"),async()=>{
+              if(sent||!current()||!confirm.isConnected)return;
+              sent=true;
+              try{
+                const ack=await req(provider,"setup/device",next);
+                const result=await ack.json();
+                if(!current()||!confirm.isConnected)return;
+                if(!exact(ack,"setup/device")||result?.configured!==true)throw Error();
+                await repaint();
+              }catch{
+                if(current()&&confirm.isConnected){
+                  confirm.remove();
+                  report(t("official115SetupUnconfirmed"));
+                }
+              }
+            });
+            confirm.dataset.official115SetupConfirm="";
+          });
+          review.dataset.official115SetupReview="";
+          button(panel,t("cancelFill"),()=>{if(current())void repaint();});
+        }catch{if(current())report(t("official115SetupUnconfirmed"));}
+      });
+      open.dataset.official115SetupOpen="";
+    }
     function offerBaiduContainerEnrollment(paintID, repaint, canSync) {
       const alive=()=>paintID===paintRequest&&actions.isConnected;
       let pending=false;
@@ -3242,7 +3308,14 @@
         }
         clearCurrentView();
         context.textContent = s.available ? (s.folder ? t("folder") + s.folder : t("wait")) : t("off");
-        if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available;}
+        const observed115Setup=open115&&s.official115Setup===true&&response?.status===200&&!response.redirected&&
+          response.url===window.location.origin+"/api/cloud-storage/115-open/status";
+        // reconcile115 passes a previously verified same-origin status after a
+        // disconnect. Its exact device shape also allows settings to reappear.
+        const offered115=open115&&s.official115Setup===true&&s.connected===false&&!s.awaiting&&
+          (observed115Setup||disconnectedStatus&&callback115Status(s,s.folder,true));
+        if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available&&!offered115;}
+        if(offered115)offerOfficial115Setup(paintID,paint);
         if(provider==="baidu"){
           reloadBaiduActions?.remove();
           reloadBaiduActions=null;

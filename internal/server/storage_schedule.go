@@ -369,14 +369,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		if provider == cloudstorage.Official115Provider && state.Official115Job != "" {
 			// Keep counts visible to the original local owner after expiry,
 			// but don't return the approval selector to a replacement grant.
-			c := s.regionalStorage[provider]
+			c := s.regionalProvider(provider)
 			if c == nil || c.Status(p.Session).Official115ReadRevision != state.Official115ReadRevision {
 				state.Official115ReadRevision = ""
 				state.Official115CheckImportName = ""
 			}
 		}
 		if provider == cloudstorage.OfficialAlipanProvider && state.OfficialAlipanJob != "" {
-			c := s.regionalStorage[provider]
+			c := s.regionalProvider(provider)
 			if c == nil || c.Status(p.Session).OfficialAlipanReadRevision != state.OfficialAlipanReadRevision {
 				state.OfficialAlipanReadRevision = ""
 				state.OfficialAlipanCheckImportName = ""
@@ -746,7 +746,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				}
 			}
 		} else if officialInboundSchedule(provider) {
-			c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
+			c, ok := s.regionalProvider(provider).(*cloudstorage.BrowserConnection)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
 				return

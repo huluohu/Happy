@@ -134,6 +134,11 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, regionalPrefix)
+	if name == "115-open/oauth/callback" && s.regionalStorage[cloudstorage.Official115Provider] == nil {
+		// The managed QR flow has no public redirect callback route.
+		problem(w, http.StatusNotFound, "not_found")
+		return
+	}
 	if r.URL.Path == "/cloud-storage" || r.URL.Path == "/cloud-storage/google-picker" || name == "locales.js" || name == "picker.js" || name == "workspace.js" || name == "workspace.css" || name == "callback.js" || name == "google/oauth/callback" || (name == "115-open/oauth/callback" && s.regionalStorage[cloudstorage.Official115Provider] != nil) || (name == "115-reference/oauth/callback" && s.regionalStorage[cloudstorage.Reference115Provider] != nil) || (name == "alipan-open/oauth/callback" && s.regionalStorage[cloudstorage.OfficialAlipanProvider] != nil) || (name == "alipan-reference/oauth/callback" && s.regionalStorage["alipan-reference"] != nil) || name == "baidu/oauth/callback" || name == "dropbox/oauth/callback" || name == "dropbox/write/oauth/callback" {
 		serveRegionalStorageAsset(w, r, name)
 		return
@@ -156,7 +161,11 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not_found")
 		return
 	}
-	c := s.regionalStorage[provider]
+	if provider == cloudstorage.Official115Provider && (action == "setup/status" || action == "setup/device") {
+		s.official115Setup(w, r, p, action)
+		return
+	}
+	c := s.regionalProvider(provider)
 	var installed *managedBaiduSelection
 	containerSync := false
 	if provider == "baidu" {
@@ -212,6 +221,9 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			problem(w, 405, "method")
+			return
+		}
+		if provider == cloudstorage.Official115Provider && s.writeOfficial115SetupMarker(w, c, p.Session) {
 			return
 		}
 		if c == nil {

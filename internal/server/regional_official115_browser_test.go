@@ -52,11 +52,13 @@ type official115OwnedFixture struct {
 	bodyBarrier                               atomic.Pointer[official115BodyBarrier]
 	calls, exchanges, bytes                   atomic.Int32
 	deviceMode                                bool
+	managedSetup                              bool
 	deviceStarts, devicePolls                 atomic.Int32
 	deviceState                               atomic.Int32
 	deviceDropToken                           atomic.Bool
 	deviceMu                                  sync.Mutex
 	deviceChallenge, deviceUID                string
+	deviceRequests                            []string
 	denyPage, badLink, badBody, moveAfterBody atomic.Bool
 	callback                                  string
 	unauthorized                              atomic.Int32
@@ -77,7 +79,7 @@ func (f *official115OwnedFixture) consent(t *testing.T, r *http.Request, w http.
 }
 func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture {
 	t.Helper()
-	f := &official115OwnedFixture{deviceMode: os.Getenv("HAPPY_TEST_115_OFFICIAL_DEVICE") == "1", callback: s.origin + "/api/cloud-storage/115-open/oauth/callback"}
+	f := &official115OwnedFixture{deviceMode: os.Getenv("HAPPY_TEST_115_OFFICIAL_DEVICE") == "1", managedSetup: os.Getenv("HAPPY_TEST_115_MANAGED_SETUP") == "1", callback: s.origin + "/api/cloud-storage/115-open/oauth/callback"}
 	digest := fmt.Sprintf("%x", sha1.Sum([]byte(test115OfficialBody)))
 	newerDigest := fmt.Sprintf("%x", sha1.Sum([]byte(test115ScheduledBody)))
 	encode := func(w http.ResponseWriter, v any) {
@@ -86,6 +88,11 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 	}
 	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if f.deviceMode {
+			f.deviceMu.Lock()
+			f.deviceRequests = append(f.deviceRequests, r.Method+" "+r.URL.Path)
+			f.deviceMu.Unlock()
+		}
 		if r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cookie") != "" {
 			t.Error("unexpected byte request headers")
 			w.WriteHeader(400)
@@ -227,7 +234,11 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 			if offset == 1 {
 				row = map[string]any{"fid": "52", "pid": test115OfficialFolder, "aid": "1", "fc": "0", "fn": "subfolder", "upt": 22}
 				if f.denyPage.Load() {
-					row["pid"] = "7"
+					if f.managedSetup {
+						row = map[string]any{"fid": "99", "pid": "7", "aid": "1", "fc": "1", "fta": "1", "fn": test115OfficialFile, "pc": "foreign-pick", "fs": len(test115OfficialBody), "sha1": digest, "upt": 20}
+					} else {
+						row["pid"] = "7"
+					}
 				}
 			}
 			count := 2
@@ -267,6 +278,13 @@ func configureOwnedOfficial115(t *testing.T, s *Server) *official115OwnedFixture
 	t.Cleanup(peer.Close)
 	dst, _ := url.Parse(peer.URL)
 	transport := official115FixtureTransport{dst.Host, peer.Client().Transport}
+	if f.managedSetup {
+		if !f.deviceMode {
+			t.Fatal("managed 115 fixture requires the device flow")
+		}
+		s.official115Settings.audited = transport
+		return f
+	}
 	var e error
 	if f.deviceMode {
 		e = s.ConfigureRegionalOfficial115Device("owned115", test115OfficialFolder, test115OfficialBytesOrigin, transport)
@@ -286,6 +304,32 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 		q := `[...document.querySelectorAll("` + pane + ` button")].find(x=>x.textContent===` + strconv.Quote(k) + `)`
 		wait(k, func() bool { return js(`!!(`+q+`)`) == true })
 		js(`(` + q + `).click()`)
+	}
+	if f.managedSetup {
+		const selector = "#provider-115-open [data-official115-setup-"
+		deviceOffer := `!!document.querySelector(` + strconv.Quote(`#provider-115-open [data-action="115-device-start"]`) + `)`
+		wait("unconfigured 115 available without settings environment", func() bool {
+			return js(`!!document.querySelector(`+strconv.Quote(selector+`open]`)+`)`) == true
+		})
+		if f.calls.Load() != 0 || js(deviceOffer) == true {
+			t.Fatal("first-open enabled device authorization before setup")
+		}
+		click("配置 115 扫码接入")
+		wait("reviewable first-use fields", func() bool { return js(`!!document.querySelector(`+strconv.Quote(selector+`app]`)+`)`) == true })
+		for key, value := range map[string]string{"app": "owned115", "folder": test115OfficialFolder, "origin": test115OfficialBytesOrigin} {
+			js(`document.querySelector(` + strconv.Quote(selector+key+`]`) + `).value=` + strconv.Quote(value))
+		}
+		click("核对设置")
+		wait("exact selected 115 settings reviewed before save", func() bool {
+			return js(`document.querySelector("#provider-115-open").innerText.includes(`+strconv.Quote(test115OfficialFolder)+`)`) == true
+		})
+		click("保存扫码设置")
+		wait("configured device offer without a provider call", func() bool {
+			return js(deviceOffer) == true
+		})
+		if f.calls.Load() != 0 {
+			t.Fatal("saving settings contacted 115 before an explicit QR request")
+		}
 	}
 	connectLabel := "前往官方授权"
 	expectExchanges := int32(1)
@@ -322,7 +366,11 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 		calls = f.calls.Load()
 		time.Sleep(2500 * time.Millisecond)
 		if f.exchanges.Load() != 1 || f.calls.Load() != calls {
-			t.Fatal("uncertain 115 exchange retried")
+			f.deviceMu.Lock()
+			trace := append([]string(nil), f.deviceRequests...)
+			f.deviceMu.Unlock()
+			t.Fatalf("uncertain 115 exchange made another provider call: was=%d now=%d starts=%d polls=%d exchanges=%d trace=%v",
+				calls, f.calls.Load(), f.deviceStarts.Load(), f.devicePolls.Load(), f.exchanges.Load(), trace)
 		}
 		f.deviceDropToken.Store(false)
 		f.deviceState.Store(1)
@@ -356,6 +404,12 @@ func runOwnedOfficial115Browser(t *testing.T, f *official115OwnedFixture, dir st
 		t.Fatal("foreign row should withhold the whole listing", got)
 	}
 	f.denyPage.Store(false)
+	if f.managedSetup {
+		seen := f.bytes.Load()
+		if got := status("download", `{id:"99"}`); got != float64(409) || f.bytes.Load() != seen {
+			t.Fatal("namesake from a different folder reached the bytes endpoint", got)
+		}
+	}
 	click("浏览目录")
 	wait("both complete verified pages shown", func() bool {
 		return js(`document.querySelector("#provider-115-open").innerText.includes("one-115.txt")&&document.querySelector("#provider-115-open").innerText.includes("subfolder")`) == true

@@ -62,7 +62,7 @@ func (s *Server) checkOfficialInboundScheduledImport(w http.ResponseWriter, r *h
 		return
 	}
 	job, proof := s.officialInboundStoppedImport(p, provider, in.Job, in.ReadRevision)
-	c, ok := s.regionalStorage[provider].(*cloudstorage.BrowserConnection)
+	c, ok := s.regionalProvider(provider).(*cloudstorage.BrowserConnection)
 	if !ok || proof == nil {
 		problem(w, 412, changed)
 		return

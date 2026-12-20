@@ -158,6 +158,20 @@ func (c *BrowserConnection) expire115(l *browserLease, ttl context.Context) {
 	})
 }
 
+// RetireIdleOfficial115Device and BeginOfficial115Device serialize admission.
+// A setup replacement cannot overlap a challenge, an active grant or an
+// earlier view beginning a scan on this now-retired connection.
+func (c *BrowserConnection) RetireIdleOfficial115Device() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	if c.official115Device == nil || c.lease != nil {
+		return false
+	}
+	c.official115DeviceRetired = true
+	return true
+}
+
 func (c *BrowserConnection) BeginOfficial115Device(ctx context.Context, owner string) (BrowserStart, error) {
 	if c.official115Device == nil || !safeName(owner) || ctx.Err() != nil {
 		return BrowserStart{}, ErrScope
@@ -165,7 +179,7 @@ func (c *BrowserConnection) BeginOfficial115Device(ctx context.Context, owner st
 	c.mu.Lock()
 	now := c.clock()
 	c.prune(now)
-	if c.lease != nil {
+	if c.official115DeviceRetired || c.lease != nil {
 		c.mu.Unlock()
 		return BrowserStart{}, ErrScope
 	}
