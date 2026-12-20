@@ -239,10 +239,15 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.publish && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.automated_release))) && github.ref == format('refs/tags/{0}', inputs.version) && 35 || 14 }}
       - name: Build the fresh-only Linux installers from the retained native programs
-        if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview
-        run: >-
-          python3 -IBS scripts/stage-linux-restart-release.py
-          "$CANDIDATE_REF" "$RUNNER_TEMP/happy-linux-helper-review.json" "$RUNNER_TEMP/HappyLinuxRestart"
+        if: inputs.linux_restart && inputs.version != ''
+        env:
+          MAIN_PREVIEW: ${{ inputs.main_preview }}
+        run: |
+          set -- "$CANDIDATE_REF" "$RUNNER_TEMP/happy-linux-helper-review.json" "$RUNNER_TEMP/HappyLinuxRestart"
+          if [ "$MAIN_PREVIEW" = true ]; then
+            set -- --preview-only "$@"
+          fi
+          python3 -IBS scripts/stage-linux-restart-release.py "$@"
       - name: Upload the same-source Linux installer pair
         if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview
         id: linux_restart_upload

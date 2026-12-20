@@ -175,6 +175,12 @@ class Review(unittest.TestCase):
             verify(IDENTITY, self.desktop, folder, original_handoff)
 
     def test_stage_preserves_shared_desktop_files_and_adds_only_clean_installers(self):
+        self.assert_native_stage(preview_only=False)
+
+    def test_main_preview_checks_same_installer_pair_without_expanding_formal_scope(self):
+        self.assert_native_stage(preview_only=True)
+
+    def assert_native_stage(self, *, preview_only):
         stages = runpy.run_path(str(Path(__file__).with_name("stage-linux-restart-release.py")))
         stage = stages["stage"]
         output = self.desktop.parent / "new-output"
@@ -201,9 +207,15 @@ class Review(unittest.TestCase):
 
         engine = stage.__globals__
         with patch.multiple(engine["build"], ROOT=self.desktop.parents[1], restart_bundle_v2=fake_build), \
-                patch.dict(engine["downloads"], source=lambda _: IDENTITY, core_release=lambda tag: tag == TAG), \
+                patch.dict(engine["downloads"], source=lambda _: IDENTITY, core_release=lambda tag: tag == TAG and not preview_only), \
                 patch.dict(engine["review"]["inspect"].__globals__, build=build):
-            stage(TAG, helper_review, output)
+            if preview_only:
+                with self.assertRaisesRegex(ValueError, "release scope"):
+                    stage(TAG, helper_review, output)
+                self.assertFalse(output.exists())
+                stage(TAG, helper_review, output, preview_only=True)
+            else:
+                stage(TAG, helper_review, output)
         self.assertTrue(output.is_dir())
         self.assertEqual({p.name: p.read_bytes() for p in self.desktop.iterdir()}, original)
         self.assertEqual({p.name for p in output.iterdir()}, {"linux-restart.json"} |

@@ -14,8 +14,11 @@ downloads, build = review["downloads"], review["build"]
 require = review["require"]
 
 
-def stage(tag, handoff_path, output):
-    require(downloads["core_release"](tag), "Unexpected Linux installer release scope")
+def stage(tag, handoff_path, output, *, preview_only=False):
+    # Ordinary main pushes use a synthetic build label. The same installer
+    # build and readback can run locally on the runner without extending
+    # the formally published version scope or uploading any preview pair.
+    require(preview_only or downloads["core_release"](tag), "Unexpected Linux installer release scope")
     output = output.absolute()
     require(not output.exists() and not output.is_symlink() and output.parent.resolve() == output.parent,
             "Linux restart stage must be a new private folder")
@@ -47,11 +50,12 @@ def stage(tag, handoff_path, output):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument("--preview-only", action="store_true")
     p.add_argument("tag")
     p.add_argument("handoff", type=Path)
     p.add_argument("output", type=Path)
     ns = p.parse_args()
     try:
-        stage(ns.tag, ns.handoff, ns.output)
+        stage(ns.tag, ns.handoff, ns.output, preview_only=ns.preview_only)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error):
         sys.exit("Linux fresh-only installer pair preparation refused")

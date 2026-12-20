@@ -86,6 +86,7 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       main_preview: true
+      linux_restart: true
       publish: false
       https_pair: false
       stcp: false

@@ -229,6 +229,29 @@ class ReleasePreview(unittest.TestCase):
                     "!github.event.created", "!github.event.deleted", "!github.event.forced"):
             self.assertIn(key, gated)
 
+    def test_main_push_builds_fresh_linux_pair_without_uploading_it(self):
+        self.assertIn("      linux_restart: true", self.blocks["native"])
+        candidate = jobs(self.candidate)["candidate"]
+        raw = candidate.split("Build the fresh-only Linux installers from the retained native programs\n", 1)[1]
+        build, upload = raw.split("      - name: Upload the same-source Linux installer pair\n", 1)
+        self.assertIn("if: inputs.linux_restart && inputs.version != ''\n", build)
+        self.assertIn("MAIN_PREVIEW: ${{ inputs.main_preview }}", build)
+        command = textwrap.dedent(build.split("run: |\n", 1)[1])
+        for preview in ("true", "false"):
+            trace = 'python3() { printf "%s\\n" "$@"; }\n'
+            result = subprocess.run(["sh", "-eu", "-c", trace + command],
+                                    env=dict(os.environ, CANDIDATE_REF="v0.1.2", MAIN_PREVIEW=preview,
+                                             RUNNER_TEMP="/retained exact source"),
+                                    check=True, capture_output=True, text=True)
+            args = ["-IBS", "scripts/stage-linux-restart-release.py"]
+            if preview == "true":
+                args += ["--preview-only"]
+            args += ["v0.1.2", "/retained exact source/happy-linux-helper-review.json",
+                     "/retained exact source/HappyLinuxRestart"]
+            self.assertEqual(result.stdout.splitlines(), args)
+        self.assertIn("if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview",
+                      upload.split("      - ", 1)[0])
+
     def test_only_formal_openwrt_signer_receives_the_named_environment_secrets(self):
         keys = ("OPENWRT_APK_PRIVATE_B64", "OPENWRT_INDEX_PRIVATE_B64", "OPENWRT_IPK_PRIVATE_B64")
         preview = self.blocks["openwrt"]
