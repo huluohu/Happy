@@ -50,6 +50,13 @@ translations["lzh-Hant"].push("藏於大喜","擇大喜之目","閱所許之雲�
 translations.en.push("Save to Happy","Choose a Happy folder","Read from the authorized drive and create one new file in Happy. Existing names are never overwritten.","Confirm save to this folder","Happy Files is not enabled or this folder is unavailable.","Verified and saved:","No success receipt. Check the destination first; existing names are never overwritten.");
 translations.fr.push("Enregistrer dans Happy","Choisir un dossier Happy","Lire le fichier depuis le stockage autorisé et le créer dans Happy, sans écraser les noms existants.","Enregistrer dans ce dossier","Les fichiers Happy ne sont pas activés ou le dossier est indisponible.","Vérifié et enregistré :","Aucun reçu de réussite. Vérifiez d’abord le dossier ; aucun nom existant ne sera écrasé.");
 translations.eo.push("Konservi en Happy","Elektu Happy-dosierujon","Legi de la rajtigita nubdisko kaj krei dosieron en Happy sen anstataŭigi ekzistantan nomon.","Konfirmi konservadon ĉi tie","Happy-dosieroj ne estas aktivaj aŭ la dosierujo ne disponeblas.","Kontrolita kaj konservita:","Neniu sukcesa kvitanco. Unue kontrolu la celon; ekzistantaj nomoj ne estos anstataŭigitaj.");
+keys.push("importPending");
+translations["zh-Hans"].push("正在存入 Happy，等待保存回执…");
+translations["zh-Hant"].push("正在存入 Happy，等待儲存回執…");
+translations["lzh-Hant"].push("方入藏於大喜，俟其回報…");
+translations.en.push("Saving to Happy. Waiting for the save receipt…");
+translations.fr.push("Enregistrement dans Happy. En attente de la confirmation…");
+translations.eo.push("Konservante en Happy. Atendante la kvitancon…");
 keys.push("batchOpen","batchTitle","batchPreview","batchBoundary","batchCommit","batchReceipt",
 "batch-available","batch-exists","batch-stored","batch-source-unavailable","batch-check-destination","batch-not-run");
 translations["zh-Hans"].push("将所选存入 Happy","选择批量导入目录","预览批量导入","只新建，不覆盖。逐文件保存，不是整批事务。","确认批量导入","百度网盘导入回执","可新建","同名保留，跳过","已核对并保存","来源不可读，未保存","请核对目标后再操作","未执行");

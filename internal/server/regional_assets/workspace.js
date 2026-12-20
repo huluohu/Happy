@@ -52,6 +52,11 @@
       init.body = JSON.stringify(payload);
       headers["Content-Type"] = "application/json";
     }
+    // A single Alipan import has a 65 s server deadline. Bound the browser
+    // receipt wait slightly after it; an aborted response is not a failed save.
+    if ((provider === "alipan-reference" && action === "import") ||
+        (provider === "alipan-open" && action === "import-reviewed"))
+      init.signal = AbortSignal.timeout(70_000);
     const r = await fetch("/api/cloud-storage/" + provider + "/" + action, init);
     if (!r.ok) {
       const failure=Object.assign(Error("refused"),{status:r.status});
@@ -2612,13 +2617,13 @@
           panel.setAttribute("role","status");
           add(panel,"p",file.name+" → "+folderPath.join(" / "));
           copy={turn:generation,panel,notice:add(panel,"p")};
-          setAliCopy(copy,"pending",t("checking"));
+          setAliCopy(copy,"pending",t("importPending"));
           aliCopies.push(copy);
         }
         if(save||copy)importPanel.replaceChildren();
         else{
           choices.replaceChildren();
-          add(importPanel,"p",t("checking"));
+          add(importPanel,"p",t(provider==="alipan-reference"?"importPending":"checking"));
         }
         const destination={parent:folder,name:file.name,parentRevision:dir.current.revision,version:dir.version,generation:dir.generation};
         try {

@@ -3590,10 +3590,19 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			})
 		}
 		confirm := func(want string) {
-			js(`document.querySelector("[data-action=alipan-reference-import-confirm]").click()`)
-			wait(want, func() bool {
-				return js(`document.querySelector("#provider-alipan-reference .regional-import")?.textContent.includes(`+strconv.Quote(want)+`)`) == true
-			})
+			started := js(`(()=>{document.querySelector("[data-action=alipan-reference-import-confirm]").click();return document.querySelector("#provider-alipan-reference .regional-import")?.textContent.includes("正在存入 Happy，等待保存回执")})()`)
+			if started != true {
+				t.Fatal("Alipan import did not show its pending save receipt", started)
+			}
+			// This is a storage transfer, not a fast session-control request.
+			// Give the client its actual 70-second deadline without changing
+			// how long the server may spend on the save.
+			for until := time.Now().Add(73 * time.Second); time.Now().Before(until); time.Sleep(180 * time.Millisecond) {
+				if js(`document.querySelector("#provider-alipan-reference .regional-import")?.textContent.includes(`+strconv.Quote(want)+`)`) == true {
+					return
+				}
+			}
+			t.Fatalf("missing Alipan import receipt %q", want)
 		}
 		beforePreview := ali.calls.Load()
 		openImport(0)
