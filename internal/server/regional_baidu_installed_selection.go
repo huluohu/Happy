@@ -15,8 +15,9 @@ import (
 // source proof. Its revision is an owner-session choice of that already admitted
 // app, never a credential, a provider grant or a replacement callback source.
 type managedBaiduSelection struct {
-	mu  sync.Mutex
-	key [32]byte
+	mu            sync.Mutex
+	key           [32]byte
+	containerSync bool
 }
 
 // ConfigureRegionalManagedBaiduReadonly consumes the already verified process
@@ -79,9 +80,10 @@ func writeRegionalBaiduSelectionStatus(w http.ResponseWriter, c regionalStorageP
 	}
 	state := struct {
 		cloudstorage.BrowserStatus
-		Managed  bool   `json:"baiduManagedReadonly"`
-		Revision string `json:"baiduInstalledSelection,omitempty"`
-	}{Managed: true}
+		Managed     bool   `json:"baiduManagedReadonly,omitempty"`
+		ManagedSync bool   `json:"baiduManagedSync,omitempty"`
+		Revision    string `json:"baiduInstalledSelection,omitempty"`
+	}{Managed: !selected.containerSync, ManagedSync: selected.containerSync}
 	selected.mu.Lock()
 	state.BrowserStatus = c.Status(owner)
 	if owner != "" && state.Available && state.Directory && !state.Connected && !state.Awaiting {
@@ -89,4 +91,21 @@ func writeRegionalBaiduSelectionStatus(w http.ResponseWriter, c regionalStorageP
 	}
 	selected.mu.Unlock()
 	write(w, http.StatusOK, state)
+}
+
+// The installed writer still passes the ordinary Baidu operation-specific
+// owner, grant and live-custody checks. The read-only installed route is
+// unchanged and can never enter this list.
+func managedBaiduContainerSyncRoute(action string) bool {
+	switch action {
+	case "import", "import-reviewed", "schedule/status", "schedule/start", "schedule/stop",
+		"upload/preview", "upload/commit", "upload-schedule/review", "upload-schedule/status", "upload-schedule/start", "upload-schedule/stop",
+		"device-batch/preview", "device-batch/commit", "pair/preview", "pair/commit", "fill/preview", "fill/commit",
+		"pair-preset", "pair-preset/save", "pair-preset/forget", "pair-schedule/review", "pair-schedule/status",
+		"pair-schedule/start", "pair-schedule/stop", "pair-schedule/local-status", "pair-schedule/local-stop",
+		"pair-schedule/history", "pair-schedule/compare-current", "verify-timed-upload-original", "verify-file",
+		"verify-files", "verify-pair-receipt", "verify-upload-receipt", "compare":
+		return true
+	}
+	return false
 }

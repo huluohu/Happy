@@ -2,6 +2,8 @@
 """Configure reviewed Baidu directory access for one standard Happy container."""
 
 import argparse
+import base64
+import contextlib
 import getpass
 import http.server
 import json
@@ -14,10 +16,12 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 
 from baidu_host_profile import prepare_frame, stage_enrollment
+from baidu_host_sync import run_baidu_sync_exchange
 from baidu_host_relay_engine import checked_engine_session, transfer_callback, valid_callback
 
 INSPECT = ('{"id":{{json .Id}},"image":{{json .Image}},'
@@ -55,7 +59,7 @@ def check_private_inputs_outside_mounts(mounts, inputs):
         raise ValueError("expected the original two storage roots")
     for path in inputs:
         canonical = os.path.realpath(path)
-        if canonical != path or any(os.path.commonpath((root, canonical)) == root for root in originals.values()):
+        if canonical != path or any(os.path.commonpath((root, canonical)) in (root, canonical) for root in originals.values()):
             raise ValueError("app material must stay outside backups")
     return tuple(sorted(originals.items()))
 
@@ -134,10 +138,19 @@ def local_engine(path):
         "DOCKER_HOST","DOCKER_CONTEXT","DOCKER_TLS","DOCKER_TLS_VERIFY",
         "DOCKER_CERT_PATH","DOCKER_CONFIG","DOCKER_API_VERSION"
     }}
-    def run(argv, raw=None, *, limit=128, timeout=5):
-        if not os.path.samestat(initial,os.lstat(path)):
+    def local_command(argv):
+        if not os.path.samestat(initial, os.lstat(path)):
             raise ValueError("local Docker socket replaced")
-        return capture([pinned,"--host","unix://"+path,*argv],raw,limit,timeout,env)
+        return [pinned, "--host", "unix://"+path, *argv]
+
+    def run(argv, raw=None, *, limit=128, timeout=5):
+        return capture(local_command(argv), raw, limit, timeout, env)
+
+    def spawn(argv):
+        return subprocess.Popen(local_command(argv), env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    run.spawn = spawn
     return run
 
 
@@ -191,6 +204,42 @@ class CallbackServer(http.server.HTTPServer):
         pass
 
 
+@contextlib.contextmanager
+def sync_exchange(run, inspect, selection, source, custody, profile_path, raw, journal, identity, fingerprint):
+    if not checked_engine_session(inspect(), selection) or custody() != source:
+        raise ValueError("expected the reviewed original container")
+    enrollment = json.loads(raw)
+    profile = json.loads(base64.b64decode(enrollment["profile"], validate=True))
+    enrollment["version"] = 2
+    local = {"version": 1, "directory": journal, "identity": identity, "fingerprint": fingerprint,
+             "app": profile["clientId"], "folder": profile["folder"]}
+    config = json.dumps(local, separators=(",", ":")).encode("utf-8")
+    staged = json.dumps(enrollment, separators=(",", ":")).encode("ascii")
+    with tempfile.TemporaryDirectory(prefix=".happy-journal-", dir=os.path.dirname(profile_path)) as temp:
+        executable = os.path.join(temp, "happy")
+        run(["cp", selection["id"]+":/usr/local/bin/happy", executable], timeout=20)
+        metadata = os.lstat(executable)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1
+                or not 0 < metadata.st_size <= (150 << 20) or custody() != source
+                or not checked_engine_session(inspect(), selection)):
+            raise ValueError("cannot verify the exact running image's host helper")
+        os.chmod(executable, 0o700)
+        host = subprocess.Popen([executable, "baidu-host-journal-in"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env={"PATH": os.defpath, "LANG": "C.UTF-8"})
+        try:
+            bridge = run.spawn(["exec", "--interactive", "--user", "10001:10001", selection["id"],
+                                "/usr/local/bin/happy", "baidu-container-sync-in"])
+        except BaseException:
+            host.kill()
+            host.wait()
+            host.stdin.close()
+            host.stdout.close()
+            raise
+        with run_baidu_sync_exchange(host, bridge, config, staged) as alive:
+            yield alive
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine",default="/run/docker.sock",help="exact local Docker Unix socket")
@@ -202,7 +251,15 @@ def main():
     parser.add_argument("--profile-sha256",required=True)
     parser.add_argument("--key-file",required=True)
     parser.add_argument("--key-sha256",required=True)
+    parser.add_argument("--sync-journal", help="original private host journal outside both Happy mounts")
+    parser.add_argument("--sync-journal-identity")
+    parser.add_argument("--sync-journal-fingerprint")
     args = parser.parse_args()
+    journal_inputs = (args.sync_journal, args.sync_journal_identity, args.sync_journal_fingerprint)
+    sync = any(v is not None for v in journal_inputs)
+    if sync and (not all(journal_inputs) or not os.path.isabs(args.sync_journal) or
+                 any(not re.fullmatch(r"[0-9a-f]{64}", v) for v in journal_inputs[1:])):
+        raise ValueError("sync requires the original journal and both reviewed pins")
     run=local_engine(args.engine)
     if not re.fullmatch(r"[0-9a-f]{64}",args.container) or not valid_callback(args.callback):
         raise ValueError("invalid selection")
@@ -221,32 +278,45 @@ def main():
     def custody():
         return check_private_inputs_outside_mounts(
             json.loads(run(["container","inspect","--format","{{json .Mounts}}",args.container],limit=8192)),
-            (args.profile,args.key_file))
+            (args.profile,args.key_file) + ((args.sync_journal,) if sync else ()))
     source=custody()
     raw=prepare_frame(ticket,args.profile,args.key_file,args.profile_sha256,args.key_sha256,args.callback)
-    accepted=False
+    outcome = None
     def deliver(query):
-        nonlocal accepted
+        nonlocal outcome
         result=transfer_callback(inspect,run,selection,args.callback,query)
-        accepted=result in ("received","declined")
+        if result in ("received", "declined"):
+            outcome = result
         return result
     with CallbackServer(("127.0.0.1",address.port),
                                 callback_handler(address.netloc,address.path,deliver)) as httpd:
-        if (httpd.socket.family != socket.AF_INET or custody()!=source or
-                not stage_enrollment(inspect,run,selection,raw) or custody()!=source):
+        if httpd.socket.family != socket.AF_INET or custody() != source:
             raise ValueError("the local setup was not staged")
-        print("配置已暂存。请回到大喜确认接入，再完成百度网盘授权。",flush=True)
-        deadline=time.monotonic()+300
-        while not accepted and time.monotonic()<deadline:
-            httpd.timeout=min(1.0,max(.001,deadline-time.monotonic()))
-            httpd.handle_request()
-        if not accepted:
-            raise ValueError("no confirmed local callback")
+        if sync:
+            handoff = sync_exchange(run, inspect, selection, source, custody, args.profile, raw, *journal_inputs)
+        else:
+            if not stage_enrollment(inspect, run, selection, raw) or custody() != source:
+                raise ValueError("the local setup was not staged")
+            handoff = contextlib.nullcontext(lambda: True)
+        with handoff as alive:
+            print("请回到大喜确认接入，再完成百度网盘授权。", flush=True)
+            deadline = time.monotonic()+300
+            while outcome is None and time.monotonic() < deadline and alive():
+                httpd.timeout = min(1.0, max(.001, deadline-time.monotonic()))
+                httpd.handle_request()
+            if outcome is None:
+                raise ValueError("no confirmed local callback")
+            if sync and outcome == "received":
+                print("保持此助手运行以允许同步；关闭后，大喜将停止写入。", flush=True)
+                while alive():
+                    if custody() != source or not checked_engine_session(inspect(), selection):
+                        raise ValueError("the reviewed container changed")
+                    time.sleep(1)
 
 
 if __name__=="__main__":
     try:
         main()
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError, KeyboardInterrupt):
         print("未完成百度网盘本地接入。请核对容器、登记的回调和主机文件，然后回到大喜重新检查。", file=sys.stderr)
         sys.exit(1)

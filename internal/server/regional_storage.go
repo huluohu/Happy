@@ -158,11 +158,13 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	c := s.regionalStorage[provider]
 	var installed *managedBaiduSelection
+	containerSync := false
 	if provider == "baidu" {
 		installed = s.managedBaidu
 		if slot := s.containerBaidu; slot != nil && c == nil && installed == nil {
 			switch action {
-			case "setup/container/prepare", "setup/container/confirm", "setup/container/cancel":
+			case "setup/container/prepare", "setup/container/confirm", "setup/container/cancel",
+				"setup/container/sync/prepare", "setup/container/sync/confirm":
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				if !s.accountSessionLocked(r, p) {
@@ -174,9 +176,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			}
 			if live := slot.get(p.Session); live != nil {
 				c, installed = live.provider, live.selection
+				containerSync = live.access == baiduContainerSync
 			}
 		}
-		if installed != nil && !managedBaiduRoute(action) {
+		if installed != nil && !managedBaiduRoute(action) && !(containerSync && managedBaiduContainerSyncRoute(action)) {
 			problem(w, http.StatusNotFound, "cloud_storage_unavailable")
 			return
 		}
@@ -213,7 +216,8 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 				write(w, http.StatusOK, struct {
 					cloudstorage.BrowserStatus
 					ContainerEnrollment bool `json:"baiduContainerEnrollment"`
-				}{ContainerEnrollment: true})
+					ContainerSync       bool `json:"baiduContainerSyncEnrollment,omitempty"`
+				}{ContainerEnrollment: true, ContainerSync: s.containerBaidu.syncEnrollment})
 				return
 			}
 			write(w, 200, cloudstorage.BrowserStatus{})

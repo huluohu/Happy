@@ -3099,7 +3099,7 @@
       if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/"+action)throw Error();
       return r.json();
     };
-    function offerBaiduContainerEnrollment(paintID, repaint) {
+    function offerBaiduContainerEnrollment(paintID, repaint, canSync) {
       const alive=()=>paintID===paintRequest&&actions.isConnected;
       let pending=false;
       const call=async(action)=>{
@@ -3108,79 +3108,87 @@
         if(res.redirected||res.url!==window.location.origin+path)throw Error();
         return res;
       };
-      const open=button(actions,t("baiduContainerPrepare"),async()=>{
-        if(!alive()||pending||document.hidden)return;
-        pending=true;
-        try{
-          const ack=await call("prepare");
-          if(!alive()||!open.isConnected)return;
-          if(ack.status===409){
-            report(t("baiduContainerPending"));
-            if(!actions.querySelector("[data-baidu-container-reset]")){
-              const reset=button(actions,t("baiduContainerCancel"),async()=>{
-                if(!alive()||pending||document.hidden)return;
-                pending=true;
-                try{
-                  const result=await call("cancel");
-                  if(alive()&&result.status===204)await repaint();
-                  else if(alive())report(t("baiduContainerNeedsCheck"));
-                }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
-                finally{pending=false;}
-              });
-              reset.dataset.baiduContainerReset="";
-            }
-            return;
-          }
-          if(ack.status!==200)throw Error();
-          const prep=await ack.json();
-          if(!alive()||!open.isConnected)return;
-          if(!prep||Object.keys(prep).length!==1||typeof prep.ticket!=="string"||!/^[-_a-zA-Z0-9]{43}$/.test(prep.ticket))throw Error();
-          open.remove();
-          const panel=add(actions,"div");
-          panel.dataset.baiduContainerEnrollment="";
-          const note=add(panel,"p",t("baiduContainerHostInstruction"));
-          note.setAttribute("role","status");
-          const key=add(panel,"code",prep.ticket);
-          key.dataset.baiduContainerTicket="";
-          key.setAttribute("dir","ltr");
-          const current=()=>alive()&&panel.isConnected;
-          const forget=()=>key.remove();
-          const cancel=button(panel,t("baiduContainerCancel"),async()=>{
-            if(!current()||pending||document.hidden)return;
-            pending=true;
-            try{
-              const result=await call("cancel");
-              if(!current())return;
-              if(result.status!==204)throw Error();
-              forget();await repaint();
-            }catch{if(current()){forget();report(t("baiduContainerNeedsCheck"));}}
-            finally{pending=false;}
-          });
-          const confirm=button(panel,t("baiduContainerConfirm"),async()=>{
-            if(!current()||pending||document.hidden)return;
-            pending=true; cancel.disabled=true;
-            try{
-              const result=await call("confirm");
-              if(!current())return;
-              if(result.status===412){
-                note.textContent=t("baiduContainerNoStaged");
-                return;
+      const choices=[];
+      const show=(sync)=>{
+        const prefix=sync?"sync/":"";
+        const open=button(actions,t(sync?"baiduContainerPrepareSync":"baiduContainerPrepare"),async()=>{
+          if(!alive()||pending||document.hidden)return;
+          pending=true;
+          try{
+            const ack=await call(prefix+"prepare");
+            if(!alive()||!open.isConnected)return;
+            if(ack.status===409){
+              report(t("baiduContainerPending"));
+              if(!actions.querySelector("[data-baidu-container-reset]")){
+                const reset=button(actions,t("baiduContainerCancel"),async()=>{
+                  if(!alive()||pending||document.hidden)return;
+                  pending=true;
+                  try{
+                    const result=await call("cancel");
+                    if(alive()&&result.status===204)await repaint();
+                    else if(alive())report(t("baiduContainerNeedsCheck"));
+                  }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
+                  finally{pending=false;}
+                });
+                reset.dataset.baiduContainerReset="";
               }
-              const ack=result.status===200?await result.json():null;
-              if(!current())return;
-              if(!ack||Object.keys(ack).length!==1||ack.configured!==true)throw Error();
-              forget();await repaint();
-            }catch{if(current()){forget();confirm.remove();report(t("baiduContainerNeedsCheck"));}}
-            finally{pending=false;if(cancel.isConnected)cancel.disabled=false;}
-          });
-          cancel.dataset.baiduContainerCancel="";
-          confirm.dataset.baiduContainerConfirm="";
-          window.setTimeout(()=>{if(current()){forget();note.textContent=t("baiduContainerCodeExpired");}},120000);
-          confirm.focus({preventScroll:true});
-        }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
-        finally{pending=false;}
-      });
-      open.dataset.baiduContainerPrepare="";
+              return;
+            }
+            if(ack.status!==200)throw Error();
+            const prep=await ack.json();
+            if(!alive()||!open.isConnected)return;
+            if(!prep||Object.keys(prep).length!==1||typeof prep.ticket!=="string"||!/^[-_a-zA-Z0-9]{43}$/.test(prep.ticket))throw Error();
+            for(const choice of choices)choice.remove();
+            const panel=add(actions,"div");
+            panel.dataset.baiduContainerEnrollment="";
+            const note=add(panel,"p",t(sync?"baiduContainerSyncHostInstruction":"baiduContainerHostInstruction"));
+            note.setAttribute("role","status");
+            const key=add(panel,"code",prep.ticket);
+            key.dataset.baiduContainerTicket="";
+            key.setAttribute("dir","ltr");
+            const current=()=>alive()&&panel.isConnected;
+            const forget=()=>key.remove();
+            const cancel=button(panel,t("baiduContainerCancel"),async()=>{
+              if(!current()||pending||document.hidden)return;
+              pending=true;
+              try{
+                const result=await call("cancel");
+                if(!current())return;
+                if(result.status!==204)throw Error();
+                forget();await repaint();
+              }catch{if(current()){forget();report(t("baiduContainerNeedsCheck"));}}
+              finally{pending=false;}
+            });
+            const confirm=button(panel,t("baiduContainerConfirm"),async()=>{
+              if(!current()||pending||document.hidden)return;
+              pending=true; cancel.disabled=true;
+              try{
+                const result=await call(prefix+"confirm");
+                if(!current())return;
+                if(result.status===412){
+                  note.textContent=t("baiduContainerNoStaged");
+                  return;
+                }
+                const ack=result.status===200?await result.json():null;
+                if(!current())return;
+                if(!ack||Object.keys(ack).length!==1||ack.configured!==true)throw Error();
+                forget();await repaint();
+              }catch{if(current()){forget();confirm.remove();report(t("baiduContainerNeedsCheck"));}}
+              finally{pending=false;if(cancel.isConnected)cancel.disabled=false;}
+            });
+            cancel.dataset.baiduContainerCancel="";
+            confirm.dataset.baiduContainerConfirm="";
+            window.setTimeout(()=>{if(current()){forget();note.textContent=t("baiduContainerCodeExpired");}},120000);
+            confirm.focus({preventScroll:true});
+          }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
+          finally{pending=false;}
+        });
+        if(sync)open.dataset.baiduContainerPrepareSync="";
+        else open.dataset.baiduContainerPrepare="";
+        choices.push(open);
+      };
+      show(false);
+      if(canSync)show(true);
     }
     let baiduDisconnect=null;
     const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
@@ -3194,8 +3202,13 @@
         const response=disconnectedStatus?null:await req(provider,"status");
         const s=disconnectedStatus||await response.json();
         if (paintID!==paintRequest) return;
-        const installedBaidu=provider==="baidu"&&s?.baiduManagedReadonly===true;
-        if(provider==="baidu"&&s&&Object.hasOwn(s,"baiduManagedReadonly")&&!installedBaidu)throw Error();
+        const installedBaiduReadonly=provider==="baidu"&&s?.baiduManagedReadonly===true;
+        const installedBaiduSync=provider==="baidu"&&s?.baiduManagedSync===true;
+        const installedBaidu=installedBaiduReadonly||installedBaiduSync;
+        if(provider==="baidu"&&s&&((Object.hasOwn(s,"baiduManagedReadonly")&&!installedBaiduReadonly)||
+           (Object.hasOwn(s,"baiduManagedSync")&&!installedBaiduSync)||installedBaiduReadonly&&installedBaiduSync))throw Error();
+        const sameBaiduSetup=current=>!installedBaidu||
+          (current?.baiduManagedReadonly===true)===installedBaiduReadonly&&(current?.baiduManagedSync===true)===installedBaiduSync;
         if(cold){
           if(cold.ticket!==setupRequest||cold.previous!==displayedColdPair||pendingLocalStop)return;
           if(response.redirected||response.status!==200||coldPairScope(s)?.folder!==cold.previous.folder){
@@ -3234,11 +3247,11 @@
           reloadBaiduActions?.remove();
           reloadBaiduActions=null;
           displayedBaiduUpload=s.connected===true?s.baiduUpload===true:null;
-          displayedColdPair=installedBaidu?null:coldPairScope(s);
+          displayedColdPair=installedBaiduReadonly?null:coldPairScope(s);
           openBaiduScheduleCheck=null;
           baiduManualFillScope=null;
           if(s.connected)baiduConsentNotice="";
-          const scheduleState=installedBaidu?{}:s;
+          const scheduleState=installedBaiduReadonly?{}:s;
           scheduleView(scheduleState);uploadScheduleView(scheduleState);pairScheduleView(scheduleState);
         }
         if(quark){scheduleView(s);uploadScheduleView(s);pairScheduleView(s);}
@@ -3249,7 +3262,7 @@
         if (!s.available){
           if(provider==="baidu"&&s.baiduContainerEnrollment===true&&s.connected===false&&
              response?.status===200&&!response.redirected&&response.url===window.location.origin+"/api/cloud-storage/baidu/status")
-            offerBaiduContainerEnrollment(paintID,paint);
+            offerBaiduContainerEnrollment(paintID,paint,s.baiduContainerSyncEnrollment===true);
           return;
         }
         if (provider === "115-open") add(context,"span"," "+t("official115Scope"));
@@ -3350,13 +3363,13 @@
             const ownsConsentControl=()=>paintID===paintRequest&&finish.isConnected;
             const exactFinish=(reply,current)=>reply.status===200&&!reply.redirected&&
               current?.available===true&&current.directory===true&&current.connected===true&&current.authorized===true&&
-              (!installedBaidu||current.baiduManagedReadonly===true)&&
+              sameBaiduSetup(current)&&
               (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
               current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===review&&
               current.folder===s.folder&&current.baiduDirectoryCallback===s.baiduDirectoryCallback;
             const endedOriginal=(reply,current)=>reply.status===200&&!reply.redirected&&
               current?.available===true&&current.directory===true&&current.connected===false&&
-              (!installedBaidu||current.baiduManagedReadonly===true)&&
+              sameBaiduSetup(current)&&
               (current.authorized===undefined||current.authorized===false)&&
               (current.awaiting===undefined||current.awaiting===false)&&(current.ready===undefined||current.ready===false)&&
               current.baiduDirectoryReview===undefined&&current.baiduDirectoryGrant===undefined&&
@@ -3414,7 +3427,7 @@
                 // Only an exact pending and ready local observation can
                 // authorize this click to dispatch the one-shot exchange.
                 if(checked.status!==200||checked.redirected||current?.available!==true||current.directory!==true||
-                   (installedBaidu&&current.baiduManagedReadonly!==true)||typeof current.connected!=="boolean"||
+                   !sameBaiduSetup(current)||typeof current.connected!=="boolean"||
                    (current.awaiting!==undefined&&typeof current.awaiting!=="boolean")||
                    (current.ready!==undefined&&typeof current.ready!=="boolean")||
                    (current.ready===true&&(current.awaiting!==true||current.connected))){
@@ -3875,7 +3888,7 @@
           });
           recover.dataset[action]="";
         };
-        if (provider === "baidu" && s.directory && !installedBaidu) {
+        if (provider === "baidu" && s.directory && !installedBaiduReadonly) {
           if(typeof s.baiduDirectoryGrant==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s.baiduDirectoryGrant)){
             baiduManualFillScope=Object.freeze({folder:s.folder,grant:s.baiduDirectoryGrant});
             openBaiduScheduleCheck=(review,current,name,mode,receiptRevision,refreshStatus,source,state)=>{
@@ -4716,7 +4729,7 @@
                   else selected.delete(file.id);
                   updateSelection();
                 });
-                if (provider === "baidu" && !installedBaidu) button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
+                if (provider === "baidu" && !installedBaiduReadonly) button(row,t("importChoose"),()=>attachmentCurrent()&&row.isConnected&&renderSingleImport("root",[],{...file,bytes:size},generation,s.folder,null,{
                   check:checkAttachment,
                   review:importReview
                 })).dataset.action="baidu-import-choose";
@@ -4847,7 +4860,7 @@
                 updateSelection();
               }
             });
-            if ((provider==="baidu"&&!installedBaidu) || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
+            if ((provider==="baidu"&&!installedBaiduReadonly) || provider==="dropbox" || (provider==="google"&&s.googleImport)) {
               if(provider==="google"){batchScope=add(exportPanel,"p",t("googleBatchScope")); batchScope.hidden=true;}
               batchButton=button(exportPanel,t("batchOpen"),
                 ()=>(!baiduImports||attachmentCurrent())&&renderCloudBatch("root",[],[...selected.values()],generation,null,{review:importReview}));

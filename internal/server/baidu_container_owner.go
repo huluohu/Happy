@@ -16,11 +16,15 @@ type baiduContainerOwner struct {
 	bootstrap baiduContainerBootstrap
 	mu        sync.Mutex
 	current   *baiduContainerOwnerConnection
+	// Set only by the qualified startup path, before serving HTTP.
+	syncEnrollment bool
 }
 type baiduContainerOwnerConnection struct {
 	owner     string
 	provider  *cloudstorage.BrowserConnection
 	selection *managedBaiduSelection
+	access    baiduContainerAccess
+	retire    func()
 }
 
 func (b *baiduContainerOwner) get(owner string) *baiduContainerOwnerConnection {
@@ -33,15 +37,20 @@ func (b *baiduContainerOwner) get(owner string) *baiduContainerOwnerConnection {
 }
 
 func (b *baiduContainerOwner) detach(owner string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if owner == "" {
 		return
 	}
+	b.mu.Lock()
 	b.bootstrap.retire(owner)
+	var retire func()
 	if b.current != nil && b.current.owner == owner {
 		b.current.provider.Disconnect(owner)
+		retire = b.current.retire
 		b.current = nil
+	}
+	b.mu.Unlock()
+	if retire != nil {
+		retire()
 	}
 }
 
@@ -58,16 +67,24 @@ func (b *baiduContainerOwner) enrollment(w http.ResponseWriter, r *http.Request,
 		problem(w, http.StatusBadRequest, "invalid_input")
 		return
 	}
+	access := baiduContainerReadOnly
+	if action == "setup/container/sync/prepare" || action == "setup/container/sync/confirm" {
+		if !b.syncEnrollment {
+			problem(w, http.StatusNotFound, "not_found")
+			return
+		}
+		access = baiduContainerSync
+	}
 	now := time.Now()
 	switch action {
-	case "setup/container/prepare":
+	case "setup/container/prepare", "setup/container/sync/prepare":
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.current != nil {
 			problem(w, http.StatusConflict, "cloud_storage_unavailable")
 			return
 		}
-		ticket, ok := b.bootstrap.begin(p.Session, now)
+		ticket, ok := b.bootstrap.beginAccess(p.Session, access, now)
 		if !ok {
 			problem(w, http.StatusConflict, "cloud_storage_unavailable")
 			return
@@ -75,20 +92,25 @@ func (b *baiduContainerOwner) enrollment(w http.ResponseWriter, r *http.Request,
 		write(w, http.StatusOK, struct {
 			Ticket string `json:"ticket"`
 		}{ticket})
-	case "setup/container/confirm":
+	case "setup/container/confirm", "setup/container/sync/confirm":
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.current != nil {
 			problem(w, http.StatusConflict, "cloud_storage_unavailable")
 			return
 		}
-		c := b.bootstrap.take(p.Session, now)
+		c := b.bootstrap.takeAccess(p.Session, access, now)
 		if c == nil {
 			problem(w, http.StatusPreconditionFailed, "cloud_storage_unavailable")
 			return
 		}
-		b.current = &baiduContainerOwnerConnection{owner: p.Session, provider: c,
-			selection: &managedBaiduSelection{key: newStampKey()}}
+		if access == baiduContainerSync && c.provider.BaiduSetupStatus(p.Session).WriteCustody != "ready" {
+			retireBaiduContainerStaged(c)
+			problem(w, http.StatusPreconditionFailed, "cloud_storage_unavailable")
+			return
+		}
+		b.current = &baiduContainerOwnerConnection{owner: p.Session, provider: c.provider, retire: c.retire, access: c.access,
+			selection: &managedBaiduSelection{key: newStampKey(), containerSync: c.access == baiduContainerSync}}
 		write(w, http.StatusOK, struct {
 			Configured bool `json:"configured"`
 		}{true})

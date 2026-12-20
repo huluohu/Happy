@@ -263,8 +263,8 @@ async function scenario(kind){
     if(containerMode&&url.startsWith("/api/cloud-storage/baidu/")){
       const path=url.split("/baidu/")[1], reply=(value,status=200)=>({...result(value,status),url:"https://happy.test"+url,redirected:false});
       if(path==="setup/status")return reply({mode:"not-configured",writeCustody:"not-applicable",consent:"not-applicable"});
-      if(path==="status")return reply(containerReady?{available:true,connected:false,folder:"/approved",directory:true,baiduManagedReadonly:true,
-        baiduInstalledSelection:grantA,baiduDirectoryCallback:"http://127.0.0.1:8902/baidu/oauth"}:{available:false,connected:false,baiduContainerEnrollment:containerMode!=="disabled"});
+      if(path==="status")return reply(containerReady?{available:true,connected:false,folder:"/approved",directory:true,...(containerMode==="sync"?{baiduManagedSync:true}:{baiduManagedReadonly:true}),
+        baiduInstalledSelection:grantA,baiduDirectoryCallback:"http://127.0.0.1:8902/baidu/oauth"}:{available:false,connected:false,baiduContainerEnrollment:containerMode!=="disabled",...(containerMode==="sync"?{baiduContainerSyncEnrollment:true}:{})});
       if(!path.startsWith("setup/container/"))return reject("unexpected container route");
       assert.equal(method,"POST");
       assert.equal(init.body,undefined);
@@ -1230,6 +1230,20 @@ async function scenario(kind){
       assert.equal(q("prepare"),null);assert.deepEqual(posts(),[]);return;
     }
     assert.ok(q("prepare")?.isConnected);
+    if(containerMode==="sync"){
+      assert.ok(q("prepare-sync")?.isConnected);
+      await q("prepare-sync").click();
+      assert.deepEqual(posts(),["sync/prepare"]);
+      assert.equal(q("prepare"),null);
+      assert.equal(q("prepare-sync"),null);
+      await q("confirm").click();
+      assert.deepEqual(posts(),["sync/prepare","sync/confirm"]);
+      await q("confirm").click();
+      assert.equal(containerReady,true);
+      assert.deepEqual(posts(),["sync/prepare","sync/confirm","sync/confirm"]);
+      return;
+    }
+    assert.equal(q("prepare-sync"),null);
     await q("prepare").click();
     if(containerMode==="pending"){
       assert.ok(q("reset")?.isConnected);
@@ -5459,4 +5473,4 @@ for (const action of ["download","export"]) {
   test("Baidu attachment request binds browser-to-provider authorization: "+action,()=>scenario({attachmentHandoff:"directory-"+action+"-ok",attachmentServerReview:true}));
 }
 
-for(const containerMode of ["disabled","expire","lost","okay","pending"])test("Baidu first container staging: "+containerMode,()=>scenario({containerMode}));
+for(const containerMode of ["disabled","expire","lost","okay","pending","sync"])test("Baidu first container staging: "+containerMode,()=>scenario({containerMode}));

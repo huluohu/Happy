@@ -98,3 +98,18 @@ func SubmitBaiduContainerCallback(parent context.Context, callback string, input
 	_, err := io.WriteString(output, reply)
 	return err
 }
+
+func SubmitBaiduContainerSyncEnrollment(parent context.Context, input io.ReadCloser, output io.Writer) error {
+	if parent == nil || parent.Err() != nil || !baiduVolatileContainerFilesystem() {
+		return ErrInvalid
+	}
+	initial, _, err := baiduRelayDir(baiduContainerSyncEnrollmentDir)
+	if err != nil {
+		return ErrProvider
+	}
+	c, err := dialBaiduPrivateEndpoint(parent, baiduContainerSyncEnrollmentDir, initial)
+	if err != nil {
+		return ErrProvider
+	}
+	return bridgeBaiduContainerSync(parent, c, input, output)
+}

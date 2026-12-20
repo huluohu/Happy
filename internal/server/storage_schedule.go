@@ -273,8 +273,24 @@ func pairAdmissionProblem(w http.ResponseWriter, err error) {
 	fileInitializationProblem(w, err)
 }
 
+func (s *Server) scheduledBaiduConnection(session string) regionalStorageProvider {
+	if published := s.regionalStorage["baidu"]; published != nil {
+		return published
+	}
+	if slot := s.containerBaidu; slot != nil {
+		if active := slot.get(session); active != nil && active.access == baiduContainerSync {
+			return active.provider
+		}
+	}
+	return nil
+}
+
 func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p core.Principal, provider string) {
-	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || ((provider == "baidu" || provider == baiduUploadSchedule || provider == baiduPairSchedule) && s.regionalStorage["baidu"] == nil) {
+	var baidu regionalStorageProvider
+	if isBaiduSchedule(provider) {
+		baidu = s.scheduledBaiduConnection(p.Session)
+	}
+	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || (isBaiduSchedule(provider) && baidu == nil) {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
@@ -370,7 +386,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		// lease fingerprint and never expose a stale action for a new grant,
 		// even if the textual directory path is identical.
 		if state.CheckUploadName != "" {
-			connection := s.regionalStorage["baidu"]
+			connection := baidu
 			if (provider != baiduUploadSchedule && provider != baiduPairSchedule) || connection == nil || original == ([32]byte{}) {
 				state.CheckUploadName = ""
 			} else if current := connection.Status(p.Session); !current.Connected || current.Folder != state.Target ||
@@ -615,7 +631,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 			source, e = b.Bind115PairSchedule(p.Session, in.SourceFolder)
 		} else if provider == baiduUploadSchedule || provider == baiduPairSchedule {
-			b, ok := s.regionalStorage["baidu"].(scheduledBaiduUploadBinder)
+			b, ok := baidu.(scheduledBaiduUploadBinder)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
 				return
@@ -745,7 +761,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		} else if provider == "baidu" {
-			b, ok := s.regionalStorage["baidu"].(scheduledBaiduBinder)
+			b, ok := baidu.(scheduledBaiduBinder)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
 				return

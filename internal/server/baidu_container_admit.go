@@ -30,6 +30,18 @@ func (s *Server) ConfigureBaiduContainerEnrollment(ctx context.Context) (func(),
 	if err != nil {
 		return nil, err
 	}
+	closeSync, syncErr := cloudstorage.StartBaiduContainerSyncEnrollment(ctx, func(ctx context.Context, ticket, callback string, c *cloudstorage.BrowserConnection, retire func()) bool {
+		cb, err := url.Parse(callback)
+		return err == nil && cb.Port() != origin.Port() && ctx.Err() == nil &&
+			slot.bootstrap.stageAccess(ticket, baiduContainerSync, c, retire, time.Now())
+	})
+	// A local sync endpoint failure does not affect the established read-only path.
+	slot.syncEnrollment = syncErr == nil
 	s.containerBaidu = slot
-	return closeSlot, nil
+	return func() {
+		if closeSync != nil {
+			closeSync()
+		}
+		closeSlot()
+	}, nil
 }

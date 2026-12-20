@@ -73,21 +73,27 @@ func serveBaiduEnrollmentPipe(parent context.Context, conn net.Conn, stage func(
 		return
 	}
 	defer clear(raw)
+	ticket, material, ok := decodeBaiduEnrollment(raw, 1)
+	result := "inactive\n"
+	if ok && stage != nil && ctx.Err() == nil && stage(ctx, ticket, material) {
+		result = "staged\n"
+	}
+	_, _ = io.WriteString(conn, result)
+}
+
+func decodeBaiduEnrollment(raw []byte, version int) (ticket string, material BaiduManagedReadOnlyMaterial, ok bool) {
 	var input baiduEnrollmentWire
 	defer func() { clear(input.Profile); clear(input.AppKey) }()
 	fields := map[string]bool{"version": true, "selection": true, "profile": true, "appKey": true, "profileSha256": true, "appKeySha256": true}
-	result := "inactive\n"
-	if stage != nil && ctx.Err() == nil && utf8.Valid(raw) && jsonbound.ValidUnicodeEscapes(raw) &&
-		jsonbound.DecodeObject(raw, fields, &input) == nil && input.Version == 1 &&
-		len(input.Selection) == 43 {
-		key, e := base64.RawURLEncoding.DecodeString(input.Selection)
-		defer clear(key)
-		if e == nil && len(key) == 32 && base64.RawURLEncoding.EncodeToString(key) == input.Selection {
-			if item, err := DecodeBaiduManagedReadOnlyMaterial(input.Profile, input.AppKey, input.ProfileSHA, input.AppSHA); err == nil &&
-				ctx.Err() == nil && stage(ctx, input.Selection, item) {
-				result = "staged\n"
-			}
-		}
+	if !utf8.Valid(raw) || !jsonbound.ValidUnicodeEscapes(raw) ||
+		jsonbound.DecodeObject(raw, fields, &input) != nil || input.Version != version || len(input.Selection) != 43 {
+		return "", material, false
 	}
-	_, _ = io.WriteString(conn, result)
+	key, err := base64.RawURLEncoding.DecodeString(input.Selection)
+	defer clear(key)
+	if err != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != input.Selection {
+		return "", material, false
+	}
+	material, err = DecodeBaiduManagedReadOnlyMaterial(input.Profile, input.AppKey, input.ProfileSHA, input.AppSHA)
+	return input.Selection, material, err == nil
 }

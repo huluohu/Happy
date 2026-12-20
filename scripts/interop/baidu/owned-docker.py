@@ -186,45 +186,78 @@ def main(image):
             require(ui("/api/auth/mode")[1].get("kind")=="local-account","owner mode not enrolled")
             require(ui("/api/login",{"username":OWNER,"password":PASSWORD},"POST")[0]==200,"owned HTTPS login")
             stamp=ui("/api/state")[1]["sessionStamp"]
-            require(ui(API+"status")[1].get("baiduContainerEnrollment") is True,"qualified container did not open setup")
-            ticket=ui(API+"setup/container/prepare",method="POST")[1]["ticket"]
             p,k=directory/"profile.json",directory/"app-key"
-            p.write_text(json.dumps({"version":1,"clientId":"owned-engine-app","folder":"/owned","callback":callback}))
             k.write_text(KEY)
-            for f in (p,k):f.chmod(0o600)
+            k.chmod(0o600)
             sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-            helper=subprocess.Popen([sys.executable,"-B",str(ROOT/"docker/baidu-directory-enroll.py"),"--container",cid,
-                "--image-id",image_id,"--project",project,"--callback",callback,
-                "--profile",str(p),"--profile-sha256",sha(p),"--key-file",str(k),"--key-sha256",sha(k)],
-                stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=engine_env)
-            helper.stdin.write((ticket+"\n").encode())
-            helper.stdin.close()
-            until=time.monotonic()+12
-            while True:
-                status,_=ui(API+"setup/container/confirm",method="POST")
-                if status==200:break
-                require(status==412 and helper.poll() is None and time.monotonic()<until,"trusted host-to-container handoff")
-                time.sleep(.2)
-            selection=ui(API+"status")[1]
-            require(selection.get("folder")=="/owned" and selection.get("connected") is False,"unreviewed connection appeared")
-            status, exact=ui(API+"directory/begin-reviewed",{"folder":"/owned","callback":callback,"appId":"owned-engine-app",
-                "installedSelection":selection["baiduInstalledSelection"]},"POST")
-            require(status==200,"protected directory review")
-            target=urllib.parse.urlsplit(exact["url"])
-            query=urllib.parse.parse_qs(target.query)
-            require(target.hostname=="pan.baidu.com" and query.get("redirect_uri")==[callback],"unexpected provider consent")
-            # An owned local GET proves the transport; never request the provider
-            # URL and never send directory/finish (which would exchange a code).
-            owned=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with owned.open(callback+"?"+urllib.parse.urlencode({"state":query["state"][0],"code":"owned-engine-callback"}),timeout=12) as r:
-                require(r.status==200 and b"owned-engine-callback" not in r.read(2048),"local callback not received")
-            require(helper.wait(timeout=7)==0,"host callback receipt did not resolve")
-            fresh=ui(API+"status")[1]
-            require(fresh.get("ready") is True and fresh.get("connected") is False,"callback did not wait for explicit owner exchange")
-            require(ui(API+"directory/cancel",{"review":fresh["baiduDirectoryReview"]},"POST")[0]==200,"owner could not cancel callback")
-            require(ui(API+"setup/container/cancel",method="POST")[0]==204,"private staged provider did not retire")
-            require(ui(API+"status")[1].get("available") is False,"configuration mistakenly remained active")
-            print("PASS: stock Engine root Compose (local image), actual owner HTTPS, native stdin/same-UID socket and exact loopback callback. No provider network or token exchange.")
+
+            def drive(sync, exact_callback, opts=()):
+                nonlocal helper
+                p.write_text(json.dumps({"version":1,"clientId":"owned-engine-app","folder":"/owned","callback":exact_callback}))
+                p.chmod(0o600)
+                original=ui(API+"status")[1]
+                require(original.get("baiduContainerEnrollment") is True and
+                        (not sync or original.get("baiduContainerSyncEnrollment") is True),"qualified container did not open setup")
+                mode="sync/" if sync else ""
+                action="setup/container/"
+                ticket=ui(API+action+mode+"prepare",method="POST")[1]["ticket"]
+                helper=subprocess.Popen([sys.executable,"-B",str(ROOT/"docker/baidu-directory-enroll.py"),"--container",cid,
+                    "--image-id",image_id,"--project",project,"--callback",exact_callback,
+                    "--profile",str(p),"--profile-sha256",sha(p),"--key-file",str(k),"--key-sha256",sha(k),*opts],
+                    stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=engine_env)
+                helper.stdin.write((ticket+"\n").encode())
+                helper.stdin.close()
+                until=time.monotonic()+22
+                while True:
+                    status,_=ui(API+action+mode+"confirm",method="POST")
+                    if status==200:break
+                    require(status==412 and helper.poll() is None and time.monotonic()<until,"trusted host-to-container handoff")
+                    time.sleep(.2)
+                selection=ui(API+"status")[1]
+                require(selection.get("folder")=="/owned" and selection.get("connected") is False
+                        and selection.get("baiduManagedSync" if sync else "baiduManagedReadonly") is True
+                        and not selection.get("baiduUpload"),"unreviewed connection appeared")
+                require(selection.get("baiduScheduleUpload") is True if sync else not selection.get("baiduScheduleUpload"),
+                        "the original journal did not admit only the selected capability")
+                if sync:
+                    for schedule in ("upload-schedule", "pair-schedule"):
+                        status, schedule_state=ui(API+schedule+"/status")
+                        require(status==200 and schedule_state.get("state")=="idle",
+                                "confirmed managed sync did not reach the original scheduler")
+                status, exact=ui(API+"directory/begin-reviewed",{"folder":"/owned","callback":exact_callback,"appId":"owned-engine-app",
+                    "installedSelection":selection["baiduInstalledSelection"]},"POST")
+                require(status==200,"protected directory review")
+                target=urllib.parse.urlsplit(exact["url"])
+                query=urllib.parse.parse_qs(target.query)
+                require(target.hostname=="pan.baidu.com" and query.get("redirect_uri")==[exact_callback],"unexpected provider consent")
+                # Never request the provider URL or finish the synthetic exchange.
+                owned=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with owned.open(exact_callback+"?"+urllib.parse.urlencode({"state":query["state"][0],"code":"owned-engine-callback"}),timeout=12) as r:
+                    require(r.status==200 and b"owned-engine-callback" not in r.read(2048),"local callback not received")
+                if not sync:
+                    require(helper.wait(timeout=7)==0,"host callback receipt did not resolve")
+                fresh=ui(API+"status")[1]
+                require(fresh.get("ready") is True and fresh.get("connected") is False,"callback did not wait for explicit owner exchange")
+                require(ui(API+"directory/cancel",{"review":fresh["baiduDirectoryReview"]},"POST")[0]==200,"owner could not cancel callback")
+                require(ui(API+action+"cancel",method="POST")[0]==204,"private staged provider did not retire")
+                if sync:
+                    require(helper.wait(timeout=7)==0,"cancel did not retire the owned host broker")
+                require(ui(API+"status")[1].get("available") is False,"configuration mistakenly remained active")
+
+            drive(False, callback)
+            print("PASS: stock Engine root Compose (local image), actual owner HTTPS, native stdin/same-UID socket and exact loopback callback. No provider network or token exchange.",flush=True)
+            journal=directory/"original-journal"; journal.mkdir(mode=0o700)
+            initializer=directory/"happy-fixture"
+            docker(["cp",cid+":/usr/local/bin/happy",str(initializer)],name="copy exact owned fixture binary")
+            initializer.chmod(0o700)
+            pins=json.loads(execute([str(initializer),"baidu-upload-journal","--init-new",str(journal)],
+                                   stage="initialize owned original journal"))
+            sync_port=port()
+            require(sync_port not in (web_port,cb_port),"sync fixture callback collided")
+            drive(True, f"http://127.0.0.1:{sync_port}/baidu/owned-callback", ["--sync-journal",str(journal),"--sync-journal-identity",pins["uploadJournalIdentity"],
+                         "--sync-journal-fingerprint",pins["uploadJournalFingerprint"]])
+            require(sorted(f.name for f in journal.iterdir())==["baidu-journal.identity"],"pre-consent flow wrote an upload reservation")
+            print("PASS: same stock Engine, separately reviewed sync choice and pinned host journal, local callback, no pre-consent write, and exact cancellation. No provider network or token exchange.",flush=True)
         finally:
             if helper is not None and helper.poll() is None:
                 helper.terminate()
