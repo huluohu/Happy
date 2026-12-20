@@ -34,6 +34,7 @@ type BrowserStatus struct {
 	OfficialAlipanReadRevision string `json:"officialAlipanReadRevision,omitempty"`
 
 	Official115Device   bool     `json:"official115Device,omitempty"`
+	OfficialAlipanQR    bool     `json:"officialAlipanQR,omitempty"`
 	QuarkOwnedWrite     bool     `json:"quarkOwnedWrite,omitempty"`
 	AlipanQR            bool     `json:"alipanQR,omitempty"`
 	AlipanGrantMillis   int64    `json:"alipanGrantMillis,omitempty"`
@@ -91,6 +92,7 @@ type BrowserConnection struct {
 	// Protected by mu; a fresh startup loads the verified mode independently.
 	baiduModeChangeUnconfirmed bool
 	official115DeviceRetired   bool
+	officialAlipanQRRetired    bool
 
 	baiduDirectoryApp      string
 	baiduDirectoryCallback string
@@ -248,8 +250,12 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 		s.BaiduDirectoryCallback = c.baiduDirectoryCallback
 	}
 	if c.alipanQR != nil {
-		s.AlipanQR, s.AlipanQROrigin, s.AlipanWrite = true, c.alipanQR.qrOrigin, c.alipanWriteCurrent()
-		s.AlipanRecovery = c.alipanRecovery != nil
+		if c.alipanQR.official {
+			s.OfficialAlipanQR = true
+		} else {
+			s.AlipanQR, s.AlipanQROrigin, s.AlipanWrite = true, c.alipanQR.qrOrigin, c.alipanWriteCurrent()
+			s.AlipanRecovery = c.alipanRecovery != nil
+		}
 	}
 	if l := c.lease; l.owned(owner) {
 		s.Authorized = l.reader != nil || l.grant != ""
@@ -266,7 +272,7 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 				s.BaiduDisconnectRevision = l.baiduDisconnectRevision
 			}
 		}
-		if c.alipanQR != nil && s.Connected {
+		if c.alipanQR != nil && !c.alipanQR.official && s.Connected {
 			s.AlipanGrantMillis = max(1, l.expires.Sub(now).Milliseconds())
 		}
 		s.BaiduUpload = s.Connected && c.baiduUploadReady()
@@ -280,7 +286,7 @@ func (c *BrowserConnection) Status(owner string) BrowserStatus {
 			slices.Sort(s.GoogleImportIDs)
 		}
 		s.Awaiting = l.directoryPending != nil || ((c.alipanQR != nil || c.official115Device != nil) && l.reader == nil)
-		if c.provider == OfficialAlipanProvider || (c.provider == Official115Provider && c.official115Device == nil) {
+		if (c.provider == OfficialAlipanProvider && c.alipanQR == nil) || (c.provider == Official115Provider && c.official115Device == nil) {
 			s.Awaiting = l.pending != nil && l.reader == nil
 		}
 		s.Ready = l.directoryPending != nil && !l.directoryBusy && len(l.directoryPending.codes) == 1

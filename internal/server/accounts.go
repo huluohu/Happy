@@ -389,6 +389,7 @@ func (s *Server) removeSessionLocked(id string) {
 			c.Disconnect(current.principal.Session)
 		}
 		s.official115Settings.disconnect(current.principal.Session)
+		s.officialAlipanSettings.disconnect(current.principal.Session)
 		if s.containerBaidu != nil {
 			s.containerBaidu.detach(current.principal.Session)
 		}

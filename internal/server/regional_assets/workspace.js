@@ -247,7 +247,7 @@
         /^(?!root$)[A-Za-z0-9_-]{1,192}$/.test(value):/^(0|[1-9][0-9]{0,19})$/.test(value));
       const inboundAuthority=(state,folder)=>openAli?
         state?.available===true&&state.folder===folder&&inboundFolderOK(folder)&&typeof state.connected==="boolean"&&
-          Object.keys(state).every(k=>["available","connected","folder","authorized","awaiting",inboundRevisionKey].includes(k)):
+          alipanStatusKeys(state,["available","connected","folder","authorized","awaiting",inboundRevisionKey]):
         callback115Status(state,folder,device115Mode);
       const baiduPair=provider==="baidu"&&pair, baiduOutbound=provider==="baidu"&&outbound;
       const inboundBaidu=provider==="baidu"&&!pair&&!outbound;
@@ -1927,6 +1927,12 @@
       }catch{ /* Keep the selection retired. No automatic retry or authorization. */ }
     };
     let official115Device=null;
+    let officialAlipanDevice=null;
+    const alipanQRReply=async(action,payload)=>{
+      const r=await req(provider,action,payload);
+      if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/alipan-open/"+action)throw Error();
+      return r.json();
+    };
     const callback115Status=(s,folder,device=false)=>{
       if(s?.available!==true||typeof folder!=="string"||!/^(0|[1-9][0-9]{0,19})$/.test(folder)||s.folder!==folder)return false;
       const allowed=["available","connected","folder"];
@@ -2445,9 +2451,15 @@
       check.dataset.action="alipan-open-import-observe";
       const evidence=add(inspector,"div");
     };
+    const alipanStatusKeys=(state,keys)=>{
+      if(state.officialAlipanQR===true)keys=[...keys,"officialAlipanQR"];
+      if(state.officialAlipanSetup===true&&state.officialAlipanQR===true&&state.connected===false&&!state.awaiting)
+        keys=[...keys,"officialAlipanSetup"];
+      return Object.keys(state).every(key=>keys.includes(key));
+    };
     const alipanPending = status => status?.available===true&&status.connected===false&&status.awaiting===true&&
       typeof status.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(status.folder)&&status.folder!=="root"&&
-      Object.keys(status).every(key=>["available","connected","folder","awaiting"].includes(key));
+      alipanStatusKeys(status,["available","connected","folder","awaiting"]);
     const aliReviewFor = s => s?.available===true&&s.connected===true&&s.authorized===true&&!s.awaiting&&
       typeof s.folder==="string"&&/^[A-Za-z0-9_-]{1,192}$/.test(s.folder)&&s.folder!=="root"&&
       typeof s.officialAlipanReadRevision==="string"&&/^[0-9a-f]{64}$/.test(s.officialAlipanReadRevision)?
@@ -2460,10 +2472,10 @@
         const now=await response.json();
         if(now?.available!==true||typeof folder!=="string"||!folder||now.folder!==folder)return;
         if(includePending&&alipanPending(now))return now;
-        if(now.connected===false&&Object.keys(now).every(key=>["available","connected","folder"].includes(key)))return now;
+        if(now.connected===false&&alipanStatusKeys(now,["available","connected","folder"]))return now;
         if(includeConnected&&now.connected===true&&now.authorized===true&&
            (!Object.hasOwn(now,"officialAlipanReadRevision")||aliReviewFor(now))&&
-           Object.keys(now).every(key=>["available","connected","folder","authorized","officialAlipanReadRevision"].includes(key)))return now;
+           alipanStatusKeys(now,["available","connected","folder","authorized","officialAlipanReadRevision"]))return now;
       } catch { /* A failed status read does not establish disconnection. */ }
     };
     // A folder can move without changing its ID. Never combine the old
@@ -3100,12 +3112,13 @@
       if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/"+action)throw Error();
       return r.json();
     };
-    function offerOfficial115Setup(paintID, repaint) {
-      const path="/api/cloud-storage/115-open/";
+    function offerOfficialDeviceSetup(paintID, repaint, alipan=false) {
+      const path="/api/cloud-storage/"+(alipan?"alipan-open":"115-open")+"/";
+      const key=alipan?"officialAlipanSetup":"official115Setup";
       const current=()=>paintID===paintRequest&&actions.isConnected&&!document.hidden;
       const exact=(response,route)=>response.status===200&&!response.redirected&&
         response.url===window.location.origin+path+route;
-      const open=button(actions,t("official115SetupOpen"),async()=>{
+      const open=button(actions,t(key+"Open"),async()=>{
         if(!current()||!open.isConnected)return;
         try{
           const response=await req(provider,"setup/status");
@@ -3116,32 +3129,41 @@
           open.remove();
           const panel=add(actions,"div");
           const fields=add(panel,"div");
-          const field=(key,initial,limit)=>{
-            const label=add(fields,"label",t("official115Setup"+key));
+          const field=(name,initial,limit)=>{
+            const label=add(fields,"label",t(key+name));
             const input=add(label,"input");
             input.type="text";input.required=true;input.maxLength=limit;
             input.autocomplete="off";input.spellcheck=false;input.setAttribute("dir","ltr");
             input.value=typeof initial==="string"?initial:"";
-            input.dataset["official115Setup"+key]="";
+            input.dataset[key+name]="";
             return input;
           };
-          const app=field("App",saved.appId,192), folder=field("Folder",saved.folder,20), origin=field("Origin",saved.downloadOrigin,261);
-          add(fields,"p",t("official115SetupHint"));
-          const review=button(fields,t("official115SetupReview"),()=>{
+          const app=field("App",saved.appId,192);
+          const account=alipan?field("Account",saved.account,192):null;
+          const drive=alipan?field("Drive",saved.drive,192):null;
+          const folder=field("Folder",saved.folder,alipan?192:20), origin=field("Origin",saved.downloadOrigin,261);
+          add(fields,"p",t(key+"Hint"));
+          const review=button(fields,t(key+"Review"),()=>{
             if(!current()||!review.isConnected)return;
             const next={revision:saved.revision,appId:app.value.trim(),folder:folder.value.trim(),downloadOrigin:origin.value.trim()};
-            if(!/^[A-Za-z0-9_-]{1,192}$/.test(next.appId)||!/^[1-9][0-9]{0,19}$/.test(next.folder)||
+            const id=/^[A-Za-z0-9_-]{1,192}$/;
+            if(alipan){next.account=account.value.trim();next.drive=drive.value.trim();}
+            const validFolder=alipan?id.test(next.folder)&&next.folder.toLowerCase()!=="root":/^[1-9][0-9]{0,19}$/.test(next.folder);
+            if(!id.test(next.appId)||!validFolder||(alipan&&!(id.test(next.account)&&id.test(next.drive)))||
                !/^https:\/\/[a-z0-9.-]+$/.test(next.downloadOrigin)){
-              report(t("official115SetupInvalid"));return;
+              report(t(key+"Invalid"));return;
             }
             fields.remove();
             const details=add(panel,"dl");
-            for(const [key,value] of [["App",next.appId],["Folder",next.folder],["Origin",next.downloadOrigin]]){
-              add(details,"dt",t("official115Setup"+key));
+            const rows=[["App",next.appId]];
+            if(alipan)rows.push(["Account",next.account],["Drive",next.drive]);
+            rows.push(["Folder",next.folder],["Origin",next.downloadOrigin]);
+            for(const [name,value] of rows){
+              add(details,"dt",t(key+name));
               add(details,"dd",value).setAttribute("dir","ltr");
             }
             let sent=false;
-            const confirm=button(panel,t("official115SetupConfirm"),async()=>{
+            const confirm=button(panel,t(key+"Confirm"),async()=>{
               if(sent||!current()||!confirm.isConnected)return;
               sent=true;
               try{
@@ -3153,17 +3175,17 @@
               }catch{
                 if(current()&&confirm.isConnected){
                   confirm.remove();
-                  report(t("official115SetupUnconfirmed"));
+                  report(t(key+"Unconfirmed"));
                 }
               }
             });
-            confirm.dataset.official115SetupConfirm="";
+            confirm.dataset[key+"Confirm"]="";
           });
-          review.dataset.official115SetupReview="";
+          review.dataset[key+"Review"]="";
           button(panel,t("cancelFill"),()=>{if(current())void repaint();});
-        }catch{if(current())report(t("official115SetupUnconfirmed"));}
+        }catch{if(current())report(t(key+"Unconfirmed"));}
       });
-      open.dataset.official115SetupOpen="";
+      open.dataset[key+"Open"]="";
     }
     function offerBaiduContainerEnrollment(paintID, repaint, canSync) {
       const alive=()=>paintID===paintRequest&&actions.isConnected;
@@ -3315,7 +3337,12 @@
         const offered115=open115&&s.official115Setup===true&&s.connected===false&&!s.awaiting&&
           (observed115Setup||disconnectedStatus&&callback115Status(s,s.folder,true));
         if(provider==="alipan-reference"||openAli||open115||ref115||quark){pane.hidden=!s.available&&!offered115;}
-        if(offered115)offerOfficial115Setup(paintID,paint);
+        const observedAlipanSetup=openAli&&s.officialAlipanSetup===true&&response?.status===200&&!response.redirected&&
+          response.url===window.location.origin+"/api/cloud-storage/alipan-open/status";
+        const offeredAlipan=openAli&&s.officialAlipanSetup===true&&s.connected===false&&!s.awaiting&&
+          (observedAlipanSetup||disconnectedStatus&&s.officialAlipanQR===true);
+        if(offeredAlipan)pane.hidden=false;
+        if(offered115||offeredAlipan)offerOfficialDeviceSetup(paintID,paint,offeredAlipan);
         if(provider==="baidu"){
           reloadBaiduActions?.remove();
           reloadBaiduActions=null;
@@ -3718,6 +3745,64 @@
             await paint(null,now);
             report("");
           });
+          return;
+        }
+        if(openAli&&s.officialAlipanQR===true&&!s.connected){
+          if(!s.awaiting){
+            officialAlipanDevice=null;
+            const choose=button(actions,t("officialAlipanDeviceStart"),async()=>{
+              if(!choose.isConnected||document.hidden)return;
+              try {
+                const next=await alipanQRReply("begin",{});
+                if(!choose.isConnected)return;
+                if(next?.folder!==s.folder||Object.keys(next).length!==3||!/^[-_A-Za-z0-9]{43}$/.test(next.handle||"")||
+                   typeof next.qrPng!=="string"||next.qrPng.length>16384||!/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(next.qrPng))throw Error();
+                officialAlipanDevice={handle:next.handle,png:next.qrPng,state:"WaitLogin",polling:false};
+                await paint();
+              }catch{if(choose.isConnected)await paint();}
+            });
+            choose.dataset.action="alipan-open-device-start";
+          }else{
+            const view=officialAlipanDevice;
+            if(view){
+              const card=add(actions,"div");
+              card.className="official115Device";
+              const image=add(card,"img");
+              image.alt=t("officialAlipanDeviceStart");image.width=240;image.height=240;
+              image.src="data:image/png;base64,"+view.png;
+              const detail=add(card,"p",t(view.state==="ScanSuccess"?"alipanQRConfirm":"alipanQRWait"));
+              detail.setAttribute("role","status");
+              detail.dataset.action="alipan-open-device-status";
+              if(!view.polling){
+                view.polling=true;
+                const poll=async()=>{
+                  if(officialAlipanDevice!==view)return;
+                  try{
+                    const result=await alipanQRReply("qr/poll",{handle:view.handle});
+                    if(officialAlipanDevice!==view)return;
+                    if(Object.keys(result).length!==1||!["WaitLogin","wait","ScanSuccess","LoginSuccess","QRCodeExpired"].includes(result.state))throw Error();
+                    if(result.state==="LoginSuccess"||result.state==="QRCodeExpired"){
+                      officialAlipanDevice=null;
+                      return paint();
+                    }
+                    view.state=result.state;
+                    detail.textContent=t(view.state==="ScanSuccess"?"alipanQRConfirm":"alipanQRWait");
+                    window.setTimeout(poll,2200);
+                  }catch{if(officialAlipanDevice===view){officialAlipanDevice=null;await paint();}}
+                };
+                window.setTimeout(poll,0);
+              }
+            } else add(actions,"p",t("alipanOpenPending"));
+            const cancel=button(actions,t(view?"cancelFill":"alipanOpenRecheck"),async()=>{
+              if(!cancel.isConnected||officialAlipanDevice!==view||document.hidden)return;
+              officialAlipanDevice=null;
+              if(view){
+                try{await req(provider,"qr/cancel",{handle:view.handle});}catch{/* Recheck locally, never replay cancellation. */}
+              }
+              if(cancel.isConnected)await paint();
+            });
+            cancel.dataset.action=view?"alipan-open-device-cancel":"alipan-open-device-recheck";
+          }
           return;
         }
         if(openAli&&s.awaiting){

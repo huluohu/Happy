@@ -148,7 +148,7 @@ func (d *official115DeviceContract) poll(ctx context.Context, p *official115Devi
 	}
 }
 
-func (c *BrowserConnection) expire115(l *browserLease, ttl context.Context) {
+func (c *BrowserConnection) expireDeviceLease(l *browserLease, ttl context.Context) {
 	context.AfterFunc(ttl, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -186,7 +186,7 @@ func (c *BrowserConnection) BeginOfficial115Device(ctx context.Context, owner st
 	lease, cancel := context.WithTimeout(context.Background(), official115DeviceAge)
 	l := &browserLease{owner: owner, expires: now.Add(official115DeviceAge), ctx: lease, cancel: cancel}
 	c.lease = l
-	c.expire115(l, lease)
+	c.expireDeviceLease(l, lease)
 	c.mu.Unlock()
 
 	request, stop := browserOperation(ctx, lease)
@@ -294,7 +294,7 @@ func (c *BrowserConnection) PollOfficial115Device(ctx context.Context, owner, ha
 	l.official115Pending = nil
 	l.reader, l.expires = reader, grant.expires
 	l.official115ReadRevision = newOfficial115ReadRevision()
-	c.expire115(l, l.ctx)
+	c.expireDeviceLease(l, l.ctx)
 	oldCancel()
 	return "connected", nil
 }

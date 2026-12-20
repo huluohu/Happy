@@ -6350,7 +6350,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	if official115 && !official115Fixture.deviceMode {
 		wantCallbacks++
 	}
-	if officialAlipan {
+	if officialAlipan && !officialAlipanFixture.managedQR {
 		wantCallbacks++
 	}
 	if crossSiteCallbacks.Load() != wantCallbacks {

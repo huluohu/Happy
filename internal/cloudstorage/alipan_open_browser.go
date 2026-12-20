@@ -24,27 +24,14 @@ const officialAlipanReadScope = "user:base,file:all:read"
 func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, origin string, audit ...http.RoundTripper) (*BrowserConnection, error) {
 	cb, err := url.Parse(callback)
 	if err != nil || !isFixedHTTPSPath(cb, "/api/cloud-storage/"+OfficialAlipanProvider+"/oauth/callback") ||
-		cb.Hostname() == "" || !providerID.MatchString(id) || !providerID.MatchString(account) ||
-		!providerID.MatchString(drive) || !providerID.MatchString(folder) || folder == "root" || !safeName(secret) ||
-		len(audit) > 1 {
+		cb.Hostname() == "" || !safeName(secret) {
 		return nil, ErrInvalid
 	}
-	content, err := validPinnedDownloadOrigin(origin, officialAlipanOrigin, "https://www.alipan.com", "https://www.aliyundrive.com")
+	c, meta, mk, err := officialAlipanReadSource(id, account, drive, folder, origin, audit)
 	if err != nil {
 		return nil, err
 	}
-	var tr http.RoundTripper
-	if len(audit) == 1 {
-		tr = audit[0]
-	}
-	meta, body := providerHTTP(tr), newPinnedPublicBodyHTTP(content, tr)
-	now := time.Now
-	mk := func(token string) *alipanReadContract {
-		return &alipanReadContract{api: officialAlipanOrigin, content: content, token: token, drive: drive, folder: folder,
-			clock: now, http: meta, pinnedBody: body, expectedAccount: account}
-	}
-	c := &BrowserConnection{provider: OfficialAlipanProvider, folder: folder, clock: now}
-	c.reader = func(token string) (BinaryReader, error) { return mk(token), nil }
+	now := c.clock
 	c.open = func(owner string, stamp time.Time) (string, *regionalConsent, error) {
 		state, challenge, proof, err := newRegionalConsent(OfficialAlipanProvider, owner, stamp, true)
 		if err != nil {
@@ -95,6 +82,41 @@ func NewOfficialAlipanBrowser(id, secret, account, drive, folder, callback, orig
 		return ephemeralGoogleGrant{token: grant.Access, expires: expires}, nil
 	}
 	return c, nil
+}
+
+// NewOfficialAlipanQRBrowser is the OpenAPI PKCE QR flow for a separately
+// approved app. It has no client secret, inbound callback or write scope.
+func NewOfficialAlipanQRBrowser(id, account, drive, folder, origin string, audit ...http.RoundTripper) (*BrowserConnection, error) {
+	c, meta, _, err := officialAlipanReadSource(id, account, drive, folder, origin, audit)
+	if err != nil {
+		return nil, err
+	}
+	c.alipanQR = &alipanQRContract{api: officialAlipanOrigin, client: id, http: meta, clock: c.clock, official: true, expectedUser: account}
+	return c, nil
+}
+
+func officialAlipanReadSource(id, account, drive, folder, origin string, audit []http.RoundTripper) (*BrowserConnection, *http.Client, func(string) *alipanReadContract, error) {
+	if !providerID.MatchString(id) || !providerID.MatchString(account) || !providerID.MatchString(drive) ||
+		!providerID.MatchString(folder) || strings.EqualFold(folder, "root") || len(audit) > 1 {
+		return nil, nil, nil, ErrInvalid
+	}
+	content, err := validPinnedDownloadOrigin(origin, officialAlipanOrigin, "https://www.alipan.com", "https://www.aliyundrive.com")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var tr http.RoundTripper
+	if len(audit) == 1 {
+		tr = audit[0]
+	}
+	meta, body := providerHTTP(tr), newPinnedPublicBodyHTTP(content, tr)
+	now := time.Now
+	mk := func(token string) *alipanReadContract {
+		return &alipanReadContract{api: officialAlipanOrigin, content: content, token: token, drive: drive, folder: folder,
+			clock: now, http: meta, pinnedBody: body, expectedAccount: account}
+	}
+	c := &BrowserConnection{provider: OfficialAlipanProvider, folder: folder, clock: now}
+	c.reader = func(token string) (BinaryReader, error) { return mk(token), nil }
+	return c, meta, mk, nil
 }
 
 type officialAlipanReadGuardKey struct{}

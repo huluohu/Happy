@@ -58,6 +58,9 @@ type ownedAlipanOpen struct {
 	mu                                                                                 sync.Mutex
 	challenges                                                                         map[string]string
 	callback                                                                           string
+	managedQR                                                                          bool
+	qrStarts, qrState                                                                  atomic.Int32
+	qrSID, qrChallenge                                                                 string
 }
 
 func (f *ownedAlipanOpen) consent(t *testing.T, r *http.Request, w http.ResponseWriter) {
@@ -78,7 +81,7 @@ func (f *ownedAlipanOpen) consent(t *testing.T, r *http.Request, w http.Response
 }
 func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 	t.Helper()
-	f := &ownedAlipanOpen{challenges: map[string]string{}, callback: s.origin + "/api/cloud-storage/alipan-open/oauth/callback"}
+	f := &ownedAlipanOpen{challenges: map[string]string{}, managedQR: os.Getenv("HAPPY_TEST_ALIPAN_MANAGED_QR") == "1", callback: s.origin + "/api/cloud-storage/alipan-open/oauth/callback"}
 	hash := fmt.Sprintf("%x", sha1.Sum([]byte(alipanOpenBody)))
 	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
@@ -125,6 +128,50 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 			fail()
 			return
 		}
+		if f.managedQR && r.URL.Path == "/oauth/authorize/qrcode" {
+			challenge, _ := in["code_challenge"].(string)
+			decoded, err := base64.RawURLEncoding.DecodeString(challenge)
+			scopes, _ := in["scopes"].([]any)
+			if r.Method != "POST" || len(in) != 4 || in["client_id"] != "owned-alipan" ||
+				in["code_challenge_method"] != "S256" || err != nil || len(decoded) != 32 ||
+				len(scopes) != 2 || scopes[0] != "user:base" || scopes[1] != "file:all:read" || r.Header.Get("Authorization") != "" {
+				fail()
+				return
+			}
+			f.mu.Lock()
+			f.qrSID, f.qrChallenge = fmt.Sprintf("owned-qr-%d", f.qrStarts.Add(1)), challenge
+			sid := f.qrSID
+			f.mu.Unlock()
+			response(map[string]any{"sid": sid, "qrCodeUrl": "https://www.alipan.com/o/qr?sid=" + sid})
+			return
+		}
+		if f.managedQR {
+			f.mu.Lock()
+			sid, challenge := f.qrSID, f.qrChallenge
+			f.mu.Unlock()
+			if sid != "" && r.URL.Path == "/oauth/qrcode/"+sid+"/status" {
+				if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" {
+					fail()
+					return
+				}
+				status, code := "WaitLogin", ""
+				switch f.qrState.Load() {
+				case 1:
+					status = "ScanSuccess"
+				case 2:
+					status, code = "LoginSuccess", "owned-code-"+sid
+					f.mu.Lock()
+					f.challenges[code] = challenge
+					f.mu.Unlock()
+				}
+				info := map[string]string{"status": status}
+				if code != "" {
+					info["authCode"] = code
+				}
+				response(info)
+				return
+			}
+		}
 		if r.URL.Path == "/oauth/access_token" {
 			code, _ := in["code"].(string)
 			verifier, _ := in["code_verifier"].(string)
@@ -133,7 +180,12 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 			challenge := f.challenges[code]
 			delete(f.challenges, code)
 			f.mu.Unlock()
-			if r.Method != "POST" || len(in) != 5 || in["client_id"] != "owned-alipan" || in["client_secret"] != "owned-alipan-secret" || in["grant_type"] != "authorization_code" ||
+			credentialOK := len(in) == 5 && in["client_secret"] == "owned-alipan-secret"
+			if f.managedQR {
+				_, secret := in["client_secret"]
+				credentialOK = len(in) == 4 && !secret
+			}
+			if r.Method != "POST" || !credentialOK || in["client_id"] != "owned-alipan" || in["grant_type"] != "authorization_code" ||
 				r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "" || challenge == "" || base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
 				fail()
 				return
@@ -235,7 +287,12 @@ func configureOwnedAlipanOpen(t *testing.T, s *Server) *ownedAlipanOpen {
 	}))
 	t.Cleanup(peer.Close)
 	dst, _ := url.Parse(peer.URL)
-	if err := s.ConfigureRegionalOfficialAlipan("owned-alipan", "owned-alipan-secret", alipanOpenAccount, alipanOpenDrive, alipanOpenFolder, "https://"+alipanOpenBodyHost, alipanOpenTransport{dst.Host, peer.Client().Transport}); err != nil {
+	transport := alipanOpenTransport{dst.Host, peer.Client().Transport}
+	if f.managedQR {
+		s.officialAlipanSettings.audited = transport
+		return f
+	}
+	if err := s.ConfigureRegionalOfficialAlipan("owned-alipan", "owned-alipan-secret", alipanOpenAccount, alipanOpenDrive, alipanOpenFolder, "https://"+alipanOpenBodyHost, transport); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -248,7 +305,47 @@ func runOwnedAlipanOpen(t *testing.T, f *ownedAlipanOpen, dir string, js func(st
 		wait(label, func() bool { return js(`!!(`+q+`)`) == true })
 		js(`(` + q + `).click()`)
 	}
+	if f.managedQR {
+		click("配置阿里云盘扫码接入")
+		const settings = "#provider-alipan-open [data-official-alipan-setup-"
+		read := func(field string) string { return fmt.Sprintf("document.querySelector(%q)", settings+field+"]") }
+		wait("standard Happy owner settings fields", func() bool { return js("!!"+read("app")) == true })
+		for name, value := range map[string]string{"app": "owned-alipan", "account": alipanOpenAccount, "drive": alipanOpenDrive, "folder": alipanOpenFolder, "origin": "https://" + alipanOpenBodyHost} {
+			js(fmt.Sprintf("%s.value=%q", read(name), value))
+		}
+		click("核对阿里云盘设置")
+		click("保存阿里云盘扫码设置")
+		wait("QR action ready without calling provider", func() bool {
+			return js(`!!document.querySelector('#provider-alipan-open [data-action="alipan-open-device-start"]')`) == true
+		})
+		if f.calls.Load() != 0 {
+			t.Fatal("profile setup contacted Alipan")
+		}
+	}
 	approve := func() {
+		if f.managedQR {
+			click("扫码授权阿里云盘")
+			wait("rendered local Alipan QR", func() bool {
+				return js(`(()=>{const q=document.querySelector("#provider-alipan-open img");return !!q&&q.complete&&q.naturalWidth>=240&&q.src.startsWith("data:image/png;base64,")&&location.pathname==="/cloud-storage"})()`) == true
+			})
+			js(`document.querySelector('#provider-alipan-open [data-action="alipan-open-device-cancel"]').click()`)
+			wait("Alipan cancels only the current QR", func() bool {
+				return js(`!!document.querySelector('#provider-alipan-open [data-action="alipan-open-device-start"]')`) == true
+			})
+			if f.exchanges.Load() != 0 {
+				t.Fatal("cancel exchanged an Alipan token")
+			}
+			f.qrState.Store(1)
+			click("扫码授权阿里云盘")
+			wait("Alipan awaits provider confirmation", func() bool {
+				return js(`document.querySelector('#provider-alipan-open [data-action="alipan-open-device-status"]')?.innerText.includes("确认")===true`) == true
+			})
+			if f.exchanges.Load() != 0 {
+				t.Fatal("scanned but unconfirmed code exchanged")
+			}
+			f.qrState.Store(2)
+			return
+		}
 		click("前往官方授权")
 		wait("owned Alipan authorization page", func() bool { return js(`!!document.querySelector("#owned-alipan-open-approve")`) == true })
 		js(`document.querySelector("#owned-alipan-open-approve").click()`)

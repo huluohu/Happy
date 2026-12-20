@@ -2,9 +2,14 @@ package cloudstorage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 // NewAlipanQRBrowserReference wires the public QR-shaped exchange to the
@@ -30,13 +35,22 @@ func (c *BrowserConnection) BeginAlipanQR(ctx context.Context, owner string) (Br
 	c.mu.Lock()
 	now := c.clock()
 	c.prune(now)
-	if c.lease != nil {
+	if c.lease != nil || c.officialAlipanQRRetired {
 		c.mu.Unlock()
 		return BrowserStart{}, ErrScope
 	}
-	lease, cancel := context.WithCancel(context.Background())
+	var lease context.Context
+	var cancel context.CancelFunc
+	if c.alipanQR.official {
+		lease, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
+	} else {
+		lease, cancel = context.WithCancel(context.Background())
+	}
 	l := &browserLease{owner: owner, expires: now.Add(3 * time.Minute), ctx: lease, cancel: cancel}
 	c.lease = l
+	if c.alipanQR.official {
+		c.expireDeviceLease(l, lease)
+	}
 	c.mu.Unlock()
 
 	request, stop := browserOperation(ctx, l.ctx)
@@ -57,6 +71,14 @@ func (c *BrowserConnection) BeginAlipanQR(ctx context.Context, owner string) (Br
 		return BrowserStart{}, ErrScope
 	}
 	l.alipanPending = p
+	if c.alipanQR.official {
+		image, err := qrcode.Encode(p.link, qrcode.Medium, 320)
+		if err != nil {
+			c.clear()
+			return BrowserStart{}, ErrProvider
+		}
+		return BrowserStart{Folder: c.folder, Handle: p.key, QRPNG: base64.StdEncoding.EncodeToString(image)}, nil
+	}
 	return BrowserStart{URL: p.link, Folder: c.folder, Handle: p.key}, nil
 }
 
@@ -87,6 +109,8 @@ func (c *BrowserConnection) PollAlipanQR(ctx context.Context, owner, handle stri
 		reader, ok = value.(*alipanReadContract)
 		if e != nil || !ok {
 			err = ErrScope
+		} else if c.alipanQR.official {
+			err = reader.checkGrant(request)
 		} else {
 			id, e := reader.grantIdentity(request)
 			if e != nil || (c.alipanQR.expectedUser != "" && id != c.alipanQR.expectedUser) {
@@ -119,6 +143,21 @@ func (c *BrowserConnection) PollAlipanQR(ctx context.Context, owner, handle stri
 			c.clear()
 			return "", ErrScope
 		}
+		if c.alipanQR.official {
+			var revision [32]byte
+			if _, err := rand.Read(revision[:]); err != nil {
+				c.clear()
+				return "", ErrProvider
+			}
+			retireQR := l.cancel
+			l.ctx, l.cancel = context.WithTimeout(context.Background(), remaining)
+			l.alipanPending = nil
+			l.reader, l.expires = reader, status.Grant.expires
+			l.officialAlipanReadRevision = hex.EncodeToString(revision[:])
+			c.expireDeviceLease(l, l.ctx)
+			retireQR()
+			return status.State, nil
+		}
 		// End active requests even if no subsequent browser poll calls
 		// prune. Manual transfers use the grant context as well as the
 		// already-bounded scheduler, and cancellation is scoped to this lease.
@@ -132,6 +171,34 @@ func (c *BrowserConnection) PollAlipanQR(ctx context.Context, owner, handle stri
 		l.reader, l.expires = reader, status.Grant.expires
 	}
 	return status.State, nil
+}
+
+// RetireIdleOfficialAlipanQR prevents a detached page from starting a new
+// challenge on an old profile after the owner replaces the settings.
+func (c *BrowserConnection) RetireIdleOfficialAlipanQR() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	if c.alipanQR == nil || !c.alipanQR.official || c.lease != nil {
+		return false
+	}
+	c.officialAlipanQRRetired = true
+	return true
+}
+
+// CancelOfficialAlipanQR cancels only the reviewed pending QR, not a newer
+// challenge or the read grant that a successful scan has established.
+func (c *BrowserConnection) CancelOfficialAlipanQR(owner, handle string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.prune(c.clock())
+	l := c.lease
+	if c.alipanQR == nil || !c.alipanQR.official || !l.owned(owner) || l.reader != nil || l.alipanPending == nil ||
+		len(handle) != 43 || subtle.ConstantTimeCompare([]byte(handle), []byte(l.alipanPending.key)) != 1 {
+		return false
+	}
+	c.clear()
+	return true
 }
 
 // NewAlipanOwnedReadProfile binds the original synthetic account. Neither

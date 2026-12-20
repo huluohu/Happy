@@ -15,13 +15,13 @@ import (
 	"time"
 )
 
-// Owned protocol qualification only: normal Happy startup does not load a
-// provider app or render a QR until eligibility and media origins are pinned.
+// The owned constructor admits only loopback fixtures. The official read
+// constructor separately pins the OpenAPI host and official QR origins.
 type alipanQRContract struct {
 	api, qrOrigin, client string
 	http                  *http.Client
 	clock                 func() time.Time
-	ownedWrite            bool
+	ownedWrite, official  bool
 	expectedUser          string
 }
 
@@ -107,7 +107,7 @@ func (a *alipanQRContract) begin(ctx context.Context, owner string) (*alipanQRPe
 		return nil, e
 	}
 	link, e := url.Parse(out.Link)
-	if e != nil || len(out.Link) > 2048 || link.Scheme != "https" || link.Scheme+"://"+link.Host != a.qrOrigin ||
+	if e != nil || len(out.Link) > 2048 || link.Scheme != "https" || !a.validQRHost(link.Host) ||
 		link.User != nil || link.Opaque != "" || link.Fragment != "" || !strings.HasPrefix(link.Path, "/") || !providerID.MatchString(out.SID) ||
 		ctx.Err() != nil || !a.clock().Before(started.Add(3*time.Minute)) {
 		return nil, ErrScope
@@ -115,6 +115,17 @@ func (a *alipanQRContract) begin(ctx context.Context, owner string) (*alipanQRPe
 	lease, stop := context.WithCancel(context.WithoutCancel(ctx))
 	return &alipanQRPending{key: key, owner: owner, sid: out.SID, pkce: verifier, link: link.String(),
 		deadline: started.Add(3 * time.Minute), ctx: lease, cancel: stop}, nil
+}
+func (a *alipanQRContract) validQRHost(host string) bool {
+	if !a.official {
+		return "https://"+host == a.qrOrigin
+	}
+	switch host {
+	case "openapi.alipan.com", "www.alipan.com", "www.aliyundrive.com":
+		return true
+	default:
+		return false
+	}
 }
 func (p *alipanQRPending) erase() {
 	p.mu.Lock()
@@ -192,5 +203,9 @@ func (a *alipanQRContract) poll(ctx context.Context, p *alipanQRPending, owner, 
 		return alipanQRStatus{}, ErrScope
 	}
 	p.erase()
-	return alipanQRStatus{State: "LoginSuccess", Grant: ephemeralGoogleGrant{token: token.Access, expires: now.Add(time.Duration(min(token.TTL, 900)) * time.Second)}}, nil
+	maxAge := 900
+	if a.official {
+		maxAge = 1800
+	}
+	return alipanQRStatus{State: "LoginSuccess", Grant: ephemeralGoogleGrant{token: token.Access, expires: now.Add(time.Duration(min(token.TTL, maxAge)) * time.Second)}}, nil
 }

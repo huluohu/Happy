@@ -20,14 +20,15 @@ type session struct {
 	expires   time.Time
 }
 type Server struct {
-	containerBaidu      *baiduContainerOwner
-	dsm                 *dsmReadback
-	regionalStorage     map[string]regionalStorageProvider
-	official115Settings official115DeviceSettings
-	managedBaidu        *managedBaiduSelection // set only during authorized native startup
-	oneDriveUpload      *onedrive.UploadWorkflow
-	oneDrive            *onedrive.Connection
-	oneDriveControls    chan struct{}
+	containerBaidu         *baiduContainerOwner
+	dsm                    *dsmReadback
+	regionalStorage        map[string]regionalStorageProvider
+	official115Settings    official115DeviceSettings
+	officialAlipanSettings officialAlipanDeviceSettings
+	managedBaidu           *managedBaiduSelection // set only during authorized native startup
+	oneDriveUpload         *onedrive.UploadWorkflow
+	oneDrive               *onedrive.Connection
+	oneDriveControls       chan struct{}
 
 	storagePairPresetMu     sync.Mutex
 	storageScheduleMu       sync.Mutex

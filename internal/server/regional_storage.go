@@ -134,7 +134,8 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, regionalPrefix)
-	if name == "115-open/oauth/callback" && s.regionalStorage[cloudstorage.Official115Provider] == nil {
+	if (name == "115-open/oauth/callback" && s.regionalStorage[cloudstorage.Official115Provider] == nil) ||
+		(name == "alipan-open/oauth/callback" && s.regionalStorage[cloudstorage.OfficialAlipanProvider] == nil) {
 		// The managed QR flow has no public redirect callback route.
 		problem(w, http.StatusNotFound, "not_found")
 		return
@@ -163,6 +164,10 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if provider == cloudstorage.Official115Provider && (action == "setup/status" || action == "setup/device") {
 		s.official115Setup(w, r, p, action)
+		return
+	}
+	if provider == cloudstorage.OfficialAlipanProvider && (action == "setup/status" || action == "setup/device") {
+		s.officialAlipanSetup(w, r, p, action)
 		return
 	}
 	c := s.regionalProvider(provider)
@@ -226,6 +231,9 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		if provider == cloudstorage.Official115Provider && s.writeOfficial115SetupMarker(w, c, p.Session) {
 			return
 		}
+		if provider == cloudstorage.OfficialAlipanProvider && s.writeOfficialAlipanSetupMarker(w, c, p.Session) {
+			return
+		}
 		if c == nil {
 			if provider == "baidu" && s.containerBaidu != nil && installed == nil {
 				write(w, http.StatusOK, struct {
@@ -250,7 +258,7 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		case "schedule/status", "schedule/start", "schedule/stop", "schedule/check-import":
 			s.storageScheduleRoute(w, r, p, provider)
 			return
-		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed", "import-target", "import-observe":
+		case "list", "begin", "complete", "download", "download-pinned", "disconnect", "import", "import-reviewed", "import-target", "import-observe", "qr/poll", "qr/cancel":
 		default:
 			problem(w, 404, "not_found")
 			return
@@ -553,8 +561,42 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		} else if state == "connected" {
 			c.Disconnect(p.Session)
 		}
+	case "qr/cancel":
+		q, ok := c.(*cloudstorage.BrowserConnection)
+		if provider != cloudstorage.OfficialAlipanProvider || !ok || !c.Status(p.Session).OfficialAlipanQR {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		var in struct {
+			Handle string `json:"handle"`
+		}
+		if !decodeFrontendTLS(w, r, &in) {
+			return
+		}
+		if r.Context().Err() != nil || !q.CancelOfficialAlipanQR(p.Session, in.Handle) {
+			problem(w, 412, "alipan_review_changed")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case "qr/poll":
 		q, ok := c.(regionalAlipanQRProvider)
+		if provider == cloudstorage.OfficialAlipanProvider && ok && c.Status(p.Session).OfficialAlipanQR {
+			w.Header().Set("Cache-Control", "no-store")
+			var in struct {
+				Handle string `json:"handle"`
+			}
+			if !decodeFrontendTLS(w, r, &in) {
+				return
+			}
+			state, err := q.PollAlipanQR(r.Context(), p.Session, in.Handle)
+			if s.regionalAfterProvider(w, r, p, err) {
+				write(w, 200, map[string]string{"state": state})
+			} else if state == "LoginSuccess" {
+				c.Disconnect(p.Session)
+			}
+			return
+		}
 		if provider != "alipan-reference" || !ok || !c.Status(p.Session).AlipanQR {
 			problem(w, 404, "cloud_storage_unavailable")
 			return
@@ -732,7 +774,9 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		if device, ok := c.(regionalOfficial115Device); provider == cloudstorage.Official115Provider && ok && c.Status(p.Session).Official115Device {
 			w.Header().Set("Cache-Control", "no-store")
 			start, e = device.BeginOfficial115Device(r.Context(), p.Session)
-		} else if qr, ok := c.(regionalAlipanQRProvider); provider == "alipan-reference" && ok && c.Status(p.Session).AlipanQR {
+		} else if qr, ok := c.(regionalAlipanQRProvider); ok &&
+			((provider == "alipan-reference" && c.Status(p.Session).AlipanQR) ||
+				(provider == cloudstorage.OfficialAlipanProvider && c.Status(p.Session).OfficialAlipanQR)) {
 			start, e = qr.BeginAlipanQR(r.Context(), p.Session)
 		} else {
 			start, e = c.Begin(p.Session)

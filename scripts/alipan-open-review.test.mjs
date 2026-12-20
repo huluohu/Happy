@@ -1164,7 +1164,7 @@ class ScheduleElement extends Element {
     return this.all().find(node=>Object.hasOwn(node.dataset,key))??null;
   }
 }
-for(const mode of ["start","cold","no-grant","replacement","wrong-library","lost-start","stale-job","stop","stop-busy"]){
+for(const mode of ["start","qr-start","qr-replacement","cold","no-grant","replacement","wrong-library","lost-start","stale-job","stop","stop-busy"]){
   test("official Alipan inbound schedule "+mode,async()=>{
     const body=new ScheduleElement("body"),root=new ScheduleElement("main"),notice=new ScheduleElement("p");
     body.append(root);body.append(notice);
@@ -1175,7 +1175,8 @@ for(const mode of ["start","cold","no-grant","replacement","wrong-library","lost
     const waiting={...idle,active:true,state:"waiting",source:folder,destination:local.current.name,
       windowEnds:"2030-04-01T12:00:00Z",officialAlipanReadRevision:revision,officialAlipanJob:job};
     let state=mode==="cold"?{available:true,connected:false,folder}:{available:true,connected:true,authorized:true,folder,
-      ...(mode==="no-grant"?{}:{officialAlipanReadRevision:revision})};
+      ...(mode==="no-grant"?{}:{officialAlipanReadRevision:revision}),
+      ...(mode.startsWith("qr-")?{officialAlipanQR:true}:{})};
     let receipt=idle;
     const writes=[];
     const reply=(url,data,status=200)=>({ok:status===200,status,redirected:false,url:origin+url,
@@ -1230,10 +1231,10 @@ for(const mode of ["start","cold","no-grant","replacement","wrong-library","lost
     }
     const start=panel.querySelector("[data-schedule-start]");
     assert.ok(start?.isConnected);
-    if(mode==="replacement")state={...state,officialAlipanReadRevision:"d".repeat(64)};
+    if(mode==="replacement"||mode==="qr-replacement")state={...state,officialAlipanReadRevision:"d".repeat(64)};
     await start.click();
     await start.click();
-    if(mode==="replacement"){
+    if(mode==="replacement"||mode==="qr-replacement"){
       assert.deepEqual(writes,[]);
       assert.equal(notice.textContent,"alipanOpenScheduleReviewChanged");
       return;
@@ -1331,3 +1332,46 @@ for(const mode of ["original","no terminal attempt","115 field","old grant","dif
     if(mode==="original")assert.equal(get("receipt").dataset.totalCopied,"3");
   });
 }
+
+test("Alipan official clean install: review in-app QR settings before requesting authorization",async()=>{
+  const root=new Element("main"),body=new Element("body"),notice=new Element("p");
+  body.append(root);body.append(notice);
+  const prefix="/api/cloud-storage/alipan-open/",revision="r".repeat(43);
+  const review={revision,appId:"owned-app",account:"owned-account",drive:"owned-drive",folder:"owned-folder",downloadOrigin:"https://bytes.example"};
+  const calls=[];
+  let configured=false;
+  const fetch=async(url,init)=>{
+    const reply=(data,status=200)=>({ok:status>=200&&status<300,status,redirected:false,url:origin+url,json:async()=>structuredClone(data)});
+    if(url==="/api/state")return reply({sessionStamp:"owner"});
+    if(!url.startsWith(prefix))return reply({available:false});
+    const action=url.slice(prefix.length);
+    calls.push([action,init.method||"GET"]);
+    if(action==="setup/status")return reply({editable:true,configured:false,revision});
+    if(action==="setup/device"){
+      assert.deepEqual(JSON.parse(init.body),review);
+      configured=true;
+      return reply({configured:true});
+    }
+    if(action==="schedule/status")return idleOfficialAliSchedule(url,init);
+    if(action==="status")return reply(configured?
+      {available:true,connected:false,folder:review.folder,officialAlipanQR:true,officialAlipanSetup:true}:
+      {available:false,connected:false,officialAlipanSetup:true});
+    assert.fail("requested an unreviewed provider step: "+action);
+  };
+  const document={body,hidden:false,createElement:tag=>new Element(tag),getElementById:id=>id==="workspace"?root:notice};
+  await vm.runInNewContext(source,{document,window:{location:{origin},setInterval(){}},queueMicrotask,setTimeout,URL,fetch,crypto:webcrypto},
+    {contextCodeGeneration:{strings:false,wasm:false}});
+  await new Promise(resolve=>setImmediate(resolve));
+  const pane=root.all().find(node=>node.id==="provider-alipan-open");
+  assert.ok(pane&&!pane.hidden,"the unconfigured official Alipan card must allow first use");
+  const by=key=>pane.all().find(node=>Object.hasOwn(node.dataset,"officialAlipanSetup"+key));
+  await by("Open").click();
+  for(const [field,value] of Object.entries({App:review.appId,Account:review.account,Drive:review.drive,Folder:review.folder,Origin:review.downloadOrigin}))
+    by(field).value=value;
+  await by("Review").click();
+  assert.equal(calls.some(([,method])=>method==="POST"),false);
+  await by("Confirm").click();
+  assert.equal(configured,true);
+  assert.deepEqual(calls.filter(([,method])=>method==="POST"),[["setup/device","POST"]]);
+  assert.ok(pane.all().find(node=>node.dataset.action==="alipan-open-device-start"),"the new official QR mode needs an explicit start");
+});

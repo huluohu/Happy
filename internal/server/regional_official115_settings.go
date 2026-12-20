@@ -60,15 +60,25 @@ func (s *Server) official115Runtime() *official115DeviceSettings {
 }
 
 func (s *Server) regionalProvider(provider string) regionalStorageProvider {
-	p := s.regionalStorage[provider]
-	if p != nil || provider != cloudstorage.Official115Provider {
+	if p := s.regionalStorage[provider]; p != nil {
 		return p
 	}
-	if slot := s.official115Runtime(); slot != nil {
-		slot.mu.Lock()
-		defer slot.mu.Unlock()
-		if slot.current != nil && !slot.blocked {
-			return slot.current
+	switch provider {
+	case cloudstorage.Official115Provider:
+		if slot := s.official115Runtime(); slot != nil {
+			slot.mu.Lock()
+			defer slot.mu.Unlock()
+			if slot.current != nil && !slot.blocked {
+				return slot.current
+			}
+		}
+	case cloudstorage.OfficialAlipanProvider:
+		if slot := s.officialAlipanRuntime(); slot != nil {
+			slot.mu.Lock()
+			defer slot.mu.Unlock()
+			if slot.current != nil && !slot.blocked {
+				return slot.current
+			}
 		}
 	}
 	return nil
