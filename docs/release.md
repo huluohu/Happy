@@ -15,7 +15,7 @@
 ## 发布前配置
 
 1. 默认分支 CI 必须在要发布的同一提交上通过。GitHub 分支保护、标签保护和环境人工审批都不是工作流要求；已配置审批的环境仍按 GitHub 规则执行。工作流为发布作业声明所需的 `GITHUB_TOKEN` 权限，不需要另建 GitHub Token。
-2. 使用 `happy-release`、`openwrt-signing`、`openwrt-feed` 环境存放下列发布配置。仅在 `happy-release` **环境变量**中将 `HAPPY_RELEASE_ENABLED` 设为小写 `true`。这是项目的发布开关，不是人工审批，也不会授予仓库写权限。预演环境 `openwrt-preview` 不放任何密钥。
+2. 使用 `happy-release`、`openwrt-signing`、`openwrt-feed` 环境存放下列发布配置。无需为正式版本额外开启项目发布开关；要暂停发布，可在 `happy-release` 环境把 `HAPPY_RELEASE_ENABLED` 设为小写 `false`。此开关不授予仓库写权限，也不改变签名或已配置的环境审批。预演环境 `openwrt-preview` 不放任何密钥。
 3. 按 [Docker Hub 配置](docker-hub.md) 创建镜像仓库并锁定版本标签。仓库变量 `DOCKERHUB_REPOSITORY` 使用 `namespace/repository`。只在 `happy-release` 环境中提供 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`，不要设置同名仓库或组织机密。
 4. 参照 [OpenWrt 软件源](../packaging/native/openwrt-procd/README.md#github-actions)，为 OpenWrt 设置独立的 APK、索引、IPK 软件源密钥。仅在 `openwrt-signing` 环境中为每个角色设置 `OPENWRT_{APK,INDEX,IPK}_PRIVATE_B64` 机密和对应的 `_PUBLIC_B64`、`_PUBLIC_SHA256` 变量。允许 `openwrt-feed` 作业更新同名软件源分支。公开密钥应通过独立可信渠道交给安装者。正式发布后 x86_64 入口：[25.12 APK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb)、[24.10 IPK 索引](https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/Packages.gz)。ARM64 路径中将 `x86_64` 换成 `aarch64_generic`。
 5. 首批三个版本号跳过此项。包含 NAS 的版本按 [NAS 发布要求](nas-release.md) 准备 `HAPPY_NAS_APPROVALS` 仓库变量。DSM 构建序号必须递增。QNAP 必须提供已独立审核的厂商服务；不能把手动前台目录重命名为 QPKG。NAS 产物不带厂商签名，不代表已通过应用商店或设备验收。

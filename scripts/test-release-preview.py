@@ -4,10 +4,12 @@ from itertools import product
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
@@ -251,6 +253,34 @@ class ReleasePreview(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), args)
         self.assertIn("if: inputs.linux_restart && inputs.version != '' && !inputs.main_preview",
                       upload.split("      - ", 1)[0])
+
+    def test_explicit_release_pause_remains_effective_without_mandatory_enable_switch(self):
+        files = {"release.yml": ("draft", "publish"), "docker-hub.yml": ("publish",)}
+        for filename, selected in files.items():
+            document = (WORKFLOWS / filename).read_text()
+            for name, job in jobs(document).items():
+                assignments = re.findall(r"^ +HAPPY_RELEASE_ENABLED: (.*)$", job, re.M)
+                if name not in selected:
+                    self.assertFalse(assignments)
+                    continue
+                with self.subTest(workflow=filename, job=name):
+                    self.assertIn("environment: happy-release", job)
+                    self.assertIn("github.ref_type == 'tag'", job)
+                    self.assertEqual(assignments, ["${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}"] *
+                                     (3 if filename == "docker-hub.yml" else 1))
+        formal = jobs(self.formal)
+        self.assertIn("needs.draft.result == 'success'", formal["feed"])
+        self.assertIn("needs.draft.result == 'success'", formal["docker-publish"])
+
+    def test_explicit_pause_stops_before_inspecting_or_writing_release_assets(self):
+        tool = WORKFLOWS.parents[1] / "scripts/release-downloads.py"
+        publish = runpy.run_path(str(tool))["publish_assets"]
+        for setting, release_id in product(("false", "invalid"), (None, 77)):
+            with self.subTest(setting=setting, release_id=release_id), \
+                 patch.dict(os.environ, HAPPY_RELEASE_ENABLED=setting), \
+                 patch.dict(publish.__globals__, sealed=lambda *a, **k: self.fail("release must remain paused")):
+                with self.assertRaisesRegex(ValueError, "HAPPY_RELEASE_ENABLED"):
+                    publish(dict(version="v0.1.2"), None, "a" * 64, release_id)
 
     def test_only_formal_openwrt_signer_receives_the_named_environment_secrets(self):
         keys = ("OPENWRT_APK_PRIVATE_B64", "OPENWRT_INDEX_PRIVATE_B64", "OPENWRT_IPK_PRIVATE_B64")

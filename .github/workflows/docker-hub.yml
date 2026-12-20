@@ -189,7 +189,7 @@ jobs:
           persist-credentials: false
       - name: Check tag, source and requested mode
         env:
-          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -IB scripts/docker-hub.py check
@@ -206,7 +206,7 @@ jobs:
       - name: Verify both platforms and bind the index to this commit
         id: verify
         env:
-          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
         run: python3 -IB scripts/docker-hub.py verify
       - name: Recheck the new version tag before Docker Hub publication
         env:
@@ -223,7 +223,7 @@ jobs:
       - name: Publish one immutable version and verify Docker Hub by digest
         id: readback
         env:
-          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: python3 -IB scripts/docker-hub.py publish

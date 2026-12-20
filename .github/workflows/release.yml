@@ -459,7 +459,7 @@ jobs:
       - name: Stage a private release and verify every remote digest
         id: release
         env:
-          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
           GH_TOKEN: ${{ github.token }}
           STCP: ${{ needs.plan.outputs.stcp }}
           HTTPS_PAIR: ${{ needs.plan.outputs.https }}
@@ -505,7 +505,7 @@ jobs:
       - name: Recheck every remote digest and publish this draft
         id: release
         env:
-          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED }}
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
           GH_TOKEN: ${{ github.token }}
           STCP: ${{ needs.plan.outputs.stcp }}
           HTTPS_PAIR: ${{ needs.plan.outputs.https }}
