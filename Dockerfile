@@ -6,6 +6,7 @@ RUN npm ci --ignore-scripts
 COPY web/ ./
 COPY internal/core/service_bulk_stop.go /build/internal/core/service_bulk_stop.go
 COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_page.go
+COPY internal/server/regional_assets/workspace.js /build/internal/server/regional_assets/workspace.js
 RUN npm run lint && npm run typecheck && npm run test:product && npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS toolchain

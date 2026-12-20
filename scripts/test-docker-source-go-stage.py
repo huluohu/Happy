@@ -79,6 +79,13 @@ class OptionalGoStage(unittest.TestCase):
         log = self.root / "calls"
         return log.read_text().splitlines() if log.exists() else []
 
+    def test_frontend_gate_copies_the_baidu_review_source(self):
+        frontend = BASE.split(" AS frontend\n", 1)[1].split("\nFROM ", 1)[0]
+        before_tests = frontend.split("npm run test:product", 1)[0]
+        rel = "internal/server/regional_assets/workspace.js"
+        self.assertTrue((ROOT / rel).is_file())
+        self.assertIn(f"\nCOPY {rel} /build/{rel}\n", before_tests)
+
     def test_append_only_consumer(self):
         self.assertTrue(BASE.endswith("\n"))
         self.assertIn("AS frontend\n", BASE)
