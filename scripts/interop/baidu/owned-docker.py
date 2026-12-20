@@ -239,10 +239,18 @@ def main(image):
                 fresh=ui(API+"status")[1]
                 require(fresh.get("ready") is True and fresh.get("connected") is False,"callback did not wait for explicit owner exchange")
                 require(ui(API+"directory/cancel",{"review":fresh["baiduDirectoryReview"]},"POST")[0]==200,"owner could not cancel callback")
-                require(ui(API+action+"cancel",method="POST")[0]==204,"private staged provider did not retire")
+                require(ui(API+action+"reset",{"selection":selection["baiduInstalledSelection"]},"POST")[0]==412,
+                        "an earlier selection reset a newer review")
+                ended=ui(API+"status")[1]
+                require(ended.get("baiduContainerReselect") is True and ended.get("connected") is False,
+                        "configured disconnected selection cannot be replaced")
+                require(ui(API+action+"reset",{"selection":ended["baiduInstalledSelection"]},"POST")[0]==204,
+                        "owner could not retire the reviewed configuration without logout")
                 if sync:
-                    require(helper.wait(timeout=7)==0,"cancel did not retire the owned host broker")
-                require(ui(API+"status")[1].get("available") is False,"configuration mistakenly remained active")
+                    require(helper.wait(timeout=7)==0,"reset did not retire the owned host broker")
+                last=ui(API+"status")[1]
+                require(last.get("available") is False and last.get("baiduContainerEnrollment") is True,
+                        "configuration remained active or administrator had to sign in again")
 
             drive(False, callback)
             print("PASS: stock Engine root Compose (local image), actual owner HTTPS, native stdin/same-UID socket and exact loopback callback. No provider network or token exchange.",flush=True)

@@ -18,6 +18,8 @@ type managedBaiduSelection struct {
 	mu            sync.Mutex
 	key           [32]byte
 	containerSync bool
+	container     bool
+	retired       bool // guarded by mu; stale consent cannot start after reset
 }
 
 // ConfigureRegionalManagedBaiduReadonly consumes the already verified process
@@ -55,7 +57,7 @@ func (m *managedBaiduSelection) revisionLocked(owner string) string {
 func (m *managedBaiduSelection) begin(s *Server, r *http.Request, p core.Principal, c *cloudstorage.BrowserConnection, selected *string) (cloudstorage.BrowserStart, error, int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r.Context().Err() != nil || selected == nil || len(*selected) != 43 || !hmac.Equal([]byte(*selected), []byte(m.revisionLocked(p.Session))) {
+	if m.retired || r.Context().Err() != nil || selected == nil || len(*selected) != 43 || !hmac.Equal([]byte(*selected), []byte(m.revisionLocked(p.Session))) {
 		return cloudstorage.BrowserStart{}, nil, http.StatusPreconditionFailed
 	}
 	if status := s.runningBuildAuthority(r, p); status != http.StatusOK {
@@ -83,11 +85,13 @@ func writeRegionalBaiduSelectionStatus(w http.ResponseWriter, c regionalStorageP
 		Managed     bool   `json:"baiduManagedReadonly,omitempty"`
 		ManagedSync bool   `json:"baiduManagedSync,omitempty"`
 		Revision    string `json:"baiduInstalledSelection,omitempty"`
+		Reselect    bool   `json:"baiduContainerReselect,omitempty"`
 	}{Managed: !selected.containerSync, ManagedSync: selected.containerSync}
 	selected.mu.Lock()
 	state.BrowserStatus = c.Status(owner)
-	if owner != "" && state.Available && state.Directory && !state.Connected && !state.Awaiting {
+	if !selected.retired && owner != "" && state.Available && state.Directory && !state.Connected && !state.Awaiting {
 		state.Revision = selected.revisionLocked(owner)
+		state.Reselect = selected.container
 	}
 	selected.mu.Unlock()
 	write(w, http.StatusOK, state)

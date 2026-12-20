@@ -163,6 +163,9 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		installed = s.managedBaidu
 		if slot := s.containerBaidu; slot != nil && c == nil && installed == nil {
 			switch action {
+			case "setup/container/reset":
+				slot.reset(w, r, p)
+				return
 			case "setup/container/prepare", "setup/container/confirm", "setup/container/cancel",
 				"setup/container/sync/prepare", "setup/container/sync/confirm":
 				s.mu.Lock()

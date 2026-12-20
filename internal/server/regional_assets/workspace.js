@@ -3292,6 +3292,23 @@
           }
         }
         if (provider==="baidu" && s.directory && !s.connected) {
+          if(installedBaidu&&s.baiduContainerReselect===true&&!s.awaiting&&
+             /^[-_a-zA-Z0-9]{43}$/.test(s.baiduInstalledSelection||"")&&
+             response?.status===200&&!response.redirected&&response.url===window.location.origin+"/api/cloud-storage/baidu/status"){
+            let submitted=false;
+            const reselect=button(actions,t("baiduContainerReselect"),async()=>{
+              if(paintID!==paintRequest||!reselect.isConnected||submitted||document.hidden)return;
+              submitted=true;
+              try{
+                const result=await req(provider,"setup/container/reset",{selection:s.baiduInstalledSelection});
+                if(paintID!==paintRequest||!reselect.isConnected)return;
+                if(result.status!==204||result.redirected||
+                   result.url!==window.location.origin+"/api/cloud-storage/baidu/setup/container/reset")throw Error();
+                await paint();
+              }catch{if(paintID===paintRequest&&reselect.isConnected)report(t("baiduContainerNeedsCheck"));}
+            });
+            reselect.dataset.baiduContainerReselect="";
+          }
           add(context,"span"," "+t("baiduDirectoryHint"));
           if (!s.awaiting) {
             if(baiduConsentNotice){

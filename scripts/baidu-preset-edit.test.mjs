@@ -264,9 +264,15 @@ async function scenario(kind){
       const path=url.split("/baidu/")[1], reply=(value,status=200)=>({...result(value,status),url:"https://happy.test"+url,redirected:false});
       if(path==="setup/status")return reply({mode:"not-configured",writeCustody:"not-applicable",consent:"not-applicable"});
       if(path==="status")return reply(containerReady?{available:true,connected:false,folder:"/approved",directory:true,...(containerMode==="sync"?{baiduManagedSync:true}:{baiduManagedReadonly:true}),
-        baiduInstalledSelection:grantA,baiduDirectoryCallback:"http://127.0.0.1:8902/baidu/oauth"}:{available:false,connected:false,baiduContainerEnrollment:containerMode!=="disabled",...(containerMode==="sync"?{baiduContainerSyncEnrollment:true}:{})});
+        baiduInstalledSelection:grantA,baiduContainerReselect:true,baiduDirectoryCallback:"http://127.0.0.1:8902/baidu/oauth"}:{available:false,connected:false,baiduContainerEnrollment:containerMode!=="disabled",...(containerMode==="sync"?{baiduContainerSyncEnrollment:true}:{})});
       if(!path.startsWith("setup/container/"))return reject("unexpected container route");
       assert.equal(method,"POST");
+      if(path==="setup/container/reset"){
+        assert.deepEqual(JSON.parse(init.body),{selection:grantA});
+        assert.ok(containerReady);
+        containerReady=false;
+        return {...reply({},204),ok:true};
+      }
       assert.equal(init.body,undefined);
       if(path.endsWith("/prepare"))return containerMode==="pending"?reply({},409):reply({ticket:grantA});
       if(path.endsWith("/cancel"))return reply({},204);
@@ -1241,6 +1247,12 @@ async function scenario(kind){
       await q("confirm").click();
       assert.equal(containerReady,true);
       assert.deepEqual(posts(),["sync/prepare","sync/confirm","sync/confirm"]);
+      assert.ok(q("reselect")?.isConnected, "configured but disconnected sync should allow reselection");
+      await q("reselect").click();
+      assert.equal(containerReady,false);
+      assert.ok(q("prepare")?.isConnected);
+      assert.ok(q("prepare-sync")?.isConnected);
+      assert.deepEqual(posts(),["sync/prepare","sync/confirm","sync/confirm","reset"]);
       return;
     }
     assert.equal(q("prepare-sync"),null);

@@ -108,7 +108,7 @@ ssh -N -o ExitOnForwardFailure=yes -L localhost:16666:127.0.0.1:16666 USER@DOCKE
 
 ### 可选：定时上传与双向同步
 
-只在自己的目录授权应用确实允许写入、且需要同步时选择此模式。接入码不会取得百度授权，也不会把已连接的只读会话升级为写入会话。先退出原只读会话，再重新接入。
+只在自己的目录授权应用确实允许写入、且需要同步时选择此模式。接入码不会取得百度授权，也不会把已连接的只读会话升级为写入会话。若已连接，先在百度网盘卡片中断开授权，再点「移除此接入并重选」；无需退出 Happy。仍须明确选择新的接入模式，并重新完成原目录授权。
 
 1. 在 Docker 主机上准备应用卷和文件盘之外的私有目录，归运行助手的账号所有，权限 `0700`。只在目录确实为空时，用与当前镜像同版本、同架构的 Happy 程序运行 `happy baidu-upload-journal --init-new /绝对路径/原始写入记录`，保存输出的 `uploadJournalIdentity` 和 `uploadJournalFingerprint`。后续使用原目录和原值，不要重建标记来替代旧记录。
 2. 按只读步骤准备接入命令，在末尾附加 `--sync-journal "$ORIGINAL_JOURNAL" --sync-journal-identity "$JOURNAL_IDENTITY" --sync-journal-fingerprint "$JOURNAL_FINGERPRINT"`。在 Happy 里选「接入百度网盘（同步）」生成接入码，运行助手，在接入码过期前确认暂存。随后通过百度官方页面授权，在 Happy 选择文件夹、方向和定时设置。

@@ -43,7 +43,7 @@ func TestOwnedBaiduContainerOwnerHTTPS(t *testing.T) {
 		}
 		return res.StatusCode, string(body)
 	}
-	const prepare, confirm, cancel = "setup/container/prepare", "setup/container/confirm", "setup/container/cancel"
+	const prepare, confirm = "setup/container/prepare", "setup/container/confirm"
 	if status, _ := post(stranger, prepare, stranger.origin); status != 401 {
 		t.Fatalf("untracked session opened enrollment: %d", status)
 	}
@@ -126,6 +126,9 @@ func TestOwnedBaiduContainerOwnerHTTPS(t *testing.T) {
 	if json.Unmarshal(got.body, &configured) != nil || len(configured.Selection) != 43 {
 		t.Fatal("missing original owner selection")
 	}
+	if r := owner.call(t, base+"setup/container/reset", map[string]string{"selection": strings.Repeat("x", 43)}); r.status != 412 {
+		t.Fatalf("stale reset could change the selected setup: %d", r.status)
+	}
 	reviewed := owner.call(t, base+"directory/begin-reviewed", map[string]string{
 		"folder": "/owned", "callback": callback, "installedSelection": configured.Selection,
 	})
@@ -172,8 +175,18 @@ func TestOwnedBaiduContainerOwnerHTTPS(t *testing.T) {
 	if binary.status != 200 || string(binary.body) != payload || downloads.Load() != 1 {
 		t.Fatalf("exact owned file was not delivered: %d", binary.status)
 	}
-	if status, _ := post(owner, cancel, owner.origin); status != 204 {
-		t.Fatalf("cannot cancel a volatile setup: %d", status)
+	if r := owner.call(t, base+"setup/container/reset", map[string]string{"selection": configured.Selection}); r.status != 412 {
+		t.Fatalf("reset should not replace a live grant: %d", r.status)
+	}
+	if r := owner.call(t, base+"disconnect", map[string]string{"revision": grant.BaiduDisconnectRevision}); r.status != 200 {
+		t.Fatalf("the old grant could not be disconnected: %d", r.status)
+	}
+	fresh := owner.call(t, base+"status", nil)
+	if fresh.status != 200 || json.Unmarshal(fresh.body, &configured) != nil || len(configured.Selection) != 43 {
+		t.Fatalf("no new review for the now disconnected profile: %d", fresh.status)
+	}
+	if r := owner.call(t, base+"setup/container/reset", map[string]string{"selection": configured.Selection}); r.status != 204 {
+		t.Fatalf("the same administrator could not reselect without logout: %d", r.status)
 	}
 	if r := owner.call(t, base+"status", nil); strings.Contains(string(r.body), "/owned") {
 		t.Fatal("canceled directory setup still shown")

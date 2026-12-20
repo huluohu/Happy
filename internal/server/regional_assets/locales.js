@@ -842,6 +842,13 @@ translations["lzh-Hant"].push("接百度網盤（同步）", "於 Docker 主機�
 translations["en"].push("Set up Baidu Netdisk (sync)", "Use the reviewed original write journal with the helper on the Docker host. Enter the one-time code within two minutes. Do not enter app keys on this page. Keep the helper running while syncing.");
 translations["fr"].push("Configurer Baidu Netdisk (synchronisation)", "Utilisez le journal d’écriture d’origine vérifié avec l’assistant sur l’hôte Docker. Saisissez le code à usage unique dans les deux minutes. Ne saisissez pas de clé sur cette page. Laissez l’assistant actif pendant la synchronisation.");
 translations["eo"].push("Agordi Baidu Netdisk (sinkronigo)", "Uzu la kontrolitan originalan skribregistron kun la helpilo ĉe la Docker-gastiganto. Enigu la unuuzan kodon ene de du minutoj. Ne enigu ŝlosilojn en ĉi tiun paĝon. Lasu la helpilon funkcii dum sinkronigo.");
+keys.push("baiduContainerReselect");
+translations["zh-Hans"].push("移除此接入并重选");
+translations["zh-Hant"].push("移除此接入並重選");
+translations["lzh-Hant"].push("撤此接入，別擇之");
+translations["en"].push("Remove this setup and choose again");
+translations["fr"].push("Supprimer cette configuration et choisir à nouveau");
+translations["eo"].push("Forigi ĉi tiun agordon kaj elekti denove");
 keys.push("baiduContainerPending");
 translations["zh-Hans"].push("已有接入步骤未完成。若没有原接入码，请取消本次接入，再重新生成。");
 translations["zh-Hant"].push("已有接入步驟未完成。若沒有原接入碼，請取消本次接入，再重新產生。");

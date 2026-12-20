@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/hmac"
 	"net/http"
 	"sync"
 	"time"
@@ -110,7 +111,7 @@ func (b *baiduContainerOwner) enrollment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		b.current = &baiduContainerOwnerConnection{owner: p.Session, provider: c.provider, retire: c.retire, access: c.access,
-			selection: &managedBaiduSelection{key: newStampKey(), containerSync: c.access == baiduContainerSync}}
+			selection: &managedBaiduSelection{key: newStampKey(), containerSync: c.access == baiduContainerSync, container: true}}
 		write(w, http.StatusOK, struct {
 			Configured bool `json:"configured"`
 		}{true})
@@ -120,4 +121,46 @@ func (b *baiduContainerOwner) enrollment(w http.ResponseWriter, r *http.Request,
 	default:
 		problem(w, http.StatusNotFound, "not_found")
 	}
+}
+
+// reset retires a reviewed disconnected setup, not a live grant. The
+// selection lock pairs this check with begin() so that a concurrent consent
+// either starts first (and prevents reset) or cannot use the retired setup.
+func (b *baiduContainerOwner) reset(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		problem(w, http.StatusMethodNotAllowed, "method")
+		return
+	}
+	var in struct {
+		Selection string `json:"selection"`
+	}
+	if !decodeFrontendTLS(w, r, &in) {
+		return
+	}
+	c := b.get(p.Session)
+	if c == nil || len(in.Selection) != 43 {
+		problem(w, http.StatusPreconditionFailed, "cloud_storage_unavailable")
+		return
+	}
+	m := c.selection
+	m.mu.Lock()
+	b.mu.Lock()
+	state := c.provider.Status(p.Session)
+	if b.current != c || !m.container || m.retired || state.Connected || state.Awaiting || state.Authorized ||
+		r.Context().Err() != nil || !hmac.Equal([]byte(in.Selection), []byte(m.revisionLocked(p.Session))) {
+		b.mu.Unlock()
+		m.mu.Unlock()
+		problem(w, http.StatusPreconditionFailed, "cloud_storage_unavailable")
+		return
+	}
+	m.retired = true
+	b.current = nil
+	b.mu.Unlock()
+	m.mu.Unlock()
+	c.provider.Disconnect(p.Session)
+	if c.retire != nil {
+		c.retire()
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
