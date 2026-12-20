@@ -68,6 +68,8 @@ HAPPY_DEPS
 FROM source-go-deps AS source-go-compile
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY packaging/native/linux-systemd/bootstrap/ packaging/native/linux-systemd/bootstrap/
+COPY packaging/native/linux-systemd/internal/native/ packaging/native/linux-systemd/internal/native/
 COPY web/embed.go web/embed.go
 COPY --from=frontend /build/web/dist web/dist
 ARG TARGETOS

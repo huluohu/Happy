@@ -8,6 +8,14 @@
 !cmd/**
 !internal/
 !internal/**
+!packaging/
+!packaging/native/
+!packaging/native/linux-systemd/
+!packaging/native/linux-systemd/bootstrap/
+!packaging/native/linux-systemd/bootstrap/**
+!packaging/native/linux-systemd/internal/
+!packaging/native/linux-systemd/internal/native/
+!packaging/native/linux-systemd/internal/native/**
 !web/
 !web/**
 !THIRD_PARTY_NOTICES.md

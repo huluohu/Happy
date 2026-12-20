@@ -86,6 +86,20 @@ class OptionalGoStage(unittest.TestCase):
         self.assertTrue((ROOT / rel).is_file())
         self.assertIn(f"\nCOPY {rel} /build/{rel}\n", before_tests)
 
+    def test_linux_bootstrap_is_available_in_both_build_contexts(self):
+        ignored = (ROOT / ".dockerignore").read_text().splitlines()
+        native = "packaging/native/linux-systemd"
+        for parent in ("packaging", "packaging/native", native, native + "/internal"):
+            self.assertIn("!" + parent + "/", ignored)
+        for relative in ("bootstrap", "internal/native"):
+            package = f"{native}/{relative}/"
+            self.assertTrue((ROOT / package).is_dir())
+            self.assertIn("!" + package, ignored)
+            self.assertIn("!" + package + "**", ignored)
+            copy = f"\nCOPY {package} {package}\n"
+            self.assertIn(copy, BASE.split(" AS source-product\n", 1)[1].split("go build", 1)[0])
+            self.assertIn(copy, TAIL.split(" AS source-go-compile\n", 1)[1].split("go build", 1)[0])
+
     def test_append_only_consumer(self):
         self.assertTrue(BASE.endswith("\n"))
         self.assertIn("AS frontend\n", BASE)
@@ -93,7 +107,10 @@ class OptionalGoStage(unittest.TestCase):
         self.assertIn("\nFROM scratch AS happy-go-input\nFROM toolchain AS source-go-deps\n", TAIL)
         self.assertIn("\nCOPY go.mod go.sum ./\nCOPY third_party/ third_party/\n", TAIL)
         self.assertIn("FROM source-go-deps AS source-go-compile\nCOPY cmd/ cmd/\n"
-                      "COPY internal/ internal/\nCOPY web/embed.go web/embed.go\n"
+                      "COPY internal/ internal/\n"
+                      "COPY packaging/native/linux-systemd/bootstrap/ packaging/native/linux-systemd/bootstrap/\n"
+                      "COPY packaging/native/linux-systemd/internal/native/ packaging/native/linux-systemd/internal/native/\n"
+                      "COPY web/embed.go web/embed.go\n"
                       "COPY --from=frontend /build/web/dist web/dist\n", TAIL)
         self.assertEqual(len(re.findall("^RUN ", TAIL, re.M)), 2)
         self.assertEqual(TAIL.count("RUN --network=none "), 2)

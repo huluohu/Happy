@@ -19,6 +19,8 @@ COPY third_party/ third_party/
 RUN go mod download && go mod verify
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY packaging/native/linux-systemd/bootstrap/ packaging/native/linux-systemd/bootstrap/
+COPY packaging/native/linux-systemd/internal/native/ packaging/native/linux-systemd/internal/native/
 COPY web/embed.go web/embed.go
 COPY --from=frontend /build/web/dist web/dist
 ARG TARGETOS
