@@ -392,7 +392,7 @@ func (s *Store) executeAtMedia(a Access, id, key string, media *exactPublication
 		s.fence()
 		return Receipt{}, failure("files_storage_uncertain")
 	}
-	e = verifyPayload(context.Background(), r, original.plan.After, nil)
+	e = verifyPayload(context.Background(), r, original.plan.After, nil, nil)
 	ce := r.Close()
 	if e != nil || ce != nil {
 		s.fence()

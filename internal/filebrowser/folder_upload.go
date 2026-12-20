@@ -403,7 +403,7 @@ func (f *FolderMedia) uploadStream(a Access, req FolderUploadRequest, body io.Re
 	if err != nil {
 		return fail()
 	}
-	err = verifyPayload(t.ctx, reader, item, t.check)
+	err = verifyPayload(t.ctx, reader, item, t.check, t.progress)
 	if closeErr := reader.Close(); err != nil || closeErr != nil {
 		return fail()
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash"
 	"testing"
+	"time"
 
 	fb "happy.local/happy/internal/filebrowser"
 	ft "happy.local/happy/internal/filebrowser/filebrowsertest"
@@ -97,7 +98,8 @@ func TestFolderPreparedDownloadStreamsBoundedAndReleasesOnDisconnect(t *testing.
 
 type folderAuthorityReadStorage struct {
 	*ft.Storage
-	afterRead func()
+	afterRead  func()
+	beforeRead func()
 }
 
 func (s *folderAuthorityReadStorage) OpenBlob(id fb.BlobID) (fb.BlobReader, error) {
@@ -114,6 +116,9 @@ type folderAuthorityRead struct {
 }
 
 func (r folderAuthorityRead) Read(p []byte) (int, error) {
+	if r.storage.beforeRead != nil {
+		r.storage.beforeRead()
+	}
 	n, e := r.BlobReader.Read(p)
 	if n > 0 && r.storage.afterRead != nil {
 		after := r.storage.afterRead
@@ -194,5 +199,54 @@ func TestFolderRangeCannotDeliverAfterPreparedReaderOwnerRevokes(t *testing.T) {
 	n, err = next.WriteRangeTo(&out, start, end)
 	if err != nil || n != end-start || !bytes.Equal(out.Bytes(), body[start:end]) {
 		t.Fatalf("fresh owner ranged read: count=%d error=%v", n, err)
+	}
+}
+
+func TestFolderDownloadPreparationCountsVerifiedStorageProgress(t *testing.T) {
+	a := access("owner", "epoch", "session")
+	defer a.Close()
+	binding := fb.FolderBinding{Store: testStoreID, Owner: a.OwnerID(), Epoch: a.IdentityEpoch()}
+	raw, err := fb.InitialFolderMedia(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := &folderAuthorityReadStorage{Storage: ft.NewStorage(image(raw), nil)}
+	folder, err := fb.OpenFolderMedia(storage, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	root, err := folder.List(a, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.Repeat([]byte{0, 255, 19, 7}, fb.CopyBufferBytes/2)
+	item, err := folder.Upload(a, fb.FolderUploadRequest{
+		Parent: "root", Name: "active.bin", ParentRevision: root.Current.Revision,
+		Version: root.Version, Generation: root.Generation,
+	}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	storage.beforeRead = func() {
+		reads++
+		if reads <= 2 {
+			time.Sleep(fb.IdleTimeout/2 + 400*time.Millisecond)
+		}
+	}
+	start := time.Now()
+	d, err := folder.PrepareReadFile(a, "root", fb.DownloadRequest{FileID: item.ID, Revision: item.Revision, SHA256: item.SHA256})
+	storage.beforeRead = nil
+	if err != nil {
+		t.Fatalf("active verification hit the idle deadline after %v and %d reads: %v", time.Since(start), reads, err)
+	}
+	defer d.Close()
+	if reads < 2 || time.Since(start) <= fb.IdleTimeout {
+		t.Fatalf("did not exercise active reads across the idle deadline: %d reads", reads)
+	}
+	var out bytes.Buffer
+	if n, err := d.WriteTo(&out); err != nil || n != int64(len(body)) || !bytes.Equal(out.Bytes(), body) {
+		t.Fatalf("read after verified storage progress: %d, %v", n, err)
 	}
 }

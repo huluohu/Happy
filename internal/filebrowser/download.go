@@ -102,7 +102,7 @@ func (t *transfer) close() {
 	t.cancel()
 	<-t.watchDone
 }
-func verifyPayload(ctx context.Context, r BlobReader, item Item, check func() error) error {
+func verifyPayload(ctx context.Context, r BlobReader, item Item, check func() error, progress func()) error {
 	if e := r.Verify(); e != nil {
 		return e
 	}
@@ -119,12 +119,20 @@ func verifyPayload(ctx context.Context, r BlobReader, item Item, check func() er
 			}
 		}
 		n, e := r.Read(buf)
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
 		if n > 0 {
 			total += int64(n)
 			if total > item.Bytes {
 				return failure("files_size")
 			}
 			_, _ = h.Write(buf[:n])
+			// Preflight reads use the same idle budget as streaming.
+			// Count verified IO, never waits or an absolute deadline.
+			if progress != nil && (e == nil || e == io.EOF) {
+				progress()
+			}
 		}
 		if e == io.EOF {
 			break
@@ -139,7 +147,10 @@ func verifyPayload(ctx context.Context, r BlobReader, item Item, check func() er
 	if total != item.Bytes || hex.EncodeToString(h.Sum(nil)) != item.SHA256 {
 		return failure("files_storage_uncertain")
 	}
-	return r.Verify()
+	if e := r.Verify(); e != nil {
+		return e
+	}
+	return ctx.Err()
 }
 func (s *Store) downloadRecord(p principal, d DownloadRequest) (diskRecord, error) {
 	if !validRecord(d) {
@@ -218,7 +229,7 @@ func (s *Store) PrepareDownload(ctx context.Context, a Access, d DownloadRequest
 		s.fence()
 		return fail(failure("files_storage_uncertain"), nil)
 	}
-	if e = verifyPayload(t.ctx, reader, r.Item, t.check); e != nil {
+	if e = verifyPayload(t.ctx, reader, r.Item, t.check, t.progress); e != nil {
 		if t.ctx.Err() == nil && a.Check() == nil {
 			s.fence()
 			e = failure("files_storage_uncertain")

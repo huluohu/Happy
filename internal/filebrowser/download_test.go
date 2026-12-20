@@ -1,6 +1,9 @@
 package filebrowser
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -28,3 +31,29 @@ func TestTransferDeadlineBounds(t *testing.T) {
 		})
 	}
 }
+
+// A canceled read can return bytes. They are not live progress and must
+// not revive either the transfer's idle budget or its absolute deadline.
+func TestVerifyPayloadDoesNotCountCanceledRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &cancelingBlobReader{Reader: bytes.NewReader([]byte{42}), cancel: cancel}
+	progress := 0
+	if err := verifyPayload(ctx, r, Item{Bytes: 1}, nil, func() { progress++ }); !errors.Is(err, context.Canceled) || progress != 0 {
+		t.Fatalf("canceled read: error %v, renewed %d times", err, progress)
+	}
+}
+
+type cancelingBlobReader struct {
+	*bytes.Reader
+	cancel context.CancelFunc
+}
+
+func (r *cancelingBlobReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.cancel()
+	return n, err
+}
+
+func (*cancelingBlobReader) Verify() error { return nil }
+func (*cancelingBlobReader) Close() error  { return nil }
