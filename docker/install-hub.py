@@ -60,6 +60,26 @@ test "${actual%% *}" = "$1"
 """
 
 
+TLS_CHECK = r"""
+set -eu
+set +x
+umask 077
+scratch=$(mktemp -d /tmp/happy-tls.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+bundle="$scratch/management-tls.json"
+ca="$scratch/management-ca.pem"
+# Read exactly the framed sizes without buffering bytes of the following file.
+dd iflag=fullblock bs="$1" count=1 status=none > "$bundle"
+dd iflag=fullblock bs="$2" count=1 status=none > "$ca"
+test "$(head -c 1 | wc -c)" -eq 0
+bundle_sha=$(sha256sum < "$bundle")
+ca_sha=$(sha256sum < "$ca")
+test "${bundle_sha%% *}" = "$3"
+test "${ca_sha%% *}" = "$4"
+/usr/local/bin/happy management-tls-check --listen=localhost:16666 --data="$scratch"
+"""
+
+
 def selection(image, arch, project, media):
     repository = image.removeprefix("docker.io/").partition("@")[0]
     # Match the registry path component accepted by the release publisher.
@@ -79,6 +99,10 @@ class HostMediaUnreadable(PermissionError):
 
 
 class InitialPasswordPolicyUnavailable(ValueError):
+    pass
+
+
+class InitialManagementTLSUnavailable(ValueError):
     pass
 
 
@@ -835,17 +859,32 @@ def install(reference, arch, project, media, version, private, apply, execute=st
          "--mount", "type=bind,src=" + media + ",dst=/var/lib/happy-storage,readonly",
          "--entrypoint", "/bin/sh", reference, "-c", EMPTY, "--", media_id)
 
-    # The image's own validator sees exactly the bytes we would later import.
-    # This one-off container has no app/file mounts and receives no TLS material.
-    try:
+    def material(name, limit, digest):
+        raw = private_file(private / name, limit)
+        need(hashlib.sha256(raw).hexdigest() == digest, "input_changed")
+        return raw
+
+    def disposable_check(script, arguments, payload):
         subprocess.run([*docker, "run", "--rm", "-i", "--pull", "never", "--network", "none", "--read-only",
                         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--no-healthcheck",
                         "--user", "10001:10001", "--platform", "linux/" + arch, "--log-driver", "none",
                         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777",
-                        "--entrypoint", "/bin/sh", reference, "-c", POLICY_CHECK, "--", policy_sha],
-                       input=policy, env=env, capture_output=True, timeout=60, check=True)
+                        "--entrypoint", "/bin/sh", reference, "-c", script, "--", *arguments],
+                       input=payload, env=env, capture_output=True, timeout=60, check=True)
+
+    # Validate the exact material against checks in the selected image before
+    # creating a persistent project volume or receipt. No app/file mounts.
+    try:
+        disposable_check(POLICY_CHECK, [policy_sha], policy)
     except (OSError, subprocess.SubprocessError):
         raise InitialPasswordPolicyUnavailable("initial_password_policy_unavailable") from None
+
+    try:
+        bundle = material("management-tls.json", 98304, tls)
+        ca_pem = material("management-ca.pem", 1 << 20, authority)
+        disposable_check(TLS_CHECK, [str(len(bundle)), str(len(ca_pem)), tls, authority], bundle + ca_pem)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise InitialManagementTLSUnavailable("initial_management_tls_unavailable") from None
 
     check_management_subnet(call, expected)
 
@@ -860,11 +899,6 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                 "--entrypoint", "/bin/sh", "happy", "-c", script, "--", *args]
         return subprocess.run(argv, env=env, input=data if data is not None else b"",
                               capture_output=True, timeout=90, check=True).stdout.decode().strip()
-
-    def material(name, limit, digest):
-        raw = private_file(private / name, limit)
-        need(hashlib.sha256(raw).hexdigest() == digest, "input_changed")
-        return raw
 
     unused()
     app = shell("first", session, EMPTY + checker + "\n" + receiver, media_id, "management-tls.json",
@@ -993,6 +1027,9 @@ def main():
         sys.exit("An existing local Docker network overlaps this installation's management subnet. "
                  "Choose a Docker host with a free subnet or resolve the conflict with its network owner. "
                  "No Happy application volume or install receipt was created.")
+    except InitialManagementTLSUnavailable:
+        sys.exit("Cannot validate management-tls.json with management-ca.pem for https://localhost:16666. "
+                 "No Happy application volume or install receipt was created. Check the certificate and CA before retrying.")
     except InitialPasswordPolicyUnavailable:
         sys.exit("Cannot validate password-policy.json with the selected image. No Happy application volume "
                  "or install receipt was created. Check the policy before retrying installation.")

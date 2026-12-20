@@ -47,11 +47,20 @@ func runManagementTLSCheck(args []string) error {
 	opts.SetOutput(io.Discard)
 	var data, listen localAIPathFlag
 	opts.Var(&data, "data", "existing private service state directory")
-	opts.Var(&listen, "listen", "fixed IPv4 loopback management address")
+	opts.Var(&listen, "listen", "fixed local IPv4 bind or localhost management address")
 	if opts.Parse(args) != nil || opts.NArg() != 0 || data.count != 1 || listen.count != 1 {
 		return errManagementTLSCustody
 	}
-	origin, bundle, ca, err := managementTLSCustodyPaths(data.value, listen.value)
+	addr := listen.value
+	host, port, _ := net.SplitHostPort(addr)
+	if host == "localhost" && addr == net.JoinHostPort(host, port) {
+		// The standard container checks its browser origin, not its bind.
+		addr = net.JoinHostPort("127.0.0.1", port)
+	}
+	origin, bundle, ca, err := managementTLSCustodyPaths(data.value, addr)
+	if err == nil && host == "localhost" {
+		origin = "https://" + listen.value
+	}
 	if err != nil {
 		return errManagementTLSCustody
 	}
@@ -60,6 +69,9 @@ func runManagementTLSCheck(args []string) error {
 		return errManagementTLSCustody
 	}
 	defer profile.Close()
+	if host == "localhost" {
+		return checkContainerManagementTLS(profile, addr, origin, ca)
+	}
 	if profile.VerifyPrivateTrustCA(ca) != nil {
 		return errManagementTLSCustody
 	}

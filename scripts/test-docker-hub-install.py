@@ -229,6 +229,64 @@ class Hub(unittest.TestCase):
                     self.assertEqual(list(Path(tmp).iterdir()), [])
                 self.assertEqual(seen, ["policy"])
 
+    @patch.dict(os.environ, {}, clear=True)
+    def test_bad_tls_pair_leaves_fresh_volume_and_receipt_uncreated(self):
+        docker = ["docker", "--host", LOCAL]
+        material = {"password-policy.json": b"owned policy fixture", "management-tls.json": b"owned TLS fixture",
+                    "management-ca.pem": b"owned mismatched CA fixture"}
+        digests = {name: hashlib.sha256(value).hexdigest() for name, value in material.items()}
+        seen = []
+
+        def execute(argv, env, timeout):
+            op = argv[3:]
+            if op[:2] in (["network", "ls"], ["volume", "ls"]):
+                return b""
+            if op[-3:] == ["config", "--format", "json"]:
+                return b"{}"
+            if op[:1] == ["buildx"]:
+                return PAYLOAD if op[-1] == IMAGE else CHILDREN["amd64"]
+            if op[:2] == ["image", "pull"]:
+                return b""
+            if op[:2] == ["image", "inspect"]:
+                return json.dumps([IDS["amd64"], [IMAGE], "10001:10001", "linux", "amd64",
+                                   ["/usr/local/bin/happy"], "https://github.com/huluohu/Happy",
+                                   "v1.2.3", "c"*40, None]).encode()
+            if op[:1] == ["run"]:
+                self.assertIn(app["EMPTY"], op)
+                return b""
+            self.fail(("unexpected Docker operation", op))
+
+        def launch(argv, **kwargs):
+            self.assertEqual(argv[:4], [*docker, "run"], "mismatched TLS got as far as a Compose write")
+            if not seen:
+                seen.append("policy")
+                return subprocess.CompletedProcess(argv, 0, b"")
+            self.assertIn(app["TLS_CHECK"], argv)
+            self.assertEqual(kwargs["input"], material["management-tls.json"] + material["management-ca.pem"])
+            self.assertIn(digests["management-tls.json"], argv)
+            self.assertIn(digests["management-ca.pem"], argv)
+            self.assertNotIn("--mount", argv)
+            self.assertIn("--no-healthcheck", argv)
+            self.assertEqual(argv[argv.index("--log-driver")+1], "none")
+            seen.append("tls")
+            raise subprocess.CalledProcessError(1, argv, stderr=b"private fixture details")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(app["install"].__globals__, {"empty_media": lambda *_: None,
+                        "check_management_port": lambda: None, "render": lambda *_: None,
+                        "private_file": lambda path, _: material[path.name]}), \
+             patch.dict(app["storage"], {"docker_connection": lambda _: (docker, {})}), \
+             patch.dict(app["fresh"], {"verify": lambda *_a, **_kw: LOCAL + " engine disk:1:2"}), \
+             patch.dict(app["ca"], {"inputs": lambda *_: digests["management-tls.json"] + " " +
+                                    digests["management-ca.pem"]}), \
+             patch.object(Path, "read_text", return_value="owned fixture"), \
+             patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+             patch("subprocess.run", launch):
+            with self.assertRaisesRegex(ValueError, "^initial_management_tls_unavailable$"):
+                app["install"](IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path(tmp), True, execute)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        self.assertEqual(seen, ["policy", "tls"])
+
     def test_empty_directory_checked_without_creating_anything(self):
         with tempfile.TemporaryDirectory() as tmp:
             info = os.stat(tmp)
@@ -802,20 +860,26 @@ class Hub(unittest.TestCase):
         real_run = subprocess.run
         compose_parser = os.environ.get('HAPPY_COMPOSE_PARSER')
         policy_checked = False
+        tls_checked = False
 
         def launch(argv, **kwargs):
-            nonlocal stock_hash, policy_checked
+            nonlocal stock_hash, policy_checked, tls_checked
             self.assertFalse(checking, "status readback cannot create a one-off container")
             if argv[:4] == ["docker", "--host", LOCAL, "run"]:
-                self.assertFalse(policy_checked)
                 self.assertEqual(events, ["pull", "disk"])
+                if policy_checked:
+                    self.assertFalse(tls_checked)
+                    self.assertIn(app["TLS_CHECK"], argv)
+                    self.assertEqual(kwargs["input"], b"fixture:management-tls.jsonfixture:management-ca.pem")
+                    tls_checked = True
+                    return subprocess.CompletedProcess(argv, 0, b"")
                 self.assertIn(app["POLICY_CHECK"], argv)
                 self.assertEqual(kwargs["input"], b"fixture:password-policy.json")
                 self.assertEqual(argv[-1], hashlib.sha256(kwargs["input"]).hexdigest())
                 policy_checked = True
                 return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}\n')
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
-            self.assertTrue(policy_checked, "password policy must pass before any project write")
+            self.assertTrue(policy_checked and tls_checked, "private materials must pass before any project write")
             if argv[4:10] == ["--project-directory", str(ROOT), "-p", PROJECT, "-f", "-"]:
                 payload = kwargs["input"]
                 self.assertTrue(kwargs["check"])

@@ -65,6 +65,30 @@ func localManagementProbeTransport(address, origin, caPath string) (*http.Transp
 	return transport, nil
 }
 
+// checkContainerManagementTLS exercises the same certificate verification as
+// the container health probe, without binding a listener or using any network.
+func checkContainerManagementTLS(profile *core.ManagementTLS, address, origin, caPath string) error {
+	transport, err := localManagementProbeTransport(address, origin, caPath)
+	if err != nil || transport.TLSClientConfig.RootCAs == nil {
+		return errManagementTLSCustody
+	}
+	local, browser := net.Pipe()
+	defer local.Close()
+	defer browser.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	_ = local.SetDeadline(deadline)
+	_ = browser.SetDeadline(deadline)
+	done := make(chan error, 1)
+	go func() { done <- tls.Server(local, profile.TLSConfig()).Handshake() }()
+	if err := tls.Client(browser, transport.TLSClientConfig).Handshake(); err != nil {
+		return errManagementTLSCustody
+	}
+	if err := <-done; err != nil {
+		return errManagementTLSCustody
+	}
+	return nil
+}
+
 func checkManagementHTTPS(address, origin, caPath string) error {
 	transport, e := localManagementProbeTransport(address, origin, caPath)
 	if e != nil {
