@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -55,16 +56,41 @@ func (c *qdkChannel) send(data string) error {
 }
 
 func (c *qdkChannel) receive(timeout int) (string, error) {
-	poll := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(poll, timeout)
-	if err != nil || n != 1 || poll[0].Revents&unix.POLLIN == 0 {
-		return "", errors.New("QDK local action receipt unavailable")
+	wait := timeout
+	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
+	resume := func() bool {
+		if timeout < 0 {
+			return true
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false
+		}
+		wait = int((left + time.Millisecond - 1) / time.Millisecond)
+		return true
 	}
+	poll := []unix.PollFd{{Fd: int32(c.fd), Events: unix.POLLIN}}
 	var data [256]byte
 	control := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
-	size, cs, flags, _, err := unix.Recvmsg(c.fd, data[:], control, unix.MSG_DONTWAIT)
-	if err != nil || size == 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
-		return "", errors.New("QDK local action frame missing or invalid")
+	var size, cs, flags int
+	for {
+		n, err := unix.Poll(poll, wait)
+		// Linux does not restart poll after a signal. Resume only the
+		// receive wait, within its original budget; never resend an action.
+		if err == unix.EINTR && resume() {
+			continue
+		}
+		if err != nil || n != 1 || poll[0].Revents&unix.POLLIN == 0 {
+			return "", errors.New("QDK local action receipt unavailable")
+		}
+		size, cs, flags, _, err = unix.Recvmsg(c.fd, data[:], control, unix.MSG_DONTWAIT)
+		if err == unix.EINTR && resume() {
+			continue
+		}
+		if err != nil || size == 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+			return "", errors.New("QDK local action frame missing or invalid")
+		}
+		break
 	}
 	messages, err := unix.ParseSocketControlMessage(control[:cs])
 	if err != nil || len(messages) != 1 {
