@@ -3099,6 +3099,89 @@
       if(r.status!==200||r.redirected!==false||r.url!==window.location.origin+"/api/cloud-storage/115-open/"+action)throw Error();
       return r.json();
     };
+    function offerBaiduContainerEnrollment(paintID, repaint) {
+      const alive=()=>paintID===paintRequest&&actions.isConnected;
+      let pending=false;
+      const call=async(action)=>{
+        const path="/api/cloud-storage/baidu/setup/container/"+action;
+        const res=await fetch(path,{...base,method:"POST",headers:{"X-Happy-Session":stamp}});
+        if(res.redirected||res.url!==window.location.origin+path)throw Error();
+        return res;
+      };
+      const open=button(actions,t("baiduContainerPrepare"),async()=>{
+        if(!alive()||pending||document.hidden)return;
+        pending=true;
+        try{
+          const ack=await call("prepare");
+          if(!alive()||!open.isConnected)return;
+          if(ack.status===409){
+            report(t("baiduContainerPending"));
+            if(!actions.querySelector("[data-baidu-container-reset]")){
+              const reset=button(actions,t("baiduContainerCancel"),async()=>{
+                if(!alive()||pending||document.hidden)return;
+                pending=true;
+                try{
+                  const result=await call("cancel");
+                  if(alive()&&result.status===204)await repaint();
+                  else if(alive())report(t("baiduContainerNeedsCheck"));
+                }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
+                finally{pending=false;}
+              });
+              reset.dataset.baiduContainerReset="";
+            }
+            return;
+          }
+          if(ack.status!==200)throw Error();
+          const prep=await ack.json();
+          if(!alive()||!open.isConnected)return;
+          if(!prep||Object.keys(prep).length!==1||typeof prep.ticket!=="string"||!/^[-_a-zA-Z0-9]{43}$/.test(prep.ticket))throw Error();
+          open.remove();
+          const panel=add(actions,"div");
+          panel.dataset.baiduContainerEnrollment="";
+          const note=add(panel,"p",t("baiduContainerHostInstruction"));
+          note.setAttribute("role","status");
+          const key=add(panel,"code",prep.ticket);
+          key.dataset.baiduContainerTicket="";
+          key.setAttribute("dir","ltr");
+          const current=()=>alive()&&panel.isConnected;
+          const forget=()=>key.remove();
+          const cancel=button(panel,t("baiduContainerCancel"),async()=>{
+            if(!current()||pending||document.hidden)return;
+            pending=true;
+            try{
+              const result=await call("cancel");
+              if(!current())return;
+              if(result.status!==204)throw Error();
+              forget();await repaint();
+            }catch{if(current()){forget();report(t("baiduContainerNeedsCheck"));}}
+            finally{pending=false;}
+          });
+          const confirm=button(panel,t("baiduContainerConfirm"),async()=>{
+            if(!current()||pending||document.hidden)return;
+            pending=true; cancel.disabled=true;
+            try{
+              const result=await call("confirm");
+              if(!current())return;
+              if(result.status===412){
+                note.textContent=t("baiduContainerNoStaged");
+                return;
+              }
+              const ack=result.status===200?await result.json():null;
+              if(!current())return;
+              if(!ack||Object.keys(ack).length!==1||ack.configured!==true)throw Error();
+              forget();await repaint();
+            }catch{if(current()){forget();confirm.remove();report(t("baiduContainerNeedsCheck"));}}
+            finally{pending=false;if(cancel.isConnected)cancel.disabled=false;}
+          });
+          cancel.dataset.baiduContainerCancel="";
+          confirm.dataset.baiduContainerConfirm="";
+          window.setTimeout(()=>{if(current()){forget();note.textContent=t("baiduContainerCodeExpired");}},120000);
+          confirm.focus({preventScroll:true});
+        }catch{if(alive())report(t("baiduContainerNeedsCheck"));}
+        finally{pending=false;}
+      });
+      open.dataset.baiduContainerPrepare="";
+    }
     let baiduDisconnect=null;
     const disconnectRevision=s=>s?.connected===true&&s.authorized===true&&!s.awaiting&&
       typeof s.baiduDisconnectRevision==="string"&&/^[0-9a-f]{64}$/.test(s.baiduDisconnectRevision)?
@@ -3163,7 +3246,12 @@
         if(openAli)scheduleView(s);
         // Recovery after an expired 115 preview may only refresh local status.
         if((ref115&&!disconnectedStatus)||ali)pairScheduleView(s);
-		if (!s.available) return;
+        if (!s.available){
+          if(provider==="baidu"&&s.baiduContainerEnrollment===true&&s.connected===false&&
+             response?.status===200&&!response.redirected&&response.url===window.location.origin+"/api/cloud-storage/baidu/status")
+            offerBaiduContainerEnrollment(paintID,paint);
+          return;
+        }
         if (provider === "115-open") add(context,"span"," "+t("official115Scope"));
         if (openAli) {
           // A fresh connected status has no proof of the earlier grant.

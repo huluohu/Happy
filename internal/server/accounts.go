@@ -388,6 +388,9 @@ func (s *Server) removeSessionLocked(id string) {
 		for _, c := range s.regionalStorage {
 			c.Disconnect(current.principal.Session)
 		}
+		if s.containerBaidu != nil {
+			s.containerBaidu.detach(current.principal.Session)
+		}
 		s.gateway.RevokeAccountSession(current.principal)
 	}
 	delete(s.sessions, id)

@@ -162,6 +162,9 @@ func run() error {
 }
 
 func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
+	if handled, err := baiduContainerCLI(os.Args[1:]); handled {
+		return err
+	}
 	if len(os.Args) > 1 && os.Args[1] == folderInspectCommand {
 		return runFolderEnrollmentInspect(os.Args[2:], os.Stdout)
 	}
@@ -1517,6 +1520,12 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	httpServer := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(aiStartupContext, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// An optional first authorisation lane, never needed to run Happy.
+	if containerTLSReceiver && admission != nil && managementTLS != nil && *baiduProfile == "" && *baiduRelay == "" && managed == nil {
+		if closeEnrollment, err := h.ConfigureBaiduContainerEnrollment(ctx); err == nil {
+			defer closeEnrollment()
+		}
+	}
 	if containerTLSReceiver && admission != nil && managementTLS != nil && g.AuthenticationMode() == "local-account" {
 		if network, ok := core.PrivateNetworkPrefix(*managementNetwork); ok {
 			g.ConfigureComposePairRenewal(ctx, path, network)

@@ -828,6 +828,20 @@ translations["lzh-Hant"].push("雲中已核者仍在；本錄未成，役已止�
 translations.en.push("Verified cloud results are retained; the local record is unconfirmed and the job stopped. Do not resend.");
 translations.fr.push("Les résultats vérifiés sont conservés ; le journal local reste non confirmé et la tâche est arrêtée. Ne renvoyez rien.");
 translations.eo.push("Kontrolitaj nubaj rezultoj restas; la loka registro ne estas konfirmita kaj la tasko haltis. Ne resendu.");
+keys.push(...["baiduContainerPrepare", "baiduContainerHostInstruction", "baiduContainerCancel", "baiduContainerConfirm", "baiduContainerNeedsCheck", "baiduContainerNoStaged", "baiduContainerCodeExpired"]);
+translations["zh-Hans"].push(...["接入百度网盘（只读）", "在 Docker 主机运行百度网盘接入助手，并输入下方一次性接入码。接入码两分钟内有效。不要把应用密钥粘贴到网页。", "取消本次接入", "确认主机已暂存配置", "未能确认操作结果。请刷新并核对当前状态，不要重复提交。", "还没确认主机配置。请先完成主机端步骤，再点确认。", "接入码已隐藏。若主机尚未暂存配置，请取消并重新生成。"]);
+translations["zh-Hant"].push(...["接入百度網盤（唯讀）", "在 Docker 主機執行百度網盤接入助手，並輸入下方一次性接入碼。接入碼兩分鐘內有效。請勿把應用程式金鑰貼到網頁。", "取消本次接入", "確認主機已暫存設定", "無法確認操作結果。請重新整理並核對目前狀態，不要重複送出。", "尚未確認主機設定。請先完成主機端步驟，再按確認。", "接入碼已隱藏。若主機尚未暫存設定，請取消並重新產生。"]);
+translations["lzh-Hant"].push(...["接百度網盤（但讀）", "請於 Docker 主機行接入之助具，納下列一次之碼。碼效二分；勿以應用之密鑰入此頁。", "止此次接入", "確認主機已暫收其設定", "其結果未可證。請刷新，核其現狀，勿再送。", "主機之設定未可證。請先畢主機之事，而後確認。", "其碼已隱。若主機未暫收設定，請止而另發之。"]);
+translations["en"].push(...["Set up Baidu Netdisk (read-only)", "Run the Baidu helper on the Docker host and enter the one-time code below. It expires in two minutes. Do not paste the app key into this page.", "Cancel setup", "Confirm host staging", "The result could not be confirmed. Refresh and check the current state instead of submitting again.", "The host setup was not confirmed. Finish the host step before confirming.", "The code is hidden. If the host has not staged the setup, cancel and generate a new code."]);
+translations["fr"].push(...["Configurer Baidu Netdisk (lecture seule)", "Lancez l’assistant Baidu sur l’hôte Docker et saisissez le code à usage unique ci-dessous. Il expire dans deux minutes. Ne collez pas la clé de l’application dans cette page.", "Annuler la configuration", "Confirmer la préparation sur l’hôte", "Le résultat n’a pas pu être confirmé. Actualisez et vérifiez l’état avant toute nouvelle demande.", "La préparation sur l’hôte n’est pas confirmée. Terminez cette étape avant de confirmer.", "Le code est masqué. Si l’hôte n’a pas préparé la configuration, annulez puis générez un nouveau code."]);
+translations["eo"].push(...["Agordi Baidu Netdisk (nurlege)", "Rulu la Baidu-helpilon sur la Docker-gastiganto kaj enigu la ĉi-suban unuuzan kodon. Ĝi eksvalidiĝos post du minutoj. Ne algluu la aplikaĵan ŝlosilon en ĉi tiun paĝon.", "Nuligi la agordon", "Konfirmi la preparon ĉe la gastiganto", "La rezulto ne konfirmiĝis. Refreŝigu kaj kontrolu la nunan staton anstataŭ resendi.", "La gastiganta preparo ne konfirmiĝis. Finu tiun paŝon antaŭ ol konfirmi.", "La kodo estas kaŝita. Se la gastiganto ne preparis la agordon, nuligu kaj kreu novan kodon."]);
+keys.push("baiduContainerPending");
+translations["zh-Hans"].push("已有接入步骤未完成。若没有原接入码，请取消本次接入，再重新生成。");
+translations["zh-Hant"].push("已有接入步驟未完成。若沒有原接入碼，請取消本次接入，再重新產生。");
+translations["lzh-Hant"].push("前次接入未畢。若無原碼，請先止之，而後另發。");
+translations["en"].push("A setup is already pending. If you no longer have its code, cancel it before generating a new one.");
+translations["fr"].push("Une configuration est déjà en attente. Si vous n’avez plus le code, annulez-la avant d’en générer un nouveau.");
+translations["eo"].push("Agordo jam atendas. Se vi ne plu havas ĝian kodon, nuligu ĝin antaŭ krei novan.");
 let locale;
 try { locale = JSON.parse(localStorage.getItem("happy.preferences") || "{}").locale; } catch { /* Use the site default. */ }
 if (!Object.hasOwn(translations,locale)) locale = "zh-Hans";

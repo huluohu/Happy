@@ -20,6 +20,7 @@ type session struct {
 	expires   time.Time
 }
 type Server struct {
+	containerBaidu   *baiduContainerOwner
 	dsm              *dsmReadback
 	regionalStorage  map[string]regionalStorageProvider
 	managedBaidu     *managedBaiduSelection // set only during authorized native startup

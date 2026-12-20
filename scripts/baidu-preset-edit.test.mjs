@@ -65,6 +65,10 @@ const reviewFingerprint=grant=>createHash("sha256").update("happy:baidu:saved-pa
 const savedReviewFingerprint=grant=>createHash("sha256").update("happy:baidu:pair-preset-save:v1\x00").update(createHash("sha256").update(grant).digest()).digest("hex");
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function scenario(kind){
+  const containerMode=kind?.containerMode;
+  let containerReady=false, containerConfirm=0;
+  const containerTimers=[];
+
   const guarded=typeof kind==="string"&&kind.startsWith("guard-stop-");
   const [, ,mode,outcome]=guarded?kind.split("-"):[];
   const guardedRoute=mode==="pair"?"pair-schedule":mode==="outbound"?"upload-schedule":"schedule";
@@ -256,6 +260,24 @@ async function scenario(kind){
     };
     if(url==="/api/state"&&method==="GET")return result({sessionStamp:"local-fixture"});
     if(init?.headers?.["X-Happy-Session"]!=="local-fixture")return reject("unexpected session");
+    if(containerMode&&url.startsWith("/api/cloud-storage/baidu/")){
+      const path=url.split("/baidu/")[1], reply=(value,status=200)=>({...result(value,status),url:"https://happy.test"+url,redirected:false});
+      if(path==="setup/status")return reply({mode:"not-configured",writeCustody:"not-applicable",consent:"not-applicable"});
+      if(path==="status")return reply(containerReady?{available:true,connected:false,folder:"/approved",directory:true,baiduManagedReadonly:true,
+        baiduInstalledSelection:grantA,baiduDirectoryCallback:"http://127.0.0.1:8902/baidu/oauth"}:{available:false,connected:false,baiduContainerEnrollment:containerMode!=="disabled"});
+      if(!path.startsWith("setup/container/"))return reject("unexpected container route");
+      assert.equal(method,"POST");
+      assert.equal(init.body,undefined);
+      if(path.endsWith("/prepare"))return containerMode==="pending"?reply({},409):reply({ticket:grantA});
+      if(path.endsWith("/cancel"))return reply({},204);
+      if(path.endsWith("/confirm")){
+        containerConfirm++;
+        if(containerMode==="lost")throw Error("owned response lost");
+        if(containerConfirm===1)return reply({},412);
+        containerReady=true;
+        return reply({configured:true});
+      }
+    }
     if(target&&method==="GET"&&url.startsWith("/api/files/folders?parent=")){
       const at=url.split("parent=")[1], current=at==="root"?rootFolder:at===d?child:leaf;
       assert.equal(current.id,at);
@@ -1193,13 +1215,48 @@ async function scenario(kind){
       addEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.add(fn);},
       removeEventListener:(event,fn)=>{if(event==="visibilitychange")visibilityListeners.delete(fn);},
       documentElement:{lang:""}, querySelector:()=>null, querySelectorAll:()=>[]},
-    window:{location:{origin:"https://happy.test"},setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:coldConsent||disconnecting?fn=>consentPolls.push(fn):setTimeout},
+    window:{location:{origin:"https://happy.test"},setInterval:fn=>intervals.push(fn),clearTimeout,setTimeout:containerMode?fn=>containerTimers.push(fn):coldConsent||disconnecting?fn=>consentPolls.push(fn):setTimeout},
     localStorage:{getItem:()=>JSON.stringify({locale:"zh-Hans"})}
   };
   const vmOptions={contextCodeGeneration:{strings:false,wasm:false}};
   if(singleWindow||kind?.history||firstView||guarded||compare||stoppedUpload||handoff||journalReceipt||reopening||verification||coldConsent||manualUpload||oneWay||closedPair||batch||orphan||custody)vm.runInNewContext(localeSource,env,vmOptions);
   await vm.runInNewContext(source,env,vmOptions);
   await tick();
+  if(containerMode){
+    const p=root.children.find(x=>x.id==="provider-baidu");
+    const q=(key)=>p.querySelector("[data-baidu-container-"+key+"]");
+    const posts=()=>traces.filter(([,method])=>method==="POST").map(([path])=>path.split("/container/")[1]);
+    if(containerMode==="disabled"){
+      assert.equal(q("prepare"),null);assert.deepEqual(posts(),[]);return;
+    }
+    assert.ok(q("prepare")?.isConnected);
+    await q("prepare").click();
+    if(containerMode==="pending"){
+      assert.ok(q("reset")?.isConnected);
+      await q("reset").click();
+      assert.equal(q("reset"),null);
+      assert.deepEqual(posts(),["prepare","cancel"]);
+      return;
+    }
+    assert.ok(q("enrollment")?.isConnected);assert.equal(q("ticket").textContent,grantA);
+    assert.deepEqual(posts(),["prepare"]);
+    if(containerMode==="expire"){
+      containerTimers[0]();assert.equal(q("ticket"),null);assert.deepEqual(posts(),["prepare"]);
+      await q("cancel").click();assert.ok(q("prepare")?.isConnected);
+      assert.deepEqual(posts(),["prepare","cancel"]);return;
+    }
+    await q("confirm").click();
+    assert.deepEqual(posts(),["prepare","confirm"]);
+    if(containerMode==="lost"){
+      assert.equal(q("ticket"),null);assert.equal(q("confirm"),null);assert.equal(containerReady,false);
+      return;
+    }
+    assert.ok(q("ticket")?.isConnected);
+    await q("confirm").click();
+    assert.equal(q("ticket"),null);assert.equal(containerReady,true);
+    assert.deepEqual(posts(),["prepare","confirm","confirm"]);
+    return;
+  }
   const panel=root.children.find(x=>x.id==="provider-baidu").querySelector("[data-schedule-direction=pair]");
   const button=id=>panel.querySelector("["+names[id]+"]");
   if(kind.browseGrant){
@@ -5401,3 +5458,5 @@ for (const browseGrant of ["current","stale"]) {
 for (const action of ["download","export"]) {
   test("Baidu attachment request binds browser-to-provider authorization: "+action,()=>scenario({attachmentHandoff:"directory-"+action+"-ok",attachmentServerReview:true}));
 }
+
+for(const containerMode of ["disabled","expire","lost","okay","pending"])test("Baidu first container staging: "+containerMode,()=>scenario({containerMode}));
