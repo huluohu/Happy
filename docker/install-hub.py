@@ -2,6 +2,7 @@
 """Preview a fresh split-storage install; --apply pulls one approved Docker Hub index and enrolls the first owner."""
 import argparse
 import hashlib
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,44 @@ class HostMediaUnreadable(PermissionError):
 
 class InitialPasswordPolicyUnavailable(ValueError):
     pass
+
+
+class ManagementSubnetOccupied(ValueError):
+    pass
+
+
+def check_management_subnet(call, expected):
+    # Diagnose known conflicts only. Engine still arbitrates allocations
+    # (including a network created after this read) at Compose execution.
+    try:
+        ids = call("network", "ls", "--quiet", "--no-trunc", "--filter", "scope=local").splitlines()
+        if not 0 < len(ids) <= 256 or any(not re.fullmatch(rb"[0-9a-f]{64}", item) for item in ids):
+            return
+        subnet = expected["networks"]["happy_storage_management"]["ipam"]["config"][0]["subnet"]
+        selected = IPv4Network(subnet)
+        values = call("network", "inspect", "--format",
+                      "[{{json .ConfigOnly}},{{json .IPAM.Driver}},{{json .IPAM.Config}}]",
+                      *(item.decode("ascii") for item in ids)).splitlines()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    for value in values:
+        try:
+            config_only, driver, configs = json.loads(value)
+        except (ValueError, TypeError):
+            continue
+        # A config-only template and custom address allocator do not prove
+        # that the default local allocator has reserved this range.
+        if config_only is not False or driver != "default" or not isinstance(configs, list):
+            continue
+        for block in configs:
+            if not isinstance(block, dict) or not isinstance(block.get("Subnet"), str):
+                continue
+            try:
+                assigned = IPv4Network(block["Subnet"])
+            except ValueError:
+                continue
+            if assigned.overlaps(selected):
+                raise ManagementSubnetOccupied("the Docker management subnet overlaps a local network")
 
 
 def empty_media(media):
@@ -759,6 +798,7 @@ def install(reference, arch, project, media, version, private, apply, execute=st
 
     unused()
     expected = model()
+    check_management_subnet(call, expected)
     check_management_port()
     if not apply:
         print("Fresh project, split configuration and local management port checked; no image pulled or files imported.")
@@ -806,6 +846,8 @@ def install(reference, arch, project, media, version, private, apply, execute=st
                        input=policy, env=env, capture_output=True, timeout=60, check=True)
     except (OSError, subprocess.SubprocessError):
         raise InitialPasswordPolicyUnavailable("initial_password_policy_unavailable") from None
+
+    check_management_subnet(call, expected)
 
     # Compose run does not universally accept --pull. Recheck the actual
     # service's pull_policy: never, absence of build and local ID before each run.
@@ -947,6 +989,10 @@ def main():
     except ResumePostCreatePort:
         sys.exit("Management port became unavailable after container creation. Freeing it is not enough to resume. "
                  "Do not replay resume or apply. Keep both storage roots and all receipts.")
+    except ManagementSubnetOccupied:
+        sys.exit("An existing local Docker network overlaps this installation's management subnet. "
+                 "Choose a Docker host with a free subnet or resolve the conflict with its network owner. "
+                 "No Happy application volume or install receipt was created.")
     except InitialPasswordPolicyUnavailable:
         sys.exit("Cannot validate password-policy.json with the selected image. No Happy application volume "
                  "or install receipt was created. Check the policy before retrying installation.")

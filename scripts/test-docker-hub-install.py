@@ -263,6 +263,50 @@ class Hub(unittest.TestCase):
         ):
             app["main"]()
 
+    @patch.dict(os.environ, {}, clear=True)
+    def test_unrelated_network_overlap_refused_before_project_initialization(self):
+        docker = ["docker", "--host", LOCAL]
+        network = "4" * 64
+        for subnet, config_only, driver, occupied in (
+                ("172.30.92.128/25", False, "default", True), ("172.30.91.0/24", False, "default", False),
+                ("fd00:beef::/64", False, "default", False), ("172.30.92.0/24", True, "default", False),
+                ("172.30.92.0/24", False, "fixture-external", False)):
+            for apply in (False, True) if occupied else (False,):
+                with self.subTest(subnet=subnet, config_only=config_only, driver=driver, apply=apply):
+                    reads = []
+
+                    def execute(argv, env, timeout):
+                        self.assertEqual(argv[:3], docker)
+                        op = argv[3:]
+                        if op == ["network", "ls", "--quiet", "--no-trunc", "--filter", "scope=local"]:
+                            reads.append("list")
+                            return (network + "\n").encode()
+                        if op[:2] in (["network", "ls"], ["volume", "ls"]):
+                            return b""
+                        if op == ["network", "inspect", "--format",
+                                  "[{{json .ConfigOnly}},{{json .IPAM.Driver}},{{json .IPAM.Config}}]", network]:
+                            reads.append("inspect")
+                            return json.dumps([config_only, driver, [{"Subnet": subnet}]]).encode()
+                        if op[-3:] == ["config", "--format", "json"]:
+                            return json.dumps({"networks": {"happy_storage_management": {
+                                "ipam": {"config": [{"subnet": "172.30.92.0/24"}]}}}}).encode()
+                        self.fail(("unexpected Docker operation in fresh preview", op))
+
+                    with (
+                        patch.dict(app["install"].__globals__, {"empty_media": lambda *_: None,
+                                   "render": lambda *_: None, "check_management_port": lambda: None}),
+                        patch.dict(app["storage"], {"docker_connection": lambda _: (docker, {})}),
+                        patch.dict(app["fresh"], {"verify": lambda *_a, **_kw: LOCAL}),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        args = (IMAGE, "amd64", PROJECT, MEDIA, "v1.2.3", Path("/private"), apply, execute)
+                        if occupied:
+                            with self.assertRaisesRegex(ValueError, "management subnet"):
+                                app["install"](*args)
+                        else:
+                            app["install"](*args)
+                    self.assertEqual(reads, ["list", "inspect"])
+
     def test_management_port_rejects_occupancy_and_releases_probe(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
             occupied.bind(("127.0.0.1", 0))
