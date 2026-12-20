@@ -79,3 +79,24 @@ jobs:
             *) echo "Unsupported owned Baidu fixture" >&2; exit 2 ;;
           esac
           sh "scripts/interop/baidu/$HAPPY_OWNED_BAIDU_MODE.sh" "$launcher"
+
+  owned-docker-callback:
+    if: >-
+      github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' &&
+      github.event.repository.default_branch == 'main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build exact owned local image
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform linux/amd64 --provenance=false --sbom=false -t "happy-baidu-owned:$GITHUB_SHA" .
+      - name: Verify stock Engine setup and same-device callback without provider exchange
+        timeout-minutes: 6
+        run: python3 -IBS scripts/interop/baidu/owned-docker.py "happy-baidu-owned:$GITHUB_SHA"
