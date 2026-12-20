@@ -562,15 +562,45 @@ func (h *linuxHost) manager(ctx context.Context, action ManagerAction, baidu *ba
 			return observed, uncertainOutcome(e)
 		}
 	} else if action == ManagerReload {
-		r, e := h.active.VerifyRelease(tx.SelectedRelease)
-		if e != nil {
-			return observed, uncertainOutcome(e)
-		}
-		if e = h.verifyLoadedDefinition(ctx, r, tx.Owner); e != nil {
+		if e := verifyManagerReloadSelection(tx, a, h.active.ownership.InstallID, h.active.VerifyRelease, func(r Release, want string) error {
+			return verifySelectedUnit(h.active, r, tx.Owner, want)
+		}, func(r Release) error {
+			return h.verifyLoadedDefinition(ctx, r, tx.Owner)
+		}); e != nil {
 			return observed, uncertainOutcome(e)
 		}
 	}
 	return observed, nil
+}
+
+// Verify the unit that the reload is meant to load, without publishing a
+// selection. In an upgrade's selection_intent, the on-disk unit already
+// targets the new release, while the verified receipt and blocked activation
+// still deliberately bind the old release.
+func verifyManagerReloadSelection(tx Transaction, a Activation, installID string, verify func(ReleaseIdentity) (Release, error), checkStaged func(Release, string) error, checkLoaded func(Release) error) error {
+	want := tx.SelectedRelease
+	checkingStaged := tx.Phase == "selection_intent"
+	if checkingStaged {
+		if tx.Operation != "upgrade" || tx.TerminalStatus != "" || tx.CandidateMayHaveRun ||
+			tx.GateState != "blocked" || a.State != "blocked" || !matchingActivation(a, tx, installID) ||
+			tx.SelectedRelease != tx.OldRelease || tx.OldRelease == tx.NewRelease ||
+			tx.OldUnitSHA256 == tx.NewUnitSHA256 || !hashPattern.MatchString(tx.NewUnitSHA256) ||
+			!hashPattern.MatchString(tx.StoppedInventorySHA256) ||
+			tx.BackupReceipt != path.Join("backups", tx.ID, "verified.json") {
+			return errors.New("reload_selection_unverified")
+		}
+		want = tx.NewRelease
+	}
+	r, err := verify(want)
+	if err != nil {
+		return err
+	}
+	if checkingStaged {
+		if err := checkStaged(r, tx.NewUnitSHA256); err != nil {
+			return err
+		}
+	}
+	return checkLoaded(r)
 }
 func openTrustedProgram(fs *linuxFS, r Release, name string) (*os.File, ObjectIdentity, error) {
 	if e := validateRelease(r); e != nil {
