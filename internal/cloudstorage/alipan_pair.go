@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -302,28 +303,102 @@ func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce
 				return ErrScope
 			}
 		}
-		if bound != nil && len(plan.upload) != 0 {
-			// The complete plan is known now. A later unresolved name must
-			// stop this round before even its first local read or import.
-			// A legacy attempt carries no account proof: do not adopt it,
-			// clear it or disclose anything beyond this plan's own names.
+		if bound != nil {
 			if !read.ownedWrite || !providerID.MatchString(read.owner) || read.drive != w.drive || read.folderRoot != w.folder {
 				return ErrScope
 			}
-			steps := make([]baiduPairStep, 0, len(plan.upload)+len(plan.imports))
+			// Planning by visible names is not a receipt for a previous upload.
+			// Check both planned uploads and local names that would be counted
+			// as kept. An earlier unknown must hold the whole transfer round.
+			remoteNames := map[string][]Entry{}
+			for _, row := range view.Entries {
+				key := baiduCompareKey(row.Name)
+				remoteNames[key] = append(remoteNames[key], row)
+			}
+			localNames := map[string]int{}
+			for _, f := range items {
+				localNames[baiduCompareKey(f.name)]++
+			}
+			steps := map[string]baiduPairStep{}
 			held := false
 			for _, f := range plan.upload {
 				step := baiduPairStep{f.name, "upload", "not-started"}
 				if !w.journal.unreserved(read.drive, read.folder, f.name) {
 					step.State, held = "unknown", true
 				}
-				steps = append(steps, step)
+				steps[baiduCompareKey(f.name)] = step
+			}
+			type priorProof struct {
+				rec alipanBoundReceipt
+				row Entry
+			}
+			var pending []priorProof
+			hold := func(key, name string) {
+				if _, seen := steps[key]; !seen && len(remoteNames[key]) != 0 {
+					out.Kept--
+				}
+				steps[key] = baiduPairStep{name, "upload", "unknown"}
+				held = true
+			}
+			for _, f := range items {
+				key := baiduCompareKey(f.name)
+				rows := remoteNames[key]
+				if len(rows) == 0 || !reference115ValidName(f.name) || w.journal.unreserved(read.drive, read.folder, f.name) {
+					continue
+				}
+				if _, settled, err := w.journal.settled(read.drive, read.folder, read.owner, f.name); err != nil {
+					hold(key, f.name)
+					continue
+				} else if settled {
+					// This is historical evidence, not a claim that the
+					// current namesake matches local bytes. Keep by policy.
+					continue
+				}
+				rec, err := w.journal.find(read.drive, read.folder, read.owner, f.name)
+				intent := alipanUploadIntent{read.drive, read.folder, f.name, f.size, f.sum}
+				if err != nil || !intent.valid() || rec.Intent != intent || f.protected || localNames[key] != 1 ||
+					len(rows) != 1 || rows[0].Name != f.name || rows[0].ID != rec.Bound.File ||
+					rows[0].Kind != KindBinary || rows[0].Bytes != int64(f.size) {
+					hold(key, f.name)
+					continue
+				}
+				pending = append(pending, priorProof{rec, rows[0]})
+			}
+			if !held {
+				for _, proof := range pending {
+					if err := check(call); err != nil {
+						return err
+					}
+					want := proof.rec.Intent
+					got, err := read.downloadChecked(call, proof.row.ID, &want, &proof.row)
+					hash := sha256.Sum256(got.Data)
+					size := len(got.Data)
+					clear(got.Data)
+					after, rereadErr := w.journal.find(read.drive, read.folder, read.owner, want.Name)
+					if err != nil || rereadErr != nil || after != proof.rec || got.Entry != proof.row ||
+						size != want.Size || got.SHA256 != want.Digest || hex.EncodeToString(hash[:]) != want.Digest {
+						hold(baiduCompareKey(want.Name), want.Name)
+						break
+					}
+					if err := check(call); err != nil {
+						return err
+					}
+					if w.journal.settle(alipanSettledReceipt{Intent: want, Account: proof.rec.Account, Bound: proof.rec.Bound}) != nil {
+						hold(baiduCompareKey(want.Name), want.Name)
+						break
+					}
+				}
 			}
 			if held {
-				for _, f := range plan.imports {
-					steps = append(steps, baiduPairStep{f.Name, "import", "not-started"})
+				var ordered []baiduPairStep
+				for _, step := range steps {
+					ordered = append(ordered, step)
 				}
-				out.Steps, out.Stopped = steps, true
+				slices.SortFunc(ordered, func(a, b baiduPairStep) int { return strings.Compare(a.Name, b.Name) })
+				for _, f := range plan.imports {
+					ordered = append(ordered, baiduPairStep{f.Name, "import", "not-started"})
+				}
+				out.Steps, out.Stopped = ordered, true
 				return ErrAlipanPairUploadUnknown
 			}
 		}
@@ -364,6 +439,11 @@ func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce
 				captured = alipanBoundReceipt{a, read.owner, b}
 				return nil
 			})
+			if result.State == "verified" || result.conflict != "" {
+				if live(ctx) != nil || settleAlipanUpload(w.journal, result, a, read.owner, captured.Bound) != nil {
+					result.State = "unknown"
+				}
+			}
 			if result.State == "unknown" {
 				// Only this exact creation can supply its binding. Never
 				// reconstruct it from a namesake or a prior reservation.

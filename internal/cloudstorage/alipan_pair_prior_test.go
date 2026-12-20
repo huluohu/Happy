@@ -25,7 +25,7 @@ func (tr alipanPriorTransport) RoundTrip(r *http.Request) (*http.Response, error
 // A previous attempt at z must be seen before a newly planned a or the
 // inbound row can cross the transfer boundary. Only the QR lease is staged.
 func TestOwnedAlipanScheduledPrior(t *testing.T) {
-	testAlipanScheduled(t, []string{"clean", "other-parent", "other-name", "attempt", "bound", "other-account", "bound-only", "damaged", "wrong-grant", "wrong-parent", "changed-list", "late-reservation", "closed-journal"})
+	testAlipanScheduled(t, []string{"clean", "other-parent", "other-name", "attempt", "bound", "other-account", "bound-only", "damaged", "namesake", "original-confirmed", "original-changed", "settled-malformed", "create-conflict", "wrong-grant", "wrong-parent", "changed-list", "late-reservation", "closed-journal"})
 }
 
 func TestOwnedAlipanScheduledProof(t *testing.T) {
@@ -73,7 +73,7 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				}
 			}
 			switch seedMode {
-			case "clean", "late-reservation", "closed-journal":
+			case "clean", "late-reservation", "closed-journal", "create-conflict":
 			case "bound-only", "damaged":
 				suffix := ".bound"
 				if mode == "damaged" {
@@ -92,7 +92,7 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				if err := seed.reserve(old); err != nil {
 					t.Fatal(err)
 				}
-				if seedMode == "bound" || mode == "other-account" {
+				if seedMode == "bound" || mode == "other-account" || mode == "namesake" || mode == "settled-malformed" || strings.HasPrefix(mode, "original-") {
 					prior := account
 					if mode == "other-account" {
 						prior = "someone-else"
@@ -100,6 +100,11 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 					if err := seed.bind(old, prior, alipanUploadBinding{drive, "old-id", "prior-session"}); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			if mode == "settled-malformed" {
+				if err := os.WriteFile(filepath.Join(dir, key+".settled"), []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if err := seed.anchor.root.Close(); err != nil {
@@ -142,6 +147,11 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 			before := snapshot()
 			var lists, reads, creates, links, bodies, saves int
 			files := map[string]string{"in-id": "in.bin"}
+			if mode == "namesake" {
+				files["different-id"] = "z.bin"
+			} else if mode == "settled-malformed" || strings.HasPrefix(mode, "original-") {
+				files["old-id"] = "z.bin"
+			}
 			checking, current := false, true
 			startFolder := folder
 			if child {
@@ -188,7 +198,7 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 						current = false
 					case "proof-late-record":
 						alterRecord(".bound")
-					case "proof-bytes":
+					case "proof-bytes", "original-changed":
 						return respond("no")
 					}
 					return respond("ok")
@@ -226,6 +236,18 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 						row["name"] = "changed.bin"
 					}
 					rows := []any{row}
+					if mode == "namesake" {
+						rows = append(rows, file("different-id"))
+					} else if mode == "settled-malformed" || strings.HasPrefix(mode, "original-") {
+						rows = append(rows, file("old-id"))
+					}
+					if mode == "create-conflict" {
+						for _, exact := range []string{"another-id", "z-id"} {
+							if files[exact] != "" {
+								rows = append(rows, file(exact))
+							}
+						}
+					}
 					if files["a-id"] != "" {
 						rows = append(rows, file("a-id"))
 					}
@@ -241,6 +263,11 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 					name, _ := in["name"].(string)
 					if (name != "a.bin" && name != "z.bin") || in["parent_file_id"] != folder || in["drive_id"] != drive || in["check_name_mode"] != "refuse" {
 						t.Fatal("unexpected create")
+					}
+					if mode == "create-conflict" && name == "a.bin" {
+						files["another-id"] = name
+						return reply(map[string]any{"drive_id": drive, "parent_file_id": folder,
+							"file_name": name, "file_id": "another-id", "exist": true})
 					}
 					id = name[:1] + "-id"
 					files[id] = name
@@ -388,6 +415,42 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 			case "clean", "other-parent", "other-name":
 				if err != nil || result.Stopped || result.Uploaded != 2 || result.Imported != 1 || reads != 2 || creates != 2 || links != 3 || bodies != 3 || saves != 1 {
 					t.Fatal("fresh transfer blocked", result, err, reads, creates, links, bodies, saves)
+				}
+				return
+			case "create-conflict":
+				if err != nil || result.Stopped || result.Uploaded != 1 || result.Imported != 1 || result.Kept != 1 ||
+					reads != 2 || creates != 2 || links != 2 || bodies != 2 || saves != 1 {
+					t.Fatal("definite no-create conflict was mistaken for an upload", result, err, reads, creates, links, bodies, saves)
+				}
+				if _, e := c.alipanWrite.journal.find(drive, folder, account, "a.bin"); e == nil {
+					t.Fatal("another writer's file was bound as a Happy upload")
+				}
+				work.Roster = append(work.Roster, BaiduPairLocal{Name: "in.bin", Bytes: 2, SHA256: digest})
+				again, e := source.RunPair(ctx, work)
+				if e != nil || again.Stopped || again.Kept != 3 ||
+					reads != 2 || creates != 2 || links != 2 || bodies != 2 || saves != 1 {
+					t.Fatal("known no-create conflict blocked or caused a repeat transfer", again, e, reads, creates, links, bodies, saves)
+				}
+				return
+			case "original-confirmed":
+				if err != nil || result.Stopped || result.Uploaded != 1 || result.Imported != 1 ||
+					result.Kept != 1 || reads != 1 || creates != 1 || links != 3 || bodies != 3 || saves != 1 {
+					t.Fatal("original was not checked exactly before continuing the round", result, err, reads, creates, links, bodies, saves)
+				}
+				// Simulate the copied file appearing in the next local roster.
+				// A later round must keep the settled names without reading
+				// those remote bodies again or retrying either create.
+				work.Roster = append(work.Roster, BaiduPairLocal{Name: "in.bin", Bytes: 2, SHA256: digest})
+				again, e := source.RunPair(ctx, work)
+				if e != nil || again.Stopped || again.Kept != 3 ||
+					reads != 1 || creates != 1 || links != 3 || bodies != 3 || saves != 1 {
+					t.Fatal("settled names were re-read or transferred again", again, e, reads, creates, links, bodies, saves)
+				}
+				return
+			case "original-changed":
+				if !errors.Is(err, ErrAlipanPairUploadUnknown) || !result.Stopped || result.Kept != 0 ||
+					reads+creates+saves != 0 || links != 1 || bodies != 1 || result.Uploaded+result.Imported != 0 {
+					t.Fatal("different bytes under the originally bound ID released the round", result, err, reads, creates, links, bodies, saves)
 				}
 				return
 			case "late-reservation":

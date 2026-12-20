@@ -17,6 +17,8 @@ type alipanOwnedJournal interface {
 	unreserved(drive, parent, name string) bool
 	reserve(alipanUploadIntent) error
 	bind(alipanUploadIntent, string, alipanUploadBinding) error
+	settled(drive, parent, owner, name string) (alipanSettledReceipt, bool, error)
+	settle(alipanSettledReceipt) error
 }
 
 type alipanBoundReceipt struct {
@@ -28,6 +30,23 @@ type alipanBoundReceipt struct {
 func (r alipanBoundReceipt) valid() bool {
 	return r.Intent.valid() && providerID.MatchString(r.Account) && r.Bound.Drive == r.Intent.Drive && r.Bound.File != "root" &&
 		r.Bound.File != r.Intent.Parent && providerID.MatchString(r.Bound.File) && (r.Bound.Upload == "" || providerID.MatchString(r.Bound.Upload))
+}
+
+// An exact, append-only conclusion of an original attempt. A definite
+// no-create conflict is not a successful upload and has no bound receipt.
+type alipanSettledReceipt struct {
+	Intent   alipanUploadIntent  `json:"intent"`
+	Account  string              `json:"account"`
+	Bound    alipanUploadBinding `json:"bound"`
+	Existing string              `json:"existing,omitempty"`
+}
+
+func (r alipanSettledReceipt) valid() bool {
+	if r.Existing != "" {
+		return r.Intent.valid() && providerID.MatchString(r.Account) && providerID.MatchString(r.Existing) &&
+			r.Existing != "root" && r.Existing != r.Intent.Parent && r.Bound == (alipanUploadBinding{})
+	}
+	return (alipanBoundReceipt{r.Intent, r.Account, r.Bound}).valid()
 }
 
 type alipanRecoveryConfig struct {

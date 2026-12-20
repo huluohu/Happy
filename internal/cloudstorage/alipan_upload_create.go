@@ -39,9 +39,10 @@ type alipanUploadBinding struct {
 	Upload string `json:"upload_id"`
 }
 type AlipanUploadReceipt struct {
-	State  string `json:"state"`
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256,omitempty"`
+	State    string `json:"state"`
+	Name     string `json:"name"`
+	SHA256   string `json:"sha256,omitempty"`
+	conflict string
 }
 type alipanPartReceipt struct {
 	Number int    `json:"part_number"`
@@ -130,7 +131,7 @@ func runAlipanOwnedCreate(ctx context.Context, a alipanUploadIntent, prior []Ent
 	}
 	switch stage {
 	case "kept":
-		out.State = "kept"
+		out.State, out.conflict = "kept", reply.File
 		return out
 	case "parts":
 		parts := slices.Clone(reply.Parts)
@@ -170,4 +171,22 @@ func runAlipanOwnedCreate(ctx context.Context, a alipanUploadIntent, prior []Ent
 	}
 	out.State, out.SHA256 = "verified", a.Digest
 	return out
+}
+
+// Finish just the private receipt. Its caller has already rechecked the live
+// owned authorization. No further provider request or reservation is made.
+func settleAlipanUpload(j alipanOwnedJournal, out AlipanUploadReceipt, a alipanUploadIntent, owner string, bound alipanUploadBinding) error {
+	rec := alipanSettledReceipt{Intent: a, Account: owner}
+	switch {
+	case out.State == "verified" && out.SHA256 == a.Digest:
+		rec.Bound = bound
+	case out.State == "kept" && out.conflict != "":
+		rec.Existing = out.conflict
+	default:
+		return nil
+	}
+	if out.Name != a.Name || !rec.valid() {
+		return ErrScope
+	}
+	return j.settle(rec)
 }

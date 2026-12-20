@@ -121,7 +121,7 @@ func (j *alipanFileJournal) unreserved(drive, parent, name string) bool {
 	if err != nil {
 		return false
 	}
-	for _, suffix := range []string{".attempt", ".bound"} {
+	for _, suffix := range []string{".attempt", ".bound", ".settled"} {
 		if _, err = j.anchor.root.Lstat(key + suffix); !os.IsNotExist(err) {
 			return false
 		}
@@ -161,6 +161,60 @@ func (j *alipanFileJournal) find(drive, parent, owner, name string) (out alipanB
 		return alipanBoundReceipt{}, ErrScope
 	}
 	return out, nil
+}
+
+func (j *alipanFileJournal) resolutionMatches(key string, rec alipanSettledReceipt) bool {
+	if !rec.valid() {
+		return false
+	}
+	var intent alipanUploadIntent
+	if j.read(key+".attempt", &intent) != nil || intent != rec.Intent {
+		return false
+	}
+	if rec.Existing != "" {
+		_, err := j.anchor.root.Lstat(key + ".bound")
+		return os.IsNotExist(err) && j.current()
+	}
+	bound, err := j.find(intent.Drive, intent.Parent, rec.Account, intent.Name)
+	return err == nil && bound.Bound == rec.Bound && bound.Intent == intent
+}
+
+func (j *alipanFileJournal) settled(drive, parent, owner, name string) (out alipanSettledReceipt, present bool, err error) {
+	key, err := j.key(drive, parent, name)
+	if err != nil || !providerID.MatchString(owner) {
+		return out, false, ErrScope
+	}
+	if _, err := j.anchor.root.Lstat(key + ".settled"); os.IsNotExist(err) {
+		if !j.current() {
+			return out, false, ErrScope
+		}
+		return out, false, nil
+	}
+	if j.read(key+".settled", &out) != nil || out.Intent.Drive != drive || out.Intent.Parent != parent ||
+		out.Intent.Name != name || out.Account != owner || !j.resolutionMatches(key, out) {
+		return alipanSettledReceipt{}, false, ErrScope
+	}
+	return out, true, nil
+}
+
+func (j *alipanFileJournal) settle(rec alipanSettledReceipt) error {
+	in := rec.Intent
+	key, err := j.key(in.Drive, in.Parent, in.Name)
+	if err != nil || !j.resolutionMatches(key, rec) {
+		return ErrScope
+	}
+	prior, present, err := j.settled(in.Drive, in.Parent, rec.Account, in.Name)
+	if err != nil || (present && prior != rec) {
+		return ErrScope
+	}
+	if !present && j.write(key+".settled", rec) != nil {
+		return ErrScope
+	}
+	after, present, err := j.settled(in.Drive, in.Parent, rec.Account, in.Name)
+	if err != nil || !present || after != rec {
+		return ErrScope
+	}
+	return nil
 }
 
 // AlipanOwnedJournalFingerprint enrolls the exact retained writer directory.

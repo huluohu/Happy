@@ -163,6 +163,7 @@ func (c *BrowserConnection) CommitAlipanUpload(ctx context.Context, owner, nonce
 			}
 			return e
 		}
+		var captured alipanUploadBinding
 		out = runAlipanOwnedCreate(call, review.intent, cat.Entries, data, func(a alipanUploadIntent) error {
 			if !live() || call.Err() != nil {
 				return ErrScope
@@ -172,8 +173,17 @@ func (c *BrowserConnection) CommitAlipanUpload(ctx context.Context, owner, nonce
 			if !live() || call.Err() != nil {
 				return ErrScope
 			}
-			return w.journal.bind(a, reader.owner, b)
+			if err := w.journal.bind(a, reader.owner, b); err != nil {
+				return err
+			}
+			captured = b
+			return nil
 		})
+		if out.State == "verified" || out.conflict != "" {
+			if !live() || call.Err() != nil || settleAlipanUpload(w.journal, out, review.intent, reader.owner, captured) != nil {
+				out = AlipanUploadReceipt{State: "unknown", Name: review.intent.Name}
+			}
+		}
 		return nil
 	})
 	return
