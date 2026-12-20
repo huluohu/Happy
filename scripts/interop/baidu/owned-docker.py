@@ -34,6 +34,15 @@ def require(cond, message):
         raise RuntimeError(message)
 
 
+def response_data(response):
+    raw = response.read(131073)
+    if response.status == 204:
+        require(not raw, "HTTP 204 unexpectedly returned a body")
+        return response.status, None
+    require(len(raw) <= 131072, "Owned management response exceeded the limit")
+    return response.status, json.loads(raw)
+
+
 def execute(argv, *, stage, stdin=None, env=None, timeout=90):
     result = subprocess.run(argv, input=stdin, capture_output=True, env=env, timeout=timeout)
     require(result.returncode == 0, stage + " failed")
@@ -171,7 +180,7 @@ def main(image):
                 req=urllib.request.Request(origin+path,headers=headers,method=method,
                                            data=None if data is None else json.dumps(data).encode())
                 try:
-                    with opener.open(req,timeout=5) as r:return r.status,json.loads(r.read(131072))
+                    with opener.open(req,timeout=5) as r:return response_data(r)
                 except urllib.error.HTTPError as e:
                     return e.code,None
             require(ui("/api/auth/mode")[1].get("kind")=="local-account","owner mode not enrolled")
@@ -233,5 +242,15 @@ if __name__=="__main__":
         main(sys.argv[1])
     except (RuntimeError,OSError,ValueError,KeyError,AttributeError,TypeError,subprocess.SubprocessError) as err:
         if isinstance(err,RuntimeError): print(str(err),file=sys.stderr)
-        else: print("Owned Docker Baidu fixture failed without proof.",file=sys.stderr)
+        else:
+            # A source line and exception class locate the failure without
+            # logging URLs, response bodies, callback state, or helper input.
+            tb = err.__traceback__
+            line = 0
+            while tb is not None:
+                if tb.tb_frame.f_code.co_filename == __file__:
+                    line = tb.tb_lineno
+                tb = tb.tb_next
+            print(f"Owned Docker Baidu fixture failed without proof "
+                  f"({type(err).__name__}, source line {line}).",file=sys.stderr)
         sys.exit(1)
