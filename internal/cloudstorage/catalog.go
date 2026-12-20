@@ -143,10 +143,11 @@ func objectSafe(d *json.Decoder, depth int) bool {
 		for d.More() {
 			k, e := d.Token()
 			s, ok := k.(string)
-			if e != nil || !ok || seen[strings.ToLower(s)] || len(seen) > 160 {
+			key := foldProviderJSONKey(s)
+			if e != nil || !ok || seen[key] || len(seen) > 160 {
 				return false
 			}
-			seen[strings.ToLower(s)] = true
+			seen[key] = true
 			if !objectSafe(d, depth+1) {
 				return false
 			}
@@ -169,6 +170,25 @@ func objectSafe(d *json.Decoder, depth int) bool {
 		return true
 	}
 }
+
+// Match encoding/json's case-insensitive struct-field lookup. Lowercasing
+// alone misses Unicode aliases such as the long s, which the decoder treats
+// as the same field. Find the smallest rune in each simple-fold cycle.
+func foldProviderJSONKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf {
+			if r >= 'a' && r <= 'z' {
+				return r - ('a' - 'A')
+			}
+			return r
+		}
+		for next := unicode.SimpleFold(r); next > r; next = unicode.SimpleFold(r) {
+			r = next
+		}
+		return unicode.SimpleFold(r)
+	}, key)
+}
+
 func safeCursor(cursor string) bool {
 	return cursor != "" && len(cursor) < 4096 && strings.IndexFunc(cursor, unicode.IsControl) < 0
 }

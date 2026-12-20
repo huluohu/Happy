@@ -288,6 +288,20 @@ func TestBaiduDirectoryRejectsMissingWrongOrBroadGrants(t *testing.T) {
 			t.Error("accepted invalid provider response:", v)
 		}
 	}
+	valid := envelope("basic,netdisk", `["/批准的目录"]`, `""`)
+	for _, body := range []string{
+		strings.Replace(valid, `"authorized_paths":`, `"authorized_pathſ":["/"],"authorized_paths":`, 1),
+		strings.Replace(valid, `"scope":`, `"ſcope":"basic","scope":`, 1),
+		strings.Replace(valid, `"access_token":`, `"acceſs_token":"different","access_token":`, 1),
+	} {
+		if err := check(body); err == nil {
+			t.Error("accepted an ambiguous directory grant")
+		}
+	}
+	// Forward-compatible provider metadata is still accepted when unambiguous.
+	if err := check(strings.Replace(valid, `"errno":0`, `"errno":0,"request_id":123`, 1)); err != nil {
+		t.Fatal(err)
+	}
 	for _, flat := range []string{`null`, `""`, `"fixture"`} {
 		// A directory grant must be one nested authority, not a mixed envelope.
 		body := strings.Replace(envelope("netdisk", `["/批准的目录"]`, `""`),
