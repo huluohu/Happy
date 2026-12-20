@@ -1491,7 +1491,12 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	wait := func(desc string, check func() bool) {
 		t.Helper()
 		budget := 8 * time.Second
-		if baiduTimedUpload || baiduTimedPair {
+		if desc == "Chromium debugging port" {
+			// Browser process bootstrap is not a product timing assertion.
+			// Keep UI waits strict while giving cold hosted runners time to
+			// start real Chrome. Process exit still fails immediately.
+			budget = 30 * time.Second
+		} else if baiduTimedUpload || baiduTimedPair {
 			budget = 14 * time.Second
 		} else if alipanWrite {
 			budget = 22 * time.Second
@@ -2931,10 +2936,29 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					wait(folder, func() bool { return js("!!("+selected+")") == true })
 					js("(" + selected + ").click()")
 					wait("explicit local → Baidu", func() bool {
-						return js(`document.querySelector(`+strconv.Quote(zone)+`)?.textContent.includes(`+strconv.Quote(folder+" → /approved")+`)&&!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]")+`)`) == true
+						return js(`document.querySelector(`+strconv.Quote(zone)+`)?.textContent.includes(`+strconv.Quote(folder+" → /approved")+`)&&!!document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]:enabled")+`)`) == true
 					})
-					js(`document.querySelector(` + strconv.Quote(zone+" [data-baidu-schedule-review]") + `).click()`)
-					wait("account and directory reviewed", func() bool {
+					lastProbe := browserProbe
+					defer func() { browserProbe = lastProbe }()
+					// Observe only owned fixture state and response status; do
+					// not wrap fetch, log a body or re-submit a lost review.
+					since := js(`performance.now()`)
+					browserProbe = func() any {
+						started, _ := since.(float64)
+						return js(`(()=>{const z=document.querySelector(` + strconv.Quote(zone) + `), q=s=>z?.querySelector(s);
+							const safe=new Set(["/api/cloud-storage/baidu/status","/api/cloud-storage/baidu/upload-schedule/status","/api/cloud-storage/baidu/upload-schedule/review"]);
+							return {visible:!document.hidden,feedback:document.querySelector("#feedback")?.textContent?.slice(0,180),
+								choice:q("[data-schedule-choose]")?.hidden,review:q("[data-baidu-schedule-review]")?.disabled,
+								start:q("[data-schedule-start]")?.disabled,state:q("[data-schedule-receipt]")?.dataset.state,
+								requests:performance.getEntriesByType("resource").flatMap(e=>{
+									const u=new URL(e.name);return u.origin===location.origin&&e.startTime>=` + strconv.FormatFloat(started, 'f', 2, 64) + `&&safe.has(u.pathname)?[[u.pathname,e.responseStatus??0]]:[];
+								}).slice(-16)};
+						})()`)
+					}
+					if js(`(()=>{const r=document.querySelector(`+strconv.Quote(zone+" [data-baidu-schedule-review]:enabled")+`);if(!r)return false;r.click();return true})()`) != true {
+						t.Fatalf("owned outbound review control changed before dispatch: %v", browserProbe())
+					}
+					wait("account and directory reviewed for "+folder, func() bool {
 						return js(`!!document.querySelector(`+strconv.Quote(zone+" [data-schedule-start]:enabled")+`)`) == true
 					})
 					js(`document.querySelector(` + strconv.Quote(zone+" [data-schedule-start]") + `).click()`)
