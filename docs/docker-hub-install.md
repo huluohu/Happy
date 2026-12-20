@@ -52,6 +52,16 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 
 如果续启动已经尝试创建或启动容器、结果不明，可以用原安装参数运行 `--private-dir /your/private --check-first-start-record`。它只读核对回执绑定的容器和 Docker 元数据，如能确认，会报告该容器当时未运行；否则报告未知。两种结果都不是启动成功（退出码非零），不会重新验证挂载内容、TLS 或管理员登录，也不表示未曾尝试启动或现在可以重试。若服务在运行，用 `--check-owner-status` 单独核对。
 
+### 浏览器不在 Docker 主机上
+
+安装命令仍在 Docker 主机执行。能通过 SSH 登录该主机时，在打开浏览器的电脑上运行下面的命令，把 `USER@DOCKER_HOST` 换成平时用于登录该主机的账号和地址：
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L localhost:16666:127.0.0.1:16666 USER@DOCKER_HOST
+```
+
+保持连接，在浏览器设备上确认并信任本次安装使用的**公开 CA 证书**，然后打开 <https://localhost:16666> 登录。不要改用服务器 IP，不要把管理端口转为公网监听，也不要复制 TLS 私钥。若本机的 16666 端口已经占用，先释放该端口，再启动转发。
+
 ## 登记独立文件盘并验收
 
 先用原管理员通过上面的 HTTPS 地址登录确认能看到管理台，然后退出。下面是**新安装、尚未登记文件库**才执行的一次性操作。它不会迁移已有文件。已经登记或曾中断的实例直接做只读核对，不重试建库。
