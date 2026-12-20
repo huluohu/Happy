@@ -16,6 +16,11 @@ import (
 )
 
 func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T) {
+	t.Run("original-mount", func(t *testing.T) { exerciseBaiduComposeSync(t, false) })
+	t.Run("original-host-journal", func(t *testing.T) { exerciseBaiduComposeSync(t, true) })
+}
+
+func exerciseBaiduComposeSync(t *testing.T, host bool) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay profile requires a non-root service UID")
 	}
@@ -64,14 +69,30 @@ func TestBaiduComposeSyncRequiresOriginalPinsAndStableWriteAccount(t *testing.T)
 		body := fmt.Sprintf(`{"errno":0,"uk":%d}`, id)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	manual, err := NewBaiduRelayedManualUploadBrowser("fixtureBaidu", "owned-secret", callback, folder, relay, journal, identity, fingerprint, data, peer)
+	makeBrowser := func(timed bool) (*BrowserConnection, error) {
+		if host {
+			exact, err := openBaiduUploadFence(journal, identity, fingerprint)
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { exact.(*pinnedBaiduFence).root.Close() })
+			client := ownedBaiduJournalTransport(t, exact, "fixtureBaidu", folder)
+			return newBaiduRelayedHostJournalBrowser("fixtureBaidu", "owned-secret", callback, folder, relay, client, data, timed, peer)
+		}
+		constructor := NewBaiduRelayedManualUploadBrowser
+		if timed {
+			constructor = NewBaiduRelayedSyncBrowser
+		}
+		return constructor("fixtureBaidu", "owned-secret", callback, folder, relay, journal, identity, fingerprint, data, peer)
+	}
+	manual, err := makeBrowser(false)
 	if err != nil || !manual.baiduUploadReady() {
 		t.Fatalf("manual profile not usable: %v", err)
 	}
 	if _, err := manual.BindBaiduScheduledUpload("owner", folder); !errors.Is(err, ErrScope) || manual.Status("owner").BaiduScheduleUpload {
 		t.Fatal("manual profile exposed timed writes")
 	}
-	sync, err := NewBaiduRelayedSyncBrowser("fixtureBaidu", "owned-secret", callback, folder, relay, journal, identity, fingerprint, data, peer)
+	sync, err := makeBrowser(true)
 	if err != nil || !sync.Status("owner").BaiduScheduleUpload || checks != 0 {
 		t.Fatalf("expected opt-in capability without provider traffic: %v; calls %d", err, checks)
 	}

@@ -48,6 +48,11 @@ func TestBaiduTimedClosureProbeRequiresStableDefiniteAbsence(t *testing.T) {
 }
 
 func TestBaiduTimedReceiptRejectsMalformedOrUnavailableClose(t *testing.T) {
+	t.Run("original-mount", func(t *testing.T) { exerciseBaiduTimedClosure(t, false) })
+	t.Run("original-host-journal", func(t *testing.T) { exerciseBaiduTimedClosure(t, true) })
+}
+
+func exerciseBaiduTimedClosure(t *testing.T, host bool) {
 	for _, mode := range []string{"absent", "malformed", "unsafe mode", "closed descriptor", "settled"} {
 		t.Run(mode, func(t *testing.T) {
 			base, e := filepath.EvalSymlinks(t.TempDir())
@@ -70,9 +75,14 @@ func TestBaiduTimedReceiptRejectsMalformedOrUnavailableClose(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			j := f.(*pinnedBaiduFence)
-			defer j.root.Close()
+			physical := f.(*pinnedBaiduFence)
+			defer physical.root.Close()
 			const app, folder = "owned-app", "/approved"
+			var j baiduTimedHistoryFence = physical
+			if host {
+				client := ownedBaiduJournalTransport(t, physical, app, folder)
+				j, f = client, client
+			}
 			file := BaiduFileDigest{Name: "owned.txt", SHA256: strings.Repeat("b", 64), Size: 10}
 			origin := [32]byte{1}
 			if e = f.reserveBaidu(app, folder, file.Name, file.SHA256, file.Size); e != nil ||
@@ -98,11 +108,11 @@ func TestBaiduTimedReceiptRejectsMalformedOrUnavailableClose(t *testing.T) {
 					t.Fatal(e)
 				}
 				if settleBaiduTimedAttempt(j, app, folder, file, origin) ||
-					!j.priorExactBaidu(app, folder, file.Name, file.SHA256, file.Size) {
+					!f.priorExactBaidu(app, folder, file.Name, file.SHA256, file.Size) {
 					t.Fatal("failed close reported success or released original exclusive fence")
 				}
 			case "closed descriptor":
-				if e = j.root.Close(); e != nil {
+				if e = physical.root.Close(); e != nil {
 					t.Fatal(e)
 				}
 				if got := j.timedClosureState(closeName); got != baiduTimedClosureUnknown {

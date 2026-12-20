@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	baiduJournalWireLimit = 1536 // 200 filename bytes may expand 6x in JSON.
+	baiduJournalWireLimit = 2048 // A filename may expand 6x plus a bounded history record.
 	baiduJournalWireWait  = 2 * time.Second
 )
 
@@ -27,6 +27,8 @@ const (
 	baiduJournalExact       = 'e'
 	baiduJournalDifferent   = 'd'
 	baiduJournalReserved    = 'r'
+	baiduJournalHistory     = 'h'
+	baiduJournalPresent     = 'p'
 )
 
 type baiduHostJournalRequest struct {
@@ -35,16 +37,25 @@ type baiduHostJournalRequest struct {
 	Name    string `json:"name,omitempty"`
 	SHA     string `json:"sha,omitempty"`
 	Size    int    `json:"size,omitempty"`
+	Entry   string `json:"entry,omitempty"`
+	Record  []byte `json:"record,omitempty"`
 }
 
 func (q baiduHostJournalRequest) valid() bool {
 	if q.Version != 1 {
 		return false
 	}
+	if q.Entry != "" || len(q.Record) != 0 || q.Op == "history-slot" {
+		return validBaiduBrokerHistory(q)
+	}
 	switch q.Op {
 	case "bound":
 		return q.Name == "" && q.SHA == "" && q.Size == 0
-	case "lookup", "reserve":
+	case "lookup":
+		// A roster can know a local name before reading its bytes. This
+		// query is only a presence check, never an exact match or a write.
+		return q.SHA == "" && q.Size == 0 && validBaiduUploadName(q.Name) || validBaiduUpload(q.Name, q.SHA, q.Size)
+	case "reserve":
 		return validBaiduUpload(q.Name, q.SHA, q.Size)
 	}
 	return false
@@ -69,7 +80,7 @@ func readBaiduHostJournalRequest(c net.Conn) (baiduHostJournalRequest, bool) {
 		return q, false
 	}
 	raw := make([]byte, size)
-	fields := map[string]bool{"v": true, "op": true, "name": true, "sha": true, "size": true}
+	fields := map[string]bool{"v": true, "op": true, "name": true, "sha": true, "size": true, "entry": true, "record": true}
 	if _, err := io.ReadFull(c, raw); err != nil || !utf8.Valid(raw) || !jsonbound.ValidUnicodeEscapes(raw) ||
 		jsonbound.DecodeObject(raw, fields, &q) != nil || !q.valid() {
 		return q, false
@@ -92,6 +103,7 @@ func serveBaiduHostJournal(ctx context.Context, c net.Conn, app, folder string, 
 			return
 		}
 		result := byte(baiduJournalUnavailable)
+		var payload []byte
 		switch q.Op {
 		case "bound":
 			result = baiduJournalBound
@@ -100,7 +112,10 @@ func serveBaiduHostJournal(ctx context.Context, c net.Conn, app, folder string, 
 			case baiduPriorAbsent:
 				result = baiduJournalAbsent
 			case baiduPriorExact:
-				result = baiduJournalExact
+				result = baiduJournalDifferent
+				if q.SHA != "" && q.Size > 0 {
+					result = baiduJournalExact
+				}
 			case baiduPriorDifferent:
 				result = baiduJournalDifferent
 			}
@@ -108,6 +123,8 @@ func serveBaiduHostJournal(ctx context.Context, c net.Conn, app, folder string, 
 			if f.reserveBaidu(app, folder, q.Name, q.SHA, q.Size) == nil {
 				result = baiduJournalReserved
 			}
+		default:
+			result, payload = dispatchBaiduBrokerHistory(f, app, folder, q)
 		}
 		if !active() || c.SetWriteDeadline(time.Now().Add(baiduJournalWireWait)) != nil {
 			return
@@ -115,14 +132,18 @@ func serveBaiduHostJournal(ctx context.Context, c net.Conn, app, folder string, 
 		if n, err := c.Write([]byte{result}); n != 1 || err != nil {
 			return
 		}
+		if result == baiduJournalHistory && writeBaiduEnrollmentFrame(c, payload) != nil {
+			return
+		}
 	}
 }
 
 type baiduHostJournalClient struct {
-	ctx         context.Context
-	conn        net.Conn
-	app, folder string
-	mu          sync.Mutex
+	ctx          context.Context
+	conn         net.Conn
+	app, folder  string
+	mu           sync.Mutex
+	historyFiles sync.Map
 }
 
 func newBaiduHostJournalClient(ctx context.Context, c net.Conn, app, folder string) *baiduHostJournalClient {
@@ -130,19 +151,23 @@ func newBaiduHostJournalClient(ctx context.Context, c net.Conn, app, folder stri
 }
 
 func (f *baiduHostJournalClient) command(app, folder, op, name, digest string, size int) byte {
-	q := baiduHostJournalRequest{Version: 1, Op: op, Name: name, SHA: digest, Size: size}
+	result, _ := f.exchange(app, folder, baiduHostJournalRequest{Version: 1, Op: op, Name: name, SHA: digest, Size: size})
+	return result
+}
+
+func (f *baiduHostJournalClient) exchange(app, folder string, q baiduHostJournalRequest) (byte, []byte) {
 	if f == nil || f.app == "" || f.folder == "" || app != f.app || folder != f.folder || !q.valid() {
-		return baiduJournalUnavailable
+		return baiduJournalUnavailable, nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.conn == nil {
-		return baiduJournalUnavailable
+		return baiduJournalUnavailable, nil
 	}
-	closeWire := func() byte {
+	closeWire := func() (byte, []byte) {
 		_ = f.conn.Close()
 		f.conn = nil
-		return baiduJournalUnavailable
+		return baiduJournalUnavailable, nil
 	}
 	due := time.Now().Add(baiduJournalWireWait)
 	if d, ok := f.ctx.Deadline(); ok && d.Before(due) {
@@ -159,9 +184,18 @@ func (f *baiduHostJournalClient) command(app, folder, op, name, digest string, s
 	if _, err := io.ReadFull(f.conn, result[:]); err != nil || f.ctx.Err() != nil {
 		return closeWire()
 	}
-	for _, accepted := range map[string]string{"bound": "bu", "lookup": "aedu", "reserve": "ru"}[op] {
+	allowed := map[string]string{"bound": "bu", "lookup": "aedu", "reserve": "ru", "history-slot": "hu",
+		"history-read": "hu", "history-create": "ru", "history-closure": "apu"}
+	for _, accepted := range allowed[q.Op] {
 		if result[0] == byte(accepted) {
-			return result[0]
+			if result[0] == baiduJournalHistory {
+				payload, err := readBaiduEnrollmentFrame(f.conn)
+				if err != nil || len(payload) > 160 {
+					return closeWire()
+				}
+				return result[0], payload
+			}
+			return result[0], nil
 		}
 	}
 	return closeWire()
@@ -176,7 +210,10 @@ func (f *baiduHostJournalClient) lookupPriorBaidu(app, folder, name, digest stri
 	case baiduJournalAbsent:
 		return baiduPriorAbsent
 	case baiduJournalExact:
-		return baiduPriorExact
+		if digest != "" && size > 0 {
+			return baiduPriorExact
+		}
+		return baiduPriorUnavailable
 	case baiduJournalDifferent:
 		return baiduPriorDifferent
 	default:

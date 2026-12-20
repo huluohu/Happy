@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,8 +21,20 @@ import (
 
 // This covers the local scheduler backend across separate OS processes, not
 // HTTP owner enrollment/OAuth, an actual provider, or browser/Compose custody.
+const baiduColdPhaseKey = "HAPPY_BAIDU_PROCESS_PAIR_TEST_PHASE"
+const baiduColdBrokerKey = "HAPPY_BAIDU_PROCESS_PAIR_TEST_BROKER"
+
 func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
-	const phaseKey = "HAPPY_BAIDU_PROCESS_PAIR_TEST_PHASE"
+	if os.Getenv(baiduColdPhaseKey) != "" {
+		runBaiduColdProcessNamesake(t, os.Getenv(baiduColdBrokerKey) == "host")
+		return
+	}
+	t.Run("pinned-local-journal", func(t *testing.T) { runBaiduColdProcessNamesake(t, false) })
+	t.Run("reattached-host-journal", func(t *testing.T) { runBaiduColdProcessNamesake(t, true) })
+}
+
+func runBaiduColdProcessNamesake(t *testing.T, broker bool) {
+	const phaseKey = baiduColdPhaseKey
 	const rootKey = "HAPPY_BAIDU_PROCESS_PAIR_TEST_ROOT"
 	const pinKey = "HAPPY_BAIDU_PROCESS_PAIR_TEST_PIN"
 	const app, folder, name = "fixture-app", "/approved", "namesake.txt"
@@ -73,6 +86,9 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, "-test.run=^TestBaiduPairColdProcessRejectsChangedNamesake$", "-test.count=1")
 			cmd.Env = []string{phaseKey + "=" + phase, rootKey + "=" + root, pinKey + "=" + pin}
+			if broker {
+				cmd.Env = append(cmd.Env, baiduColdBrokerKey+"=host")
+			}
 			out, err := cmd.CombinedOutput() // The seed process exits before any cold copy.
 			if err != nil {
 				t.Fatalf("owned process %s: %v\n%s", phase, err, out)
@@ -131,6 +147,21 @@ func TestBaiduPairColdProcessRejectsChangedNamesake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.(*pinnedBaiduFence).root.Close()
+	if broker {
+		ctx, cancel := context.WithCancel(t.Context())
+		host, client := net.Pipe()
+		done := make(chan struct{})
+		go func(original baiduUploadFence) {
+			defer close(done)
+			serveBaiduHostJournal(ctx, host, app, folder, original, func() bool { return true })
+		}(f)
+		defer func() {
+			cancel()
+			client.Close()
+			<-done
+		}()
+		f = newBaiduHostJournalClient(ctx, client, app, folder)
+	}
 	if phase == "seed" {
 		raw := read(filepath.Join(root, "original-data", name))
 		if string(raw) != original {

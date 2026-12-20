@@ -79,6 +79,15 @@ func TestBaiduHostJournalRetainsOriginalReservation(t *testing.T) {
 	if !errors.Is(broker.reserveBaidu("ownerApp", "/issued", "fixture.txt", a, 5), ErrBaiduUploadReserved) {
 		t.Fatal("duplicate reservation was accepted")
 	}
+	if got := broker.lookupPriorBaidu("ownerApp", "/issued", "fixture.txt", "", 0); got != baiduPriorDifferent {
+		t.Fatal("name-only lookup claimed an exact digest or hid a pending reservation")
+	}
+	if got := broker.lookupPriorBaidu("ownerApp", "/issued", "unseen.txt", "", 0); got != baiduPriorAbsent {
+		t.Fatal("name-only lookup could not establish definite absence")
+	}
+	if err := broker.reserveBaidu("ownerApp", "/issued", "unseen.txt", "", 0); !errors.Is(err, ErrBaiduUploadReserved) {
+		t.Fatal("a name-only lookup authorized a write")
+	}
 	live.Store(false)
 	if broker.bound() || broker.lookupPriorBaidu("ownerApp", "/issued", "fixture.txt", a, 5) != baiduPriorUnavailable ||
 		!errors.Is(broker.reserveBaidu("ownerApp", "/issued", "not-written.txt", a, 5), ErrBaiduUploadReserved) {
@@ -128,4 +137,25 @@ func TestBaiduHostJournalRejectsUntrustedOrClosedTransport(t *testing.T) {
 		t.Fatal("broken transport appeared usable")
 	}
 	client.Close()
+}
+
+func ownedBaiduJournalTransport(t *testing.T, original baiduUploadFence, app, folder string) *baiduHostJournalClient {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	host, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveBaiduHostJournal(ctx, host, app, folder, original, func() bool { return true })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		client.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("owned host journal did not stop")
+		}
+	})
+	return newBaiduHostJournalClient(ctx, client, app, folder)
 }

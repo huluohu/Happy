@@ -58,6 +58,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 		{"account changes while downloading after a verified upload", original, "", false, false, false, "", "account-download"},
 		{"retiring the grant at precreate preserves the cold write fence", original, "", false, false, false, "", "revoked-precreate"},
 		{"cold local copy requires fresh matching account and moves each direction once", original, "", false, false, false, "", "copied"},
+		{"cold local copy requires fresh matching account and moves each direction once with host journal", original, "", false, false, false, "", "copied"},
 		{"protected remote-absent old name is not a pending upload", "", "", true, false, false, "", "protected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,8 +261,13 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 				return nil, ErrProvider
 			})
 			connection := func(f baiduUploadFence) *BrowserConnection {
+				upload := &baiduBrowserUpload{app: app, fence: f}
+				if strings.HasSuffix(tc.name, "with host journal") {
+					upload.fence = ownedBaiduJournalTransport(t, f, app, folder)
+					upload.currentData = func() bool { return true } // exact reviewed application root fixture
+				}
 				return &BrowserConnection{provider: "baidu", folder: folder, clock: time.Now, baiduDirectoryApp: app,
-					baiduUpload:   &baiduBrowserUpload{app: app, fence: f},
+					baiduUpload:   upload,
 					openDirectory: func(context.Context, string) (*baiduDirectorySession, error) { panic("unexpected consent") }}
 			}
 			connect := func(f baiduUploadFence, grant string) (*BrowserConnection, func()) {
@@ -841,7 +847,7 @@ func TestBaiduColdPairSettlementRequiresExactBytes(t *testing.T) {
 					childCtx, stop := context.WithTimeout(t.Context(), 15*time.Second)
 					defer stop()
 					command := exec.CommandContext(childCtx, binary, "-test.count=1",
-						"-test.run=^TestBaiduColdPairSettlementRequiresExactBytes$/^cold_local_copy_requires_fresh_matching_account_and_moves_each_direction_once$")
+						"-test.run=^TestBaiduColdPairSettlementRequiresExactBytes$/^"+strings.ReplaceAll(tc.name, " ", "_")+"$")
 					command.Env = []string{replayRootKey + "=" + root, replayAccountKey + "=" + savedAccount}
 					if log, err := command.CombinedOutput(); err != nil || !bytes.Contains(log, []byte("BAIDU_COLD_REPEAT_NO_TRANSFER")) {
 						t.Fatalf("post-commit restart failed: %v\n%s", err, log)

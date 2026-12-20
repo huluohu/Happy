@@ -97,6 +97,11 @@ func TestBaiduDeviceBatchValidatesWholeBodyBeforeAnyEffects(t *testing.T) {
 }
 
 func TestBaiduDeviceBatchVerifiedPartialStopsOnLostCreate(t *testing.T) {
+	t.Run("direct-journal", func(t *testing.T) { exerciseDeviceBatchLostCreate(t, false) })
+	t.Run("host-journal", func(t *testing.T) { exerciseDeviceBatchLostCreate(t, true) })
+}
+
+func exerciseDeviceBatchLostCreate(t *testing.T, host bool) {
 	var calls []string
 	var names = []string{"kept.txt"}
 	data := map[string]string{"kept.txt": "remote"}
@@ -183,6 +188,9 @@ func TestBaiduDeviceBatchVerifiedPartialStopsOnLostCreate(t *testing.T) {
 		t.Fatalf("unexpected provider operation %q", method)
 		return nil, ErrProvider
 	})
+	if host {
+		c.baiduUpload.fence = ownedBaiduJournalTransport(t, f, "fixture-app", "/approved")
+	}
 	items := []BaiduDeviceBatchItem{deviceBatchItem("kept.txt", "one"), deviceBatchItem("accepted.txt", "two"), deviceBatchItem("lost.txt", "three"), deviceBatchItem("never.txt", "four")}
 	review, err := c.PrepareBaiduDeviceBatch("owner", items)
 	if err != nil || len(calls) != 0 || len(f.names) != 0 {

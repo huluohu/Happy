@@ -11,6 +11,13 @@ import (
 // a private, dedicated host helper. The first frame and its exact server
 // acknowledgment must complete before any journal requests are passed.
 func bridgeBaiduContainerSync(parent context.Context, c net.Conn, input io.ReadCloser, output io.Writer) error {
+	cancellable, err := cancellableBaiduBridgeInput(input)
+	if err != nil {
+		_ = c.Close()
+		_ = input.Close()
+		return err
+	}
+	input = cancellable
 	closeWire := func() {
 		_ = c.Close()
 		_ = input.Close()
