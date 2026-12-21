@@ -102,7 +102,8 @@ function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
     release["docker-publish"].includes(
       "!cancelled() && " +
         automatedTag +
-        " && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'",
+        " && needs.plan.result == 'success' && needs.draft.result == 'success'" +
+        " && needs.plan.outputs.native_only == 'false' && needs.docker-build.result == 'success'",
     ),
   );
   assert.match(release["docker-publish"], /^ {6}publish: true$/m);
