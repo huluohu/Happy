@@ -1,0 +1,75 @@
+name: Publish initial Linux downloads
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/linux-first-release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: happy-release-tag-pushes
+  queue: max
+  cancel-in-progress: false
+
+env:
+  HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.stage.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate the original four Linux packages and stage checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IBS scripts/test-publish-linux-first.py
+          python3 -IBS scripts/publish-linux-first.py assemble
+      - id: stage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: happy-linux-first-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/linux-release
+      - name: Check uploaded draft files and verify public Linux downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IBS scripts/publish-linux-first.py publish
