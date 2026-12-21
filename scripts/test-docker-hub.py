@@ -497,6 +497,40 @@ class Release(unittest.TestCase):
             self.publish()
         self.assertNotIn("copy", [c[0] for c in self.calls])
 
+    def test_first_authorized_push_treats_only_name_unknown_as_missing(self):
+        import subprocess
+
+        # Use the actual skopeo wrapper against controlled CLI results.
+        errors = (
+            ("name unknown: repository name not known to registry", True),
+            ("unauthorized: authentication required", False),
+            ("denied: name unknown is not an authorization", False),
+            ("invalid status code 404", False),
+            ("toomanyrequests: retry later", False),
+        )
+        for detail, allowed in errors:
+            with self.subTest(detail=detail):
+                self.calls.clear()
+
+                def transport(*cmd, **kwargs):
+                    if cmd[0] == "list-tags":
+                        self.calls.append(cmd)
+                        line = 'time="2026-12-21T00:00:00Z" level=fatal msg="Error listing repository tags: fetching tags list: ' + detail + '"'
+                        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                                ["skopeo"], 1, stdout=b"", stderr=line.encode())):
+                            return hub["skopeo"](*cmd, **kwargs)
+                    return self.transport(*cmd, **kwargs)
+
+                if allowed:
+                    receipt = hub["publish"](self.path, self.env, transport, expected_products=self.products)
+                    self.assertEqual(receipt[1], sha(self.raw))
+                    self.assertEqual(sum(c[0] == "copy" and "--src-no-creds" not in c for c in self.calls), 1)
+                    self.assertEqual(sum(c[0] == "copy" and "--src-no-creds" in c for c in self.calls), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "skopeo list-tags failed"):
+                        hub["publish"](self.path, self.env, transport, expected_products=self.products)
+                    self.assertFalse(any(c[0] == "copy" for c in self.calls))
+
     def test_copy_once_then_read_back_tag_and_both_children(self):
         self.assertEqual(self.publish(), (hashlib.sha256(("docker.io/org/happy@" + sha(self.raw)).encode()).hexdigest(), sha(self.raw)))
         self.assertEqual([c[0] for c in self.calls], ["inspect", "login", "list-tags", "copy",

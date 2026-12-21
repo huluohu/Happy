@@ -1,0 +1,119 @@
+name: Publish initial Docker Hub image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/docker-first-release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: happy-first-docker-v0.1.3
+  cancel-in-progress: false
+
+env:
+  VERSION: v0.1.3
+  NATIVE_SHA: 479caea8b14fc81d9cd80da6b883cd15f5648c7f
+  HUB_REPOSITORY: fooololo/happy
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' &&
+      !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.package.outputs.digest }}
+      products: ${{ steps.package.outputs.products_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 479caea8b14fc81d9cd80da6b883cd15f5648c7f
+          path: release-source
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: release-source/.go-version
+          cache: false
+      - name: Retrieve the two original artifacts from the exact verified native build
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C release-source rev-parse HEAD)" = "$NATIVE_SHA"
+          python3 -IBS scripts/test-select-docker-release-source.py
+          python3 -IBS scripts/test-publish-docker-followup.py
+          REQUIRE_SKOPEO=1 python3 -IBS scripts/test-docker-hub.py
+          selection=$(python3 -IBS scripts/select-docker-release-source.py \
+            --run 50728743425 --commit "$NATIVE_SHA" --tag "$VERSION" --stage "$RUNNER_TEMP/native-cohort")
+          seal=$(jq -er '.native_seal | select(test("^[a-f0-9]{64}$"))' <<< "$selection")
+          printf 'seal=%s\n' "$seal" >> "$GITHUB_OUTPUT"
+      - name: Build dual architecture from the original certified native pair
+        id: package
+        working-directory: release-source
+        env:
+          NATIVE_SEAL: ${{ steps.native.outputs.seal }}
+        run: |
+          docker buildx create --name happy-oci --driver docker-container
+          PUBLISH=false GITHUB_SHA="$NATIVE_SHA" python3 -IBS scripts/build-release-native-oci.py \
+            --version "$VERSION" --seal "$NATIVE_SEAL" \
+            --desktop "$RUNNER_TEMP/native-cohort/desktop" --detached "$RUNNER_TEMP/native-cohort/evidence"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: upload
+        with:
+          name: happy-docker-followup-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/happy.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    environment: happy-release
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
+      OCI_ARTIFACT_ID: ${{ needs.build.outputs.id }}
+      INDEX_DIGEST: ${{ needs.build.outputs.digest }}
+      NATIVE_PRODUCT_PINS: ${{ needs.build.outputs.products }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch only this run's verified OCI image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.build.outputs.id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Verify the prepared image independently of Docker Hub credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IBS scripts/publish-docker-followup.py verify
+      - name: Push and read both platforms anonymously
+        id: readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 -IBS scripts/publish-docker-followup.py publish

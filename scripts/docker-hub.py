@@ -64,8 +64,21 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+class RegistryRepositoryNotFound(ValueError):
+    pass
+
+
 def skopeo(*args, stdin=b""):
     result = subprocess.run(["skopeo", *args], input=stdin, capture_output=True, timeout=900)
+    # containers/image wraps the Distribution NAME_UNKNOWN error with this
+    # operation-specific prefix. An HTTP status or free-text fragment alone
+    # must not turn an authorization, proxy or transport failure into a write.
+    if (result.returncode == 1 and args[0] == "list-tags" and not result.stdout
+            and re.fullmatch(
+                rb'time="[^"\r\n]+" level=fatal msg="Error listing repository tags: '
+                rb'fetching tags list: name unknown(?:: [^"\\\r\n]+)?"\n?',
+                result.stderr)):
+        raise RegistryRepositoryNotFound("Docker Hub repository is not yet present")
     need(result.returncode == 0, "skopeo " + args[0] + " failed; check repository access and registry state")
     return result.stdout
 
@@ -290,6 +303,12 @@ def snapshot_publish_input(source, directory):
 def publish(path, env, run=skopeo, *, expected_products=None):
     image = validate(env)
     need(image, "publication not requested")
+    return publish_verified_plan(path, env, image, run, expected_products=expected_products)
+
+
+def publish_verified_plan(path, env, image, run=skopeo, *, expected_products=None):
+    # Callers first verify their own trusted release trigger and intended
+    # target. This common transport still verifies the exact OCI and readback.
     username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
     need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
     repo = "docker://" + image.split(":")[0]
@@ -301,7 +320,13 @@ def publish(path, env, run=skopeo, *, expected_products=None):
         need(stamp == publish_input_stamp(snapshot.lstat()), "Private OCI publication input changed")
         auth = ("--authfile", str(Path(tmp) / "auth.json"))
         run("login", *auth, "--username", username, "--password-stdin", "docker.io", stdin=token.encode())
-        tags = json.loads(run("list-tags", *auth, repo))["Tags"]
+        try:
+            tags = json.loads(run("list-tags", *auth, repo))["Tags"]
+        except RegistryRepositoryNotFound:
+            # A first authorized push can create a missing repository with
+            # the namespace's default visibility. Public readback below is
+            # still required; this step never edits repository visibility.
+            tags = []
         need(isinstance(tags, list) and all(isinstance(tag, str) for tag in tags), "cannot confirm existing tags")
         # An identical retry may read back the existing tag, never replace it.
         if env["VERSION"] not in tags:
