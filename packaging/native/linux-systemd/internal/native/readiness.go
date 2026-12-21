@@ -35,7 +35,10 @@ func validTuple(v ProcessTuple, r Release, o Owner) bool {
 	return v.PID > 0 && v.StartTime > 0 && v.ExeInode > 0 && v.ExeSHA256 == r.BinarySHA256 && v.UID == o.UID && v.GID == o.GID && v.ControlGroup == "/system.slice/happy.service" && v.DataPath == ProductionPaths().Data && v.NetNamespaceInode > 0 && v.ListenAddress == managementAddress && v.ListenSocketInode > 0 && v.OwnedByMainPID
 }
 func observeReadiness(ctx context.Context, r Release, o Owner, observe func(context.Context) (ProcessTuple, error), probe func(context.Context) error, pause func(context.Context, time.Duration) error) (ProcessHealth, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// Two samples each verify executable and listener ownership before and
+	// after the product probe. Give all four observations a bounded window on
+	// slow hosts without relaxing process identity or overriding caller cancellation.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var first, last, process, attributed ProcessTuple
 	successes := 0
