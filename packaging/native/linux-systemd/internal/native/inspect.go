@@ -23,7 +23,7 @@ func AdmitInspection(r Inspection, mode Admission) error {
 }
 
 func admitInspectionForSchemas(r Inspection, mode Admission, schemas []int) error {
-	if mode != RestartAdmission && mode != UpgradeAdmission {
+	if mode != RestartAdmission && mode != UpgradeAdmission && mode != forwardUpgradeAdmission {
 		return errors.New("admission_mode_invalid")
 	}
 	s := r.Source
@@ -66,7 +66,7 @@ func admitInspectionForSchemas(r Inspection, mode Admission, schemas []int) erro
 	if (s.UnresolvedJobs > 0) != seen["unresolved_jobs"] {
 		return errors.New("inspection_jobs_mismatch")
 	}
-	if mode == UpgradeAdmission && s.UnresolvedJobs > 0 {
+	if (mode == UpgradeAdmission || mode == forwardUpgradeAdmission) && s.UnresolvedJobs > 0 {
 		return errUpgradeUnresolvedJobs
 	}
 	return nil
@@ -82,11 +82,13 @@ func AdmitReleaseInspection(release Release, report Inspection, mode Admission) 
 	}
 	schemas := current19Schemas
 	if release.Manifest.AdapterABI == 2 {
-		if mode != RestartAdmission || report.restartBinding == "" || report.restartBinding != restartBinding(release, report) {
+		allowed := mode == RestartAdmission ||
+			(mode == forwardUpgradeAdmission && release.Manifest.CLIProfile == restartCLIV2)
+		if !allowed || report.restartBinding == "" || report.restartBinding != restartBinding(release, report) {
 			return errNativeStateSchemaUnqualified
 		}
 		schemas = restartSchemasV2
-	} else if report.restartBinding != "" {
+	} else if report.restartBinding != "" || mode == forwardUpgradeAdmission {
 		return errNativeStateSchemaUnqualified
 	}
 	if err := admitInspectionForSchemas(report, mode, schemas); err != nil {

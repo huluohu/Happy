@@ -179,6 +179,12 @@ func CheckUpgradeRelation(old Manifest, next *VerifiedBundle) error {
 		}
 		return errors.New("release ID reused for different artifact")
 	}
+	if next.Manifest.Format == restartForwardManifestV2 {
+		if next.forwardEvidence == nil {
+			return errors.New("native_forward_proof_required")
+		}
+		return checkNativeForwardPredecessor(old, next.Manifest, *next.forwardEvidence)
+	}
 	if old.AdapterABI == 2 || next.Manifest.AdapterABI == 2 {
 		return errors.New("native_restart_upgrade_unqualified")
 	}

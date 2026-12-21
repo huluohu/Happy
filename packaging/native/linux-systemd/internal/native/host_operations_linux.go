@@ -566,6 +566,8 @@ func (h *linuxHost) manager(ctx context.Context, action ManagerAction, baidu *ba
 			return verifySelectedUnit(h.active, r, tx.Owner, want)
 		}, func(r Release) error {
 			return h.verifyLoadedDefinition(ctx, r, tx.Owner)
+		}, func() error {
+			return h.verifyRecoveryReloadProof(ctx, tx, a)
 		}); e != nil {
 			return observed, uncertainOutcome(e)
 		}
@@ -573,14 +575,42 @@ func (h *linuxHost) manager(ctx context.Context, action ManagerAction, baidu *ba
 	return observed, nil
 }
 
+func (h *linuxHost) verifyRecoveryReloadProof(ctx context.Context, tx Transaction, before Activation) error {
+	c := h.active
+	bad := errors.New("reload_forward_recovery_unverified")
+	var intent forwardCutoverIntent
+	var gate Activation
+	if err := readRecord(c, forwardCutoverIntentName(tx.ID), &intent); err != nil {
+		return errors.Join(bad, err)
+	}
+	if err := readRecord(c, "activation.json", &gate); err != nil || gate != before {
+		return errors.Join(bad, err)
+	}
+	current, err := h.Observe(ctx)
+	if err != nil {
+		return err
+	}
+	if err := verifyForwardExchangeBlocked(intent, c.ownership, tx, gate, current); err != nil {
+		return errors.Join(bad, err)
+	}
+	if err := validateOwnedUnit(current.Unit); err != nil {
+		return errors.Join(bad, err)
+	}
+	// The explicit caller independently verifies the active restored
+	// inventory before and after this reload. Also bind this dispatch to
+	// the actual exchanged layout and preserved failed tree.
+	return h.verifyRetainedForwardRecovery(ctx, c, intent)
+}
+
 // Verify the unit that the reload is meant to load, without publishing a
 // selection. In an upgrade's selection_intent, the on-disk unit already
 // targets the new release, while the verified receipt and blocked activation
 // still deliberately bind the old release.
-func verifyManagerReloadSelection(tx Transaction, a Activation, installID string, verify func(ReleaseIdentity) (Release, error), checkStaged func(Release, string) error, checkLoaded func(Release) error) error {
+func verifyManagerReloadSelection(tx Transaction, a Activation, installID string, verify func(ReleaseIdentity) (Release, error), checkStaged func(Release, string) error, checkLoaded func(Release) error, verifyRecovery func() error) error {
 	want := tx.SelectedRelease
-	checkingStaged := tx.Phase == "selection_intent"
-	if checkingStaged {
+	stagedHash := ""
+	switch tx.Phase {
+	case "selection_intent":
 		if tx.Operation != "upgrade" || tx.TerminalStatus != "" || tx.CandidateMayHaveRun ||
 			tx.GateState != "blocked" || a.State != "blocked" || !matchingActivation(a, tx, installID) ||
 			tx.SelectedRelease != tx.OldRelease || tx.OldRelease == tx.NewRelease ||
@@ -589,14 +619,26 @@ func verifyManagerReloadSelection(tx Transaction, a Activation, installID string
 			tx.BackupReceipt != path.Join("backups", tx.ID, "verified.json") {
 			return errors.New("reload_selection_unverified")
 		}
-		want = tx.NewRelease
+		want, stagedHash = tx.NewRelease, tx.NewUnitSHA256
+	case forwardRecoveryExchangePhase:
+		if tx.Operation != "upgrade" || tx.TerminalStatus != "" || !tx.CandidateMayHaveRun ||
+			tx.GateState != "blocked" || a.State != "blocked" || !matchingActivation(a, tx, installID) ||
+			tx.SelectedRelease != tx.NewRelease || tx.OldRelease == tx.NewRelease ||
+			tx.OldUnitSHA256 == tx.NewUnitSHA256 || !hashPattern.MatchString(tx.OldUnitSHA256) ||
+			verifyRecovery == nil {
+			return errors.New("reload_forward_recovery_unverified")
+		}
+		if err := verifyRecovery(); err != nil {
+			return err
+		}
+		want, stagedHash = tx.OldRelease, tx.OldUnitSHA256
 	}
 	r, err := verify(want)
 	if err != nil {
 		return err
 	}
-	if checkingStaged {
-		if err := checkStaged(r, tx.NewUnitSHA256); err != nil {
+	if stagedHash != "" {
+		if err := checkStaged(r, stagedHash); err != nil {
 			return err
 		}
 	}

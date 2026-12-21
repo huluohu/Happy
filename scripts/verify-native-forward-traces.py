@@ -1,4 +1,4 @@
-"""Read back the eight reviewed ABI1 forward cases on a receiving Linux host.
+"""Read back the pinned ABI1 or explicitly requested ABI2 forward cases.
 
 Use python3 -IBS scripts/verify-native-forward-traces.py with absolute paths
 to --previous (the prior manifest.json) and --bundle (the forward tar.gz).
@@ -29,6 +29,7 @@ import zlib
 
 receiver = runpy.run_path(str(Path(__file__).with_name("receive-native-helper.py")))
 forward = runpy.run_path(str(Path(__file__).with_name("build-native-forward-v1.py")))
+forward2 = runpy.run_path(str(Path(__file__).with_name("build-native-forward-v2.py")))
 check = receiver["check"]
 need = receiver["need"]
 
@@ -54,6 +55,65 @@ def subject(doc, arch, release, sequence):
                 binarySHA256=product, cliProfile=doc["cliProfile"])
 
 
+def subject_v2(doc, arch, release, sequence, *, incoming):
+    formats = {"happy-native-linux-forward-v2"} if incoming else forward2["PREDECESSOR_FORMATS"]
+    need(doc["format"] in formats and doc["cliProfile"] == "happy-native-restart-v2"
+         and type(doc["adapterABI"]) is int and doc["adapterABI"] == 2
+         and doc["arch"] == arch and doc["os"] == "linux" and doc["cgoEnabled"] is False
+         and doc["isa"] == ("v1" if arch == "amd64" else "v8.0")
+         and re.fullmatch(r"go[0-9]+\.[0-9]+(\.[0-9]+)?", doc["goVersion"])
+         and type(doc["stateWriteCeiling"]) is int and doc["stateWriteCeiling"] == 36
+         and all(type(x) is int for x in doc["stateReadSchemas"])
+         and doc["stateReadSchemas"] == [*range(1,13), *range(16,29), *range(31,37)]
+         and all(check["REV"].fullmatch(doc[k]) for k in ("sourceCommit","sourceTree"))
+         and doc["releaseId"] == release and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", release)
+         and ".." not in release and type(doc["releaseSequence"]) is int
+         and doc["releaseSequence"] == sequence and 0 < sequence < 1 << 53,
+         "ABI2 identity differs")
+    if doc["format"] == "happy-native-linux-forward-v2":
+        need(release == "forward-v2-"+doc["sourceCommit"] and type(doc["upgradeFrom"]) is list
+             and len(doc["upgradeFrom"]) == 1, "forward identity differs")
+    else:
+        need(doc["upgradeFrom"] == [], "fresh predecessor relation differs")
+    rows = check["unique"]([(row["path"],row) for row in doc["files"]])
+    for name in ("happy", "happy-native"):
+        row = rows[name]
+        need(check["H"].fullmatch(row["sha256"]) and type(row["mode"]) is int
+             and row["mode"] == 0o755, "expected verified ABI2 binary entry")
+    return dict(binarySHA256=rows["happy"]["sha256"], cliProfile=doc["cliProfile"],
+                helperSHA256=rows["happy-native"]["sha256"], sourceCommit=doc["sourceCommit"],
+                sourceTree=doc["sourceTree"])
+
+
+def encode_evidence(proof):
+    # Go encoding/json uses field order and HTML/line-separator escaping.
+    text = json.dumps(proof, ensure_ascii=False, separators=(",",":"), allow_nan=False)
+    for ch in "<>&\u2028\u2029":
+        text = text.replace(ch, "\\u%04x" % ord(ch))
+    return text.encode()
+
+
+def references_v2(raw, old, new, args):
+    proof = check["obj"](raw)
+    execution = proof["execution"]
+    runner, kernel = execution["runner"], execution["kernel"]
+    need(all(isinstance(x,str) and 0 < len(x.encode()) <= 256
+             and not re.search(r"[\x00-\x1f\x7f]", x) for x in (runner,kernel))
+         and check["REV"].fullmatch(proof["fixtureSourceTree"]), "execution identity differs")
+    cases = [dict(name=c["name"], result="pass", traceSHA256=c["traceSHA256"]) for c in proof["cases"]]
+    need(sorted(c["name"] for c in cases) == sorted(forward2["CASES"])
+         and all(check["H"].fullmatch(c["traceSHA256"]) for c in cases)
+         and len({c["traceSHA256"] for c in cases}) == len(cases), "ABI2 case roster differs")
+    canonical = dict(arch=args.arch, candidate=new, candidateReleaseId=args.release_id, cases=cases,
+                     execution=dict(runner=runner,os="linux",kernel=kernel,arch=args.arch),
+                     executionKind="actual-binaries", fixtureSourceTree=proof["fixtureSourceTree"],
+                     fixtureSuite="native-forward-v2", format="happy-native-forward-evidence-v2",
+                     old=old, oldManifestSHA256=args.previous_sha256, oldReleaseId=args.previous_id,
+                     os="linux", verdict="pass")
+    need(encode_evidence(canonical) == raw, "ABI2 compatibility evidence differs")
+    return {"compatibility/traces/"+c["traceSHA256"]+".log":c["traceSHA256"] for c in cases}
+
+
 def references(raw, old, new, arch):
     proof = check["obj"](raw)
     execution = proof["execution"]
@@ -68,16 +128,14 @@ def references(raw, old, new, arch):
                      fixtureSuite="native-forward-v1",fixtureSourceTree=proof["fixtureSourceTree"],
                      executionKind="actual-binaries",execution=dict(runner=runner,os="linux",kernel=kernel,arch=arch),
                      cases=cases,verdict="pass")
-    # Match encoding/json's declared field order, HTML and line-separator escapes.
-    text = json.dumps(canonical,ensure_ascii=False,separators=(",",":"))
-    for ch in "<>&\u2028\u2029":
-        text = text.replace(ch, "\\u%04x"%ord(ch))
-    need(text.encode() == raw, "noncanonical or mismatched compatibility evidence")
+    need(encode_evidence(canonical) == raw, "noncanonical or mismatched compatibility evidence")
     return {"compatibility/traces/"+c["traceSHA256"]+".log":c["traceSHA256"] for c in cases}
 
 
 def verify(args):
-    need(re.fullmatch(r"forward-v1-[0-9a-f]{48}",args.release_id)
+    abi2 = getattr(args, "abi2", False)
+    prefix = r"forward-v2-[0-9a-f]{40}" if abi2 else r"forward-v1-[0-9a-f]{48}"
+    need(re.fullmatch(prefix,args.release_id)
          and args.previous_id != args.release_id, "forward release required")
     with ExitStack() as stack:
         paths = (args.previous,args.bundle)
@@ -88,8 +146,10 @@ def verify(args):
         previous = before.read((256 << 10)+1)
         need(len(previous) <= 256 << 10 and sha256(previous).hexdigest()==args.previous_sha256,
              "different predecessor")
-        old = subject(check["obj"](previous),args.arch,args.previous_id,args.sequence-1)
-        receiver["read_helper"](stream,args.arch,args.bundle_sha256,args.helper_sha256)
+        previous_doc = check["obj"](previous)
+        old = (subject_v2(previous_doc,args.arch,args.previous_id,args.sequence-1,incoming=False)
+               if abi2 else subject(previous_doc,args.arch,args.previous_id,args.sequence-1))
+        receiver["read_helper"](stream,args.arch,args.bundle_sha256,args.helper_sha256,forward_v2=abi2)
         stream.seek(0)
         with tarfile.open(fileobj=stream,mode="r:gz",tarinfo=receiver["Regular"]) as archive:
             def member(name,pin,limit):
@@ -100,14 +160,16 @@ def verify(args):
                 return data
 
             doc = check["obj"](member("manifest.json",args.manifest_sha256,256 << 10))
-            new = subject(doc,args.arch,args.release_id,args.sequence)
+            new = (subject_v2(doc,args.arch,args.release_id,args.sequence,incoming=True)
+                   if abi2 else subject(doc,args.arch,args.release_id,args.sequence))
+            ceiling = 36 if abi2 else 19
             need(old["sourceCommit"] != new["sourceCommit"] and old["binarySHA256"] != new["binarySHA256"]
-                 and doc["stateWriteCeiling"] == 19 and doc["upgradeFrom"] == [dict(
+                 and doc["stateWriteCeiling"] == ceiling and doc["upgradeFrom"] == [dict(
                      releaseId=args.previous_id,binarySHA256=old["binarySHA256"],
                      compatibilityEvidenceSHA256=args.evidence_sha256)], "different forward relation")
             evidence = "compatibility/"+old["binarySHA256"]+"/"+new["binarySHA256"]+".json"
             raw = member(evidence,args.evidence_sha256,128 << 10)
-            wanted = references(raw,old,new,args.arch)
+            wanted = references_v2(raw,old,new,args) if abi2 else references(raw,old,new,args.arch)
             wanted[evidence] = args.evidence_sha256
             rows = {row["path"]:row for row in doc["files"] if row["path"].startswith("compatibility/")}
             need(rows.keys()==wanted.keys(), "unexpected compatibility members")
@@ -130,8 +192,9 @@ def verify(args):
         if getattr(args, "stage_helper_directory", None) is not None:
             selected = argparse.Namespace(bundle=args.bundle, arch=args.arch, bundle_sha256=args.bundle_sha256,
                                           helper_sha256=args.helper_sha256, directory=args.stage_helper_directory)
-            extra["stagedHelper"] = receiver["receive"](selected, review_guard=unchanged)
-    return dict(status="abi1-forward-traces-read-back",cases=len(forward["CASES"]),
+            extra["stagedHelper"] = receiver["receive"](selected, review_guard=unchanged, forward_v2=abi2)
+    return dict(status="abi2-forward-traces-read-back" if abi2 else "abi1-forward-traces-read-back",
+                cases=len((forward2 if abi2 else forward)["CASES"]),
                 architecture=args.arch,releaseId=args.release_id,releaseSequence=args.sequence,
                 archiveSHA256=args.bundle_sha256,compatibilityEvidenceSHA256=args.evidence_sha256,
                 ancestryVerified=False,runtimeVerified=False,upgradeAuthorized=False, **extra)
@@ -143,6 +206,7 @@ def main():
         parser.add_argument("--"+name,required=True,action=receiver["Once"],**kwargs)
     parser.add_argument("--stage-helper-directory", type=Path, action=receiver["Once"],
                         help="stage only the pinned helper in an existing empty private 0700 directory")
+    parser.add_argument("--abi2", action="store_true", help="explicitly select the plain HTTP ABI2 forward profile")
     option("arch",choices=("amd64","arm64"))
     option("previous",type=Path)
     option("bundle",type=Path)

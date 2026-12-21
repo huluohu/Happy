@@ -55,7 +55,7 @@ func parseCommand(args []string) (command, error) {
 		f.BoolVar(&c.EnableAtBoot, "enable-at-boot", false, "")
 	case "upgrade", "review-first-owner":
 		bundle()
-	case "reconcile":
+	case "reconcile", "check-upgrade-backup":
 		f.StringVar(&c.TransactionID, "transaction", "", "")
 	case "baidu-review-signing-input":
 	case "pack-baidu-readonly-review":
@@ -152,7 +152,7 @@ func parseCommand(args []string) (command, error) {
 		if c.Bundle == "" || c.Pin == "" {
 			return c, bad
 		}
-	case "reconcile":
+	case "reconcile", "check-upgrade-backup":
 		if !validCLIIdentifier(c.TransactionID) {
 			return c, bad
 		}
@@ -161,7 +161,7 @@ func parseCommand(args []string) (command, error) {
 			return c, bad
 		}
 		switch native.SettlementAction(c.Action) {
-		case native.FinishInstall, native.FinishUninstall, native.RestoreOldSelection, native.CompleteReady, native.StopSelected, native.StartSelected, native.LeaveStopped:
+		case native.FinishInstall, native.FinishUninstall, native.RestoreOldSelection, native.RestoreVerifiedApplication, native.CompleteReady, native.StopSelected, native.StartSelected, native.LeaveStopped:
 		default:
 			return c, bad
 		}
@@ -374,6 +374,8 @@ func runWithInput(args []string, input io.Reader, out io.Writer) int {
 		result, e = native.Upgrade(ctx, h, verified)
 	case "reconcile":
 		result, e = native.Reconcile(ctx, h, c.TransactionID)
+	case "check-upgrade-backup":
+		result, e = native.CheckForwardUpgradeBackup(ctx, h, c.TransactionID)
 	case "settle":
 		result, e = native.Settle(ctx, h, native.SettleRequest{TransactionID: c.TransactionID, Action: native.SettlementAction(c.Action), Bundle: verified})
 	case "install":

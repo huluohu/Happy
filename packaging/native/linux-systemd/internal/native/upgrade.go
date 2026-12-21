@@ -113,12 +113,17 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 	if e = writeRecord(c, "transaction.json", tx); e != nil {
 		return out, e
 	}
-	for _, r := range []Release{old, next} {
+	mode := UpgradeAdmission
+	if next.Manifest.Format == restartForwardManifestV2 {
+		mode = forwardUpgradeAdmission
+	}
+	var previousInspection Inspection
+	for i, r := range []Release{old, next} {
 		inspected, e := h.InspectAsService(ctx, r, tx.Owner)
 		if e != nil {
 			return out, e
 		}
-		if e = AdmitReleaseInspection(r, inspected, UpgradeAdmission); e != nil {
+		if e = AdmitReleaseInspection(r, inspected, mode); e != nil {
 			if errors.Is(e, errNativeStateSchemaUnqualified) {
 				out.Code = errNativeStateSchemaUnqualified.Error()
 			}
@@ -140,6 +145,16 @@ func Upgrade(ctx context.Context, h ControllerHost, b *VerifiedBundle) (out Outc
 				}
 			}
 			return out, e
+		}
+		if mode == forwardUpgradeAdmission {
+			// Use the binding for admission, not for comparing reads from
+			// two intentionally different verified descriptors.
+			inspected.restartBinding = ""
+			if i > 0 && !reflect.DeepEqual(previousInspection, inspected) {
+				out.Code = "native_forward_cold_inspection_mismatch"
+				return out, errors.New(out.Code)
+			}
+			previousInspection = inspected
 		}
 	}
 	mediaRefused := func(err error) {
@@ -349,6 +364,9 @@ func upgradeSchemaObservationCode(err error) string {
 	if errors.Is(err, errNativeStateSchemaUnqualified) {
 		return errNativeStateSchemaUnqualified.Error()
 	}
+	if errors.Is(err, errUpgradeUnresolvedJobs) {
+		return errUpgradeUnresolvedJobs.Error()
+	}
 	return errUpgradeSchemaObservationUnknown.Error()
 }
 
@@ -366,15 +384,43 @@ func requireUpgradeSchemaObservation(ctx context.Context, h ControllerHost, old,
 	if err != nil {
 		return errUpgradeSchemaObservationUnknown
 	}
-	err = AdmitReleaseInspection(old, seen, RestartAdmission)
-	if err == nil {
-		err = AdmitReleaseInspection(next, seen, RestartAdmission)
+	mode := RestartAdmission
+	if next.Manifest.Format == restartForwardManifestV2 {
+		mode = forwardUpgradeAdmission
 	}
-	if errors.Is(err, errNativeStateSchemaUnqualified) {
+	err = AdmitReleaseInspection(old, seen, mode)
+	if err == nil {
+		// The running release's descriptor is the only pre-stop observation.
+		// Check the candidate's declared ceiling and reader set, but do not
+		// treat an old observation as proof from the candidate's executable.
+		// Upgrade still obtains separate, release-bound reports while stopped.
+		if old.Manifest.CLIProfile == restartCLIV2 && next.Manifest.CLIProfile == restartCLIV2 {
+			err = admitNativeRestartCandidateSchema(next, seen.Source.Schema)
+		} else {
+			err = AdmitReleaseInspection(next, seen, RestartAdmission)
+		}
+	}
+	if errors.Is(err, errNativeStateSchemaUnqualified) || errors.Is(err, errUpgradeUnresolvedJobs) {
 		return err
 	}
 	if err != nil {
 		return errUpgradeSchemaObservationUnknown
 	}
 	return nil
+}
+
+func admitNativeRestartCandidateSchema(next Release, schema int) error {
+	if err := validateRelease(next); err != nil {
+		return err
+	}
+	if next.Manifest.AdapterABI != 2 || next.Manifest.CLIProfile != restartCLIV2 ||
+		schema > next.Manifest.StateWriteCeiling {
+		return errNativeStateSchemaUnqualified
+	}
+	for _, known := range next.Manifest.StateReadSchemas {
+		if schema == known {
+			return nil
+		}
+	}
+	return errNativeStateSchemaUnqualified
 }

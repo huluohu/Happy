@@ -106,6 +106,10 @@ func Preflight(ctx context.Context, h ControllerHost, operation string, req Inst
 		return o, errors.New("invalid_preflight_operation")
 	}
 	if req.Bundle != nil {
+		if req.Bundle.Manifest.Format == restartForwardManifestV2 {
+			o.Code = "native_forward_requires_upgrade"
+			return o, errors.New(o.Code)
+		}
 		if e := req.Bundle.validateLifecycleIdentity(); errors.Is(e, errNativeMCPOffContentOnlyCandidate) {
 			o.Code = errNativeMCPOffContentOnlyCandidate.Error()
 			return o, e
@@ -129,6 +133,10 @@ func Install(ctx context.Context, h ControllerHost, req InstallRequest) (out Out
 			return installRetained(ctx, h, req)
 		}
 		return out, errors.New("verified_bundle_required")
+	}
+	if req.Bundle.Manifest.Format == restartForwardManifestV2 {
+		out.Code = "native_forward_requires_upgrade"
+		return out, errors.New(out.Code)
 	}
 	if e := req.Bundle.validateLifecycleIdentity(); e != nil {
 		if errors.Is(e, errNativeMCPOffContentOnlyCandidate) {

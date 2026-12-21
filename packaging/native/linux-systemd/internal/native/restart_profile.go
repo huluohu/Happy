@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	restartInventoryV2 = "happy-native-restart-inventory-v2"
-	restartManifestV2  = "happy-native-linux-v2"
-	restartCLIV2       = "happy-native-restart-v2"
+	restartInventoryV2        = "happy-native-restart-inventory-v2"
+	restartForwardInventoryV2 = "happy-native-forward-inventory-v2"
+	restartManifestV2         = "happy-native-linux-v2"
+	restartForwardManifestV2  = "happy-native-linux-forward-v2"
+	restartCLIV2              = "happy-native-restart-v2"
 )
 
 // Separate from the application's own supportedStateSchema. Both the selected

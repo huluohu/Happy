@@ -43,6 +43,10 @@ func hashFile(f *os.File, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 func inventory(fs fsAccess, root string, owner Owner) (TreeInventory, error) {
+	return inventoryWithPrivateOwnerTransfer(fs, root, owner, false)
+}
+
+func inventoryWithPrivateOwnerTransfer(fs fsAccess, root string, owner Owner, allowRoot bool) (TreeInventory, error) {
 	out := TreeInventory{Entries: []TreeEntry{}}
 	base, e := fs.Stat(root)
 	if e != nil {
@@ -65,7 +69,11 @@ func inventory(fs fsAccess, root string, owner Owner) (TreeInventory, error) {
 		if s.Kind == "directory" {
 			mode = 0700
 		}
-		if e = validateObject(s, owner.UID, owner.GID, mode, s.Kind, base.Device, false); e != nil {
+		expect := owner
+		if allowRoot && s.UID == 0 && s.GID == 0 {
+			expect = Owner{}
+		}
+		if e = validateObject(s, expect.UID, expect.GID, mode, s.Kind, base.Device, false); e != nil {
 			return e
 		}
 		if s.Kind != "directory" && s.Kind != "file" {

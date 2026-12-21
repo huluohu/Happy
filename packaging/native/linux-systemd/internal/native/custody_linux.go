@@ -16,9 +16,10 @@ import (
 // All target traversal starts at /, uses O_NOFOLLOW for every component, and
 // checks each opened descriptor. No pathname canonicalization or shell exists.
 type linuxFS struct {
-	paths   Paths
-	owner   Owner
-	anchors map[string]ObjectIdentity
+	paths                   Paths
+	owner                   Owner
+	anchors                 map[string]ObjectIdentity
+	privateRecoveryTransfer string
 }
 
 func linuxIdentity(fd int) (ObjectIdentity, error) {
@@ -99,6 +100,9 @@ func (f *linuxFS) validate(fd int, name string, dev, mount uint64) (ObjectIdenti
 	if name == f.paths.Data || strings.HasPrefix(name, f.paths.Data+"/") {
 		uid = f.owner.UID
 		gid = f.owner.GID
+		if f.privateRecoveryTransfer == f.paths.Data && s.UID == 0 && s.GID == 0 {
+			uid, gid = 0, 0
+		}
 		mode = 0600
 		if s.Kind == "directory" {
 			mode = 0700
@@ -126,6 +130,10 @@ func validAbsolute(n string) bool {
 	return strings.HasPrefix(n, "/") && path.Clean(n) == n && !strings.ContainsRune(n, 0) && !strings.Contains(n, "\\")
 }
 func (f *linuxFS) open(n string) (int, ObjectIdentity, error) {
+	if f.privateRecoveryTransfer != "" && n != f.privateRecoveryTransfer &&
+		!strings.HasPrefix(n, f.privateRecoveryTransfer+"/") {
+		return -1, ObjectIdentity{}, errors.New("outside_forward_recovery_stage")
+	}
 	if !validAbsolute(n) {
 		return -1, ObjectIdentity{}, errors.New("unsafe_absolute_path")
 	}

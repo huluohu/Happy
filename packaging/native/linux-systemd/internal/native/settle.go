@@ -17,6 +17,12 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if req.Action == FinishUninstall {
 		return settleUninstall(ctx, h, req)
 	}
+	if req.Action == RestoreVerifiedApplication {
+		if req.Bundle != nil {
+			return out, errors.New("unexpected_settlement_bundle")
+		}
+		return settleForwardRecovery(ctx, h, req.TransactionID)
+	}
 	if req.Action != FinishInstall && req.Bundle != nil {
 		return out, errors.New("unexpected_settlement_bundle")
 	}
@@ -40,6 +46,9 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	}
 	if e = validateTransaction(before, owner); e != nil {
 		return out, e
+	}
+	if before.Phase == forwardRecoveryExchangePhase {
+		return out, errors.New("explicit_forward_recovery_required")
 	}
 	if archived || before.TerminalStatus != "" {
 		if terminalAction(before) != req.Action {
@@ -82,6 +91,9 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 		return out, e
 	}
 	tx := ob.tx
+	if tx.Phase == forwardRecoveryExchangePhase {
+		return out, errors.New("explicit_forward_recovery_required")
+	}
 	if tx.TerminalStatus != "" {
 		if terminalAction(tx) != req.Action {
 			return out, errors.New("terminal_action_mismatch")
@@ -124,8 +136,14 @@ func Settle(ctx context.Context, h ControllerHost, req SettleRequest) (out Outco
 	if tx.Operation == "install" || tx.Operation == "uninstall" {
 		return out, errors.New("settlement_action_not_applicable")
 	}
-	if tx.Operation == "upgrade" && ob.release.Manifest.AdapterABI == 2 {
-		return out, errors.New("native_restart_upgrade_unqualified")
+	if tx.Operation == "upgrade" && ob.release.Manifest.AdapterABI == 2 && req.Action != RestoreOldSelection {
+		old, e := c.VerifyRelease(tx.OldRelease)
+		if e != nil {
+			return out, e
+		}
+		if e := verifyPendingForwardRelation(c, tx, old); e != nil {
+			return out, e
+		}
 	}
 	if req.Action == RestoreOldSelection {
 		if !ob.selectedReceiptMatches() {
@@ -313,7 +331,9 @@ func restoreOldSelection(ctx context.Context, h ControllerHost, c Custody, ob tr
 		return out, e
 	}
 	if old.Manifest.AdapterABI == 2 {
-		return out, errors.New("native_restart_upgrade_unqualified")
+		if e := verifyForwardRecoveryRelation(c, tx, old); e != nil {
+			return out, e
+		}
 	}
 	raw, e := c.ReadUnit()
 	if e != nil {

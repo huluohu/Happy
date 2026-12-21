@@ -32,10 +32,13 @@ func verifySelectionReceiptGap(v OwnedReader, ob transactionObservation) error {
 	tx, r, gate := ob.tx, ob.receipt, ob.gate
 	bad := errors.New("unverified_selection_receipt_gap")
 	if tx.Operation != "upgrade" || tx.CandidateMayHaveRun || tx.SelectedRelease != tx.OldRelease ||
-		r.Release != tx.NewRelease || r.UnitSHA256 != tx.NewUnitSHA256 || ob.release.Manifest.AdapterABI == 2 ||
+		r.Release != tx.NewRelease || r.UnitSHA256 != tx.NewUnitSHA256 ||
 		gate.TransactionID != tx.ID || gate.CandidateMayHaveRun || !oneOf(gate.State, "blocked", "selected") ||
 		validateStoppedObservation(ob.snapshot) != nil || len(tx.Attempts) >= 16 ||
 		!hashPattern.MatchString(tx.StoppedInventorySHA256) || tx.BackupReceipt != path.Join("backups", tx.ID, "verified.json") {
+		return bad
+	}
+	if ob.release.Manifest.AdapterABI == 2 && verifyForwardRecoveryRelation(v, tx, ob.release) != nil {
 		return bad
 	}
 	raw, err := v.ReadUnit()
@@ -148,6 +151,36 @@ func observeTransaction(ctx context.Context, h ControllerHost, v OwnedReader, id
 	}
 	return ob, nil
 }
+
+// A stopped start-intent may be diagnosed after a different boot. Exposing
+// the explicit action is advice only; settlement still acquires stopped
+// custody and verifies the application backup's complete bytes before writing.
+func forwardRecoveryAdviceReceipt(tx Transaction) string {
+	if tx.Operation != "upgrade" || tx.Phase != "start_intent" || tx.TerminalStatus != "" ||
+		!tx.CandidateMayHaveRun || tx.SelectedRelease != tx.NewRelease ||
+		tx.BackupReceipt != path.Join("backups", tx.ID, "verified.json") ||
+		!hashPattern.MatchString(tx.StoppedInventorySHA256) {
+		return ""
+	}
+	return tx.BackupReceipt
+}
+
+func forwardRecoveryAdviceAvailable(h ControllerHost, ob transactionObservation, first map[string][]byte) bool {
+	name := forwardRecoveryAdviceReceipt(ob.tx)
+	_, supported := h.(managedForwardRecoveryBackend)
+	if name == "" || !supported || ob.release.Manifest.Format != restartForwardManifestV2 ||
+		ob.snapshot.Unit.UnitFileState != "disabled" || validateOwnedUnit(ob.snapshot.Unit) != nil ||
+		validateStoppedObservation(ob.snapshot) != nil ||
+		!matchingActivation(ob.gate, ob.tx, ob.ownership.InstallID) {
+		return false
+	}
+	var backup BackupReceipt
+	raw := first[name]
+	return decodeClosed(raw, transactionLimit, &backup) == nil &&
+		bytes.Equal(raw, mustJSON(backup)) && validateBackupReceipt(backup) == nil &&
+		backup.ID == ob.tx.ID && backup.InventorySHA256 == ob.tx.StoppedInventorySHA256
+}
+
 func snapshotRecords(v OwnedReader, id string) (map[string][]byte, error) {
 	raw := map[string][]byte{}
 	for _, n := range []string{"ownership.json", "transaction.json", "receipt.json", "activation.json", retainedName(id), path.Join("transactions", id+".json")} {
@@ -164,14 +197,25 @@ func snapshotRecords(v OwnedReader, id string) (map[string][]byte, error) {
 	if e != nil {
 		return nil, e
 	}
+	backupReceipt := forwardRecoveryAdviceReceipt(tx)
 	if tx.Operation == "upgrade" && oneOf(tx.Phase, "selection_intent", "restore_selection_intent") {
-		name := path.Join("backups", tx.ID, "verified.json")
+		backupReceipt = path.Join("backups", tx.ID, "verified.json")
+	}
+	if name := backupReceipt; name != "" {
 		b, err := v.ReadRecord(name)
 		if err == nil {
 			raw[name] = b
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
+	}
+	if tx.Phase == forwardRecoveryExchangePhase {
+		name := forwardCutoverIntentName(tx.ID)
+		pin, err := v.ReadRecord(name)
+		if err != nil {
+			return nil, err
+		}
+		raw[name] = pin
 	}
 	removalID := ""
 	if removalTransaction(tx) {
@@ -225,7 +269,22 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 	}
 	v, e := h.ReadOwned(ctx, ProductionPaths(), o)
 	if e != nil {
-		return out, e
+		probe, supported := h.(interface {
+			verifyExchangedRecoveryForReconcile(context.Context, Owner, string) error
+		})
+		if !supported || !errors.Is(e, errOwnedDataReplaced) {
+			return out, e
+		}
+		if e := probe.verifyExchangedRecoveryForReconcile(ctx, o, id); e != nil {
+			return out, uncertainOutcome(e)
+		}
+		final, e := h.Observe(ctx)
+		if e != nil || !reflect.DeepEqual(before, final) {
+			return out, uncertainOutcome(errors.Join(errors.New("observation_changed"), e))
+		}
+		out.TransactionID, out.Status, out.Code = id, "transaction_pending", "explicit_settlement_required"
+		out.AllowedActions = []SettlementAction{RestoreVerifiedApplication}
+		return out, nil
 	}
 	first, e := snapshotRecords(v, id)
 	if e != nil {
@@ -239,6 +298,15 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 	out.Status = "transaction_pending"
 	out.Code = "explicit_settlement_required"
 	out.BootEnabled = ob.snapshot.Unit.UnitFileState == "enabled"
+	if ob.tx.TerminalStatus == "" && ob.tx.Operation == "upgrade" && ob.release.Manifest.AdapterABI == 2 {
+		old, e := v.VerifyRelease(ob.tx.OldRelease)
+		if e != nil {
+			return out, uncertainOutcome(e)
+		}
+		if e := verifyPendingForwardRelation(v, ob.tx, old); e != nil {
+			return out, uncertainOutcome(e)
+		}
+	}
 	var pendingReady ProcessTuple
 	if ob.tx.TerminalStatus != "" {
 		if e = verifyTerminal(ctx, h, v, ob); e != nil {
@@ -254,6 +322,15 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 		if initialCancellationEligible(ob) {
 			out.AllowedActions = append(out.AllowedActions, FinishUninstall)
 		}
+	} else if ob.tx.Phase == forwardRecoveryExchangePhase {
+		var intent forwardCutoverIntent
+		if e = readRecord(v, forwardCutoverIntentName(ob.tx.ID), &intent); e != nil {
+			return out, uncertainOutcome(e)
+		}
+		if e = verifyForwardExchangeBlocked(intent, ob.ownership, ob.tx, ob.gate, ob.snapshot); e != nil {
+			return out, uncertainOutcome(e)
+		}
+		out.AllowedActions = []SettlementAction{RestoreVerifiedApplication}
 	} else if !ob.selectedReceiptMatches() {
 		if e = verifySelectionReceiptGap(v, ob); e != nil {
 			return out, uncertainOutcome(e)
@@ -277,6 +354,9 @@ func Reconcile(ctx context.Context, h ControllerHost, id string) (out Outcome, e
 			}
 			if stopped && !ob.tx.CandidateMayHaveRun && ob.tx.Operation == "upgrade" && ob.tx.StoppedInventorySHA256 != "" {
 				out.AllowedActions = append(out.AllowedActions, RestoreOldSelection)
+			}
+			if stopped && forwardRecoveryAdviceAvailable(h, ob, first) {
+				out.AllowedActions = append(out.AllowedActions, RestoreVerifiedApplication)
 			}
 			if ob.tx.CandidateMayHaveRun || ob.tx.SelectedRelease == ob.tx.OldRelease {
 				pendingReady, _ = observeManagementReady(ctx, h, ob.release, ob.tx.Owner, ob.snapshot.Unit)

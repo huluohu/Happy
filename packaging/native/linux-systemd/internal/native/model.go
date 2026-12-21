@@ -186,13 +186,14 @@ type BackupReceipt struct {
 type SettlementAction string
 
 const (
-	FinishInstall       SettlementAction = "finish-install"
-	FinishUninstall     SettlementAction = "finish-uninstall"
-	RestoreOldSelection SettlementAction = "restore-old-selection"
-	CompleteReady       SettlementAction = "complete-ready"
-	StopSelected        SettlementAction = "stop-selected"
-	StartSelected       SettlementAction = "start-selected"
-	LeaveStopped        SettlementAction = "leave-stopped"
+	FinishInstall              SettlementAction = "finish-install"
+	FinishUninstall            SettlementAction = "finish-uninstall"
+	RestoreOldSelection        SettlementAction = "restore-old-selection"
+	RestoreVerifiedApplication SettlementAction = "restore-verified-application"
+	CompleteReady              SettlementAction = "complete-ready"
+	StopSelected               SettlementAction = "stop-selected"
+	StartSelected              SettlementAction = "start-selected"
+	LeaveStopped               SettlementAction = "leave-stopped"
 )
 
 type Attempt struct {
@@ -227,8 +228,9 @@ type Transaction struct {
 type Admission string
 
 const (
-	RestartAdmission Admission = "restart"
-	UpgradeAdmission Admission = "upgrade"
+	RestartAdmission        Admission = "restart"
+	UpgradeAdmission        Admission = "upgrade"
+	forwardUpgradeAdmission Admission = "forward-upgrade"
 )
 
 type InstallRequest struct {

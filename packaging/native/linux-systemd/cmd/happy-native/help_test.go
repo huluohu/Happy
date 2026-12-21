@@ -29,6 +29,13 @@ func TestCLIHelpOnly(t *testing.T) {
 		if name == "upgrade" && strings.Contains(out.String(), "--service-user") {
 			t.Fatal("upgrade must not suggest changing owner")
 		}
+		if name == "upgrade" && (!strings.Contains(out.String(), "explicit forward bundle") ||
+			!strings.Contains(out.String(), "exact predecessor") || strings.Contains(out.String(), "ABI2 is fresh-install only")) {
+			t.Fatal("upgrade help must distinguish fresh and exact-predecessor forward bundles")
+		}
+		if name == "settle" && !strings.Contains(out.String(), "before the candidate may have run") {
+			t.Fatal("settlement help must not present old selection as a post-start rollback")
+		}
 	}
 	for _, args := range [][]string{{"missing", "--help"}, {"--help", "start"}, {"start", "--help", "--enable-at-boot"}, {"start", "--", "--help"}, {"start", "--enable-at-boot", "--help"}} {
 		var out bytes.Buffer
@@ -117,5 +124,38 @@ func TestCLIEmptySelectionCannotFallBackToFreshOrStaged(t *testing.T) {
 		for _, extra := range [][]string{{"--bundle="}, {"--bundle-sha256", ""}, {"--bundle=", "--bundle-sha256="}} {
 			refuse(append(base, extra...))
 		}
+	}
+}
+
+func TestCheckUpgradeBackupCLIUsesOnlyExactTransaction(t *testing.T) {
+	const name = "check-upgrade-backup"
+	cmd, err := parseCommand([]string{name, "--transaction", "forward-tx"})
+	if err != nil || cmd.Name != name || cmd.TransactionID != "forward-tx" {
+		t.Fatalf("exact transaction request rejected: %+v %v", cmd, err)
+	}
+	for _, args := range [][]string{
+		{name}, {name, "--transaction", ""}, {name, "--transaction", "../foreign"},
+		{name, "--transaction", "a", "--transaction", "b"},
+		{name, "--transaction", "a", "--action", "restore-old-selection"},
+		{name, "--transaction", "a", "--bundle", "unused"},
+	} {
+		if _, err := parseCommand(args); err == nil {
+			t.Fatalf("unexpected input accepted: %q", args)
+		}
+	}
+	var out bytes.Buffer
+	if code := run([]string{name, "--help"}, &out); code != 0 || !strings.Contains(out.String(), "Does not restore") {
+		t.Fatalf("backup check help must communicate its read-only boundary: %s", out.String())
+	}
+}
+
+func TestForwardRestoreActionHasNoStartOrBundleOption(t *testing.T) {
+	cmd, err := parseCommand([]string{"settle", "--transaction", "owned-forward", "--action", "restore-verified-application"})
+	if err != nil || cmd.TransactionID != "owned-forward" || cmd.Action != "restore-verified-application" || cmd.Bundle != "" {
+		t.Fatalf("explicit forward restore not parsed: %+v %v", cmd, err)
+	}
+	if _, err := parseCommand([]string{"settle", "--transaction", "owned-forward", "--action", "restore-verified-application",
+		"--bundle", "alternate", "--bundle-sha256", "wrong"}); err == nil {
+		t.Fatal("forward recovery must use the transaction's verified backup and release, not an alternate bundle")
 	}
 }

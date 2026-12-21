@@ -64,7 +64,7 @@ class Regular(tarfile.TarInfo):
 
 
 def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *,
-                source=None, product_pin=None, release_restart=False):
+                source=None, product_pin=None, release_restart=False, forward_v2=False):
     need(arch in ("amd64", "arm64") and check["H"].fullmatch(archive_pin)
          and check["H"].fullmatch(helper_pin) and archive_pin != helper_pin, "two separate pins required")
     need(hashlib.file_digest(stream, "sha256").hexdigest() == archive_pin, "different archive")
@@ -83,7 +83,13 @@ def read_helper(stream, arch, archive_pin, helper_pin, checker_pin=None, *,
              and doc["os"] == "linux" and doc["arch"] == arch
              and check["REV"].fullmatch(doc["sourceCommit"]) and check["REV"].fullmatch(doc["sourceTree"]),
              "expected matching native Linux manifest")
-        if release_restart:
+        need(not (release_restart and forward_v2), "conflicting native helper profiles")
+        if forward_v2:
+            need(doc["format"] == "happy-native-linux-forward-v2"
+                 and type(doc["adapterABI"]) is int and doc["adapterABI"] == 2
+                 and doc["cliProfile"] == "happy-native-restart-v2",
+                 "expected matching native Linux ABI2 forward manifest")
+        elif release_restart:
             need(source is not None and product_pin is not None, "expected sealed Release inputs")
             go_version = "go" + (Path(__file__).resolve().parents[1] / ".go-version").read_text().strip()
             expected = check["plain_restart_manifest"](doc, source, arch, go_version)
@@ -345,10 +351,12 @@ def attempt_marker(attempt, directory, helper):
     return json.dumps((attempt, inode(directory), inode(helper)), separators=(",", ":")).encode("ascii")
 
 
-def receive(args, *, review_guard=None, attempt=None, existing=False):
+def receive(args, *, review_guard=None, attempt=None, existing=False, forward_v2=False):
     need(sys.platform == "linux" and (existing or hasattr(os, "O_TMPFILE")), "unsupported host")
     need(not existing or (attempt is not None and review_guard is not None
                           and not hasattr(args, "helper_directory")), "exact Release attempt required")
+    need(not forward_v2 or (review_guard is not None and attempt is None and not existing
+                            and not hasattr(args, "helper_directory")), "explicit forward review required")
     with ExitStack() as stack:
         if hasattr(args, "helper_directory"):
             args, source, dest, unchanged = hold_pair(stack, args)
@@ -371,6 +379,8 @@ def receive(args, *, review_guard=None, attempt=None, existing=False):
                  and os.getxattr(staged, RELEASE_ATTEMPT_XATTR) == mark, "not the original staged helper")
         with os.fdopen(os.dup(source), "rb") as stream:
             extra = {k: getattr(args, k) for k in ("source", "product_pin", "release_restart") if hasattr(args, k)}
+            if forward_v2:
+                extra["forward_v2"] = True
             raw = read_helper(stream, args.arch, args.bundle_sha256, args.helper_sha256, **extra)
 
         def recheck():

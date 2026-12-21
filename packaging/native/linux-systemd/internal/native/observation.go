@@ -49,6 +49,9 @@ func (v *ownedReader) VerifyRelease(r ReleaseIdentity) (Release, error) {
 	c := ownedCustody{fs: v.fs, paths: v.paths, owner: v.owner}
 	return c.verifyReleaseIdentity(r)
 }
+
+var errOwnedDataReplaced = errors.New("owned_resource_replaced")
+
 func readOwnedFS(fs fsAccess, p Paths, o Owner) (*ownedReader, error) {
 	if p != ProductionPaths() {
 		return nil, errors.New("fixed_paths_required")
@@ -81,6 +84,9 @@ func readOwnedFS(fs fsAccess, p Paths, o Owner) (*ownedReader, error) {
 		actual, e := fs.Stat(claim.Path)
 		if claim.Observed {
 			if e != nil || !sameObject(actual, claim.Identity) {
+				if claim.Path == p.Data {
+					return nil, errOwnedDataReplaced
+				}
 				return nil, errors.New("owned_resource_replaced")
 			}
 			mode, uid, gid, kind := uint32(0700), uint32(0), uint32(0), "directory"

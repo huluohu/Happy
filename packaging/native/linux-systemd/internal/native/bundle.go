@@ -23,15 +23,16 @@ import (
 // uses ReaderAt, leaving its seek offset unchanged. Stage must rehash the same
 // source before using it. No archive member is extracted or executed here.
 type VerifiedBundle struct {
-	Manifest       Manifest
-	Archive        *os.File
-	ArchiveSHA256  string
-	ArchiveSize    int64
-	ManifestSHA256 string
-	verified       bool
-	metadataSHA256 string
-	evidence       []CompatibilityEvidence
-	identity       verifiedArchiveIdentity
+	Manifest        Manifest
+	Archive         *os.File
+	ArchiveSHA256   string
+	ArchiveSize     int64
+	ManifestSHA256  string
+	verified        bool
+	metadataSHA256  string
+	evidence        []CompatibilityEvidence
+	forwardEvidence *forwardV2Evidence
+	identity        verifiedArchiveIdentity
 }
 
 type verifiedArchiveIdentity struct {
@@ -320,7 +321,13 @@ func VerifyBundle(f *os.File, expectedSHA256 string) (*VerifiedBundle, error) {
 			return nil, err
 		}
 	}
-	evidence, err := validateBundledEvidence(m, files, rawEvidence)
+	var evidence []CompatibilityEvidence
+	var forward *forwardV2Evidence
+	if m.Format == restartForwardManifestV2 {
+		forward, err = verifyNativeForwardArchive(m, files, rawEvidence)
+	} else {
+		evidence, err = validateBundledEvidence(m, files, rawEvidence)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +350,7 @@ func VerifyBundle(f *os.File, expectedSHA256 string) (*VerifiedBundle, error) {
 		return nil, errors.New("archive changed during verification")
 	}
 	canonical, _ := json.Marshal(m)
-	return &VerifiedBundle{Manifest: m, Archive: f, ArchiveSHA256: got, ArchiveSize: initial.Size(), ManifestSHA256: digest(rawManifest), verified: true, metadataSHA256: digest(canonical), evidence: evidence, identity: verifiedArchiveIdentity{archive: f, archiveSHA256: got, archiveSize: initial.Size(), manifestSHA256: digest(rawManifest), snapshot: final, contentOnlyMCPOff: binaries["happy"].contentOnlyMCPOff || binaries["happy-native"].contentOnlyMCPOff}}, nil
+	return &VerifiedBundle{Manifest: m, Archive: f, ArchiveSHA256: got, ArchiveSize: initial.Size(), ManifestSHA256: digest(rawManifest), verified: true, metadataSHA256: digest(canonical), evidence: evidence, forwardEvidence: forward, identity: verifiedArchiveIdentity{archive: f, archiveSHA256: got, archiveSize: initial.Size(), manifestSHA256: digest(rawManifest), snapshot: final, contentOnlyMCPOff: binaries["happy"].contentOnlyMCPOff || binaries["happy-native"].contentOnlyMCPOff}}, nil
 }
 
 type bundleSource struct {
@@ -427,8 +434,12 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 	}
 	p := in.Product
 	m := Manifest{Format: manifestFormat, AdapterABI: 1, ReleaseID: releaseID, ReleaseSequence: sequence, SourceCommit: p.SourceCommit, SourceTree: p.SourceTree, OS: p.OS, Arch: p.Arch, GoVersion: p.GoVersion, ISA: p.ISA, CGOEnabled: p.CGOEnabled, StateReadSchemas: append([]int{}, current19Schemas...), StateWriteCeiling: 19, CLIProfile: cliProfile, Files: []FileRecord{}, UpgradeFrom: []UpgradeFrom{}}
-	if in.Format == restartInventoryV2 || in.Format == restartHTTPSInventory {
+	forward := in.Format == restartForwardInventoryV2
+	if in.Format == restartInventoryV2 || in.Format == restartHTTPSInventory || forward {
 		selectRestartV2(&m)
+		if forward {
+			m.Format = restartForwardManifestV2
+		}
 		if in.Format == restartHTTPSInventory {
 			m.Format = restartHTTPSManifest
 			m.CLIProfile = restartHTTPSCLI
@@ -476,8 +487,10 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 		}
 	}
 	sort.Slice(m.Files, func(i, j int) bool { return m.Files[i].Path < m.Files[j].Path })
-	if err := validateManifest(m); err != nil {
-		return Manifest{}, err
+	if !forward {
+		if err := validateManifest(m); err != nil {
+			return Manifest{}, err
+		}
 	}
 	for _, f := range m.Files {
 		files[f.Path] = f
@@ -489,6 +502,18 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 			return Manifest{}, errors.New("predecessor must be a distinct older release")
 		}
 		name := evidencePath(binaryHash(old), binaryHash(m))
+		if forward {
+			m.UpgradeFrom = append(m.UpgradeFrom, UpgradeFrom{ReleaseID: old.ReleaseID,
+				BinarySHA256: binaryHash(old), CompatibilityEvidenceSHA256: digest(rawEvidence[name])})
+			proof, err := verifyNativeForwardArchive(m, files, rawEvidence)
+			if err != nil {
+				return Manifest{}, err
+			}
+			if err := checkNativeForwardPredecessor(old, m, *proof); err != nil {
+				return Manifest{}, err
+			}
+			continue
+		}
 		e, err := bindEvidence(rawEvidence[name], files)
 		if err != nil {
 			return Manifest{}, err
@@ -501,8 +526,10 @@ func BuildBundle(in BinaryInventory, releaseID string, sequence uint64, out io.W
 	if err := validateManifest(m); err != nil {
 		return Manifest{}, err
 	}
-	if _, err := validateBundledEvidence(m, files, rawEvidence); err != nil {
-		return Manifest{}, err
+	if !forward {
+		if _, err := validateBundledEvidence(m, files, rawEvidence); err != nil {
+			return Manifest{}, err
+		}
 	}
 	rawManifest, err := json.Marshal(m)
 	if err != nil {

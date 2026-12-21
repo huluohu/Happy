@@ -35,7 +35,7 @@ func TestManagerReloadVerifiesStagedUpgradeBeforePublishingSelection(t *testing.
 		}
 		return nil
 	}
-	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, verify, diskCheck, check); err != nil {
+	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, verify, diskCheck, check, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,7 +56,7 @@ func TestManagerReloadVerifiesStagedUpgradeBeforePublishingSelection(t *testing.
 				t.Fatal("invalid selection reached release verification")
 				return Release{}, nil
 			}
-			if err := verifyManagerReloadSelection(changed, changedGate, gate.InstallID, releaseRead, diskCheck, check); err == nil {
+			if err := verifyManagerReloadSelection(changed, changedGate, gate.InstallID, releaseRead, diskCheck, check, nil); err == nil {
 				t.Fatal("invalid selection accepted")
 			}
 		})
@@ -64,7 +64,7 @@ func TestManagerReloadVerifiesStagedUpgradeBeforePublishingSelection(t *testing.
 	diskErr := errors.New("staged unit bytes changed")
 	badDisk := func(Release, string) error { return diskErr }
 	neverLoaded := func(Release) error { t.Fatal("unverified staged unit reached loaded-definition check"); return nil }
-	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, verify, badDisk, neverLoaded); !errors.Is(err, diskErr) {
+	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, verify, badDisk, neverLoaded, nil); !errors.Is(err, diskErr) {
 		t.Fatalf("changed staged unit: %v", err)
 	}
 
@@ -79,7 +79,58 @@ func TestManagerReloadVerifiesStagedUpgradeBeforePublishingSelection(t *testing.
 			t.Fatal("restore must check old definition")
 		}
 		return nil
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerReloadDuringForwardRecoveryChecksOriginalUnit(t *testing.T) {
+	old := ReleaseIdentity{ID: "old"}
+	next := ReleaseIdentity{ID: "new"}
+	tx := Transaction{ID: strings.Repeat("a", 32), Operation: "upgrade", Phase: forwardRecoveryExchangePhase,
+		SelectedRelease: next, OldRelease: old, NewRelease: next, GateState: "blocked",
+		CandidateMayHaveRun: true, OldUnitSHA256: strings.Repeat("1", 64), NewUnitSHA256: strings.Repeat("2", 64),
+		BackupReceipt:          "backups/" + strings.Repeat("a", 32) + "/verified.json",
+		StoppedInventorySHA256: strings.Repeat("3", 64)}
+	gate := activationFor(tx, strings.Repeat("b", 32), "fixture-boot", "blocked")
+	verify := func(got ReleaseIdentity) (Release, error) {
+		if got != old {
+			return Release{}, errors.New("reload compared restored predecessor unit with the failed candidate")
+		}
+		return Release{ID: got.ID}, nil
+	}
+	diskCheck := func(r Release, hash string) error {
+		if r.ID != old.ID || hash != tx.OldUnitSHA256 {
+			return errors.New("wrong restored unit digest")
+		}
+		return nil
+	}
+	loadedCheck := func(r Release) error {
+		if r.ID != old.ID {
+			return errors.New("wrong loaded unit after restore")
+		}
+		return nil
+	}
+	proved := false
+	prove := func() error { proved = true; return nil }
+	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, verify, diskCheck, loadedCheck, prove); err != nil || !proved {
+		t.Fatalf("restored loaded proof: %v", err)
+	}
+	neverVerify := func(ReleaseIdentity) (Release, error) {
+		t.Fatal("read a predecessor before validating recovery proof")
+		return Release{}, nil
+	}
+	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, neverVerify, diskCheck, loadedCheck, nil); err == nil {
+		t.Fatal("accepted recovery without exchanged-data proof")
+	}
+	proofErr := errors.New("preserved candidate data changed")
+	if err := verifyManagerReloadSelection(tx, gate, gate.InstallID, neverVerify, diskCheck, loadedCheck, func() error { return proofErr }); !errors.Is(err, proofErr) {
+		t.Fatalf("recovery proof failure: %v", err)
+	}
+	changed := gate
+	changed.State = "start-authorized"
+	proved = false
+	if err := verifyManagerReloadSelection(tx, changed, gate.InstallID, neverVerify, diskCheck, loadedCheck, prove); err == nil || proved {
+		t.Fatalf("unblocked recovery reached proof: %v", err)
 	}
 }

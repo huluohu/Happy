@@ -346,7 +346,10 @@ func validateManifest(m Manifest) error {
 	v1 := m.Format == manifestFormat && m.AdapterABI == 1 && m.CLIProfile == cliProfile
 	httpV2 := m.Format == restartManifestV2 && m.CLIProfile == restartCLIV2 && m.ReleaseID == "candidate-v2-"+m.SourceCommit
 	tlsV2 := m.Format == restartHTTPSManifest && m.CLIProfile == restartHTTPSCLI && m.ReleaseID == "candidate-https-v2-"+m.SourceCommit
-	v2 := (httpV2 || tlsV2) && m.AdapterABI == 2 && m.ReleaseSequence == 1 && len(m.UpgradeFrom) == 0
+	freshV2 := (httpV2 || tlsV2) && m.ReleaseSequence == 1 && len(m.UpgradeFrom) == 0
+	forwardV2 := m.Format == restartForwardManifestV2 && m.CLIProfile == restartCLIV2 &&
+		m.ReleaseID == "forward-v2-"+m.SourceCommit && m.ReleaseSequence > 1 && len(m.UpgradeFrom) == 1
+	v2 := m.AdapterABI == 2 && (freshV2 || forwardV2)
 	template := releaseTemplate(m)
 	if (!v1 && !v2) || !validID(m.ReleaseID) || m.ReleaseSequence == 0 || m.ReleaseSequence > maxSequence {
 		return errors.New("unsupported manifest identity")
@@ -416,7 +419,8 @@ func validateManifest(m Manifest) error {
 }
 func validateInventory(in BinaryInventory) error {
 	v2 := (in.Format == restartInventoryV2 || in.Format == restartHTTPSInventory) && len(in.Predecessors) == 0 && len(in.CompatibilityFiles) == 0
-	if (!v2 && in.Format != inventoryFormat) || in.SourceDateEpoch < 0 || in.SourceDateEpoch > (1<<33)-1 || len(in.Predecessors) > maxPredecessors {
+	forward := in.Format == restartForwardInventoryV2 && len(in.Predecessors) == 1 && len(in.CompatibilityFiles) > 0
+	if (!v2 && !forward && in.Format != inventoryFormat) || in.SourceDateEpoch < 0 || in.SourceDateEpoch > (1<<33)-1 || len(in.Predecessors) > maxPredecessors {
 		return errors.New("unsupported inventory or epoch")
 	}
 	for _, p := range []ProgramInventory{in.Product, in.Helper} {
@@ -485,7 +489,11 @@ func validateInventory(in BinaryInventory) error {
 			return errors.New("embedded predecessor manifest JSON size limit")
 		}
 		h := binaryHash(old)
-		if old.Arch != a.Arch || old.CLIProfile != cliProfile || ids[old.ReleaseID] || seqs[old.ReleaseSequence] || hashes[h] {
+		profile := cliProfile
+		if forward {
+			profile = restartCLIV2
+		}
+		if old.Arch != a.Arch || old.CLIProfile != profile || ids[old.ReleaseID] || seqs[old.ReleaseSequence] || hashes[h] {
 			return errors.New("ambiguous predecessor identity")
 		}
 		ids[old.ReleaseID] = true

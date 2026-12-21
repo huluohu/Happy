@@ -168,6 +168,9 @@ func recordSpec(name string) (int64, any, error) {
 	if isRetainedName(name) {
 		return retainedLimit, &RetainedRecord{}, nil
 	}
+	if isForwardCutoverIntentName(name) {
+		return transactionLimit, &forwardCutoverIntent{}, nil
+	}
 	if isRemovalIntentName(name) {
 		return removalIntentLimit, &ReleaseRemovalIntent{}, nil
 	}
@@ -189,6 +192,13 @@ func validateRecord(name string, raw []byte) error {
 		return e
 	}
 	switch v := out.(type) {
+	case *forwardCutoverIntent:
+		if e := v.validate(); e != nil {
+			return e
+		}
+		if name != forwardCutoverIntentName(v.Stage.TransactionID) {
+			return errors.New("forward_recovery_intent_name_mismatch")
+		}
 	case *RetainedRecord:
 		if e := validateRetained(*v); e != nil {
 			return e
@@ -229,8 +239,13 @@ func validateRecord(name string, raw []byte) error {
 			return errors.New("backup_receipt_name_mismatch")
 		}
 	case *Transaction:
-		if !oneOf(v.TerminalStatus, "", "installed_initialization_required", "running_management_ready", "stopped_same_release", "installed_stopped", "aborted_before_candidate", "removed_data_retained") {
+		if !oneOf(v.TerminalStatus, "", "installed_initialization_required", "running_management_ready", "stopped_same_release", "installed_stopped", "aborted_before_candidate", "removed_data_retained", forwardRecoveryHandedOff) {
 			return errors.New("invalid_transaction_terminal_status")
+		}
+		if v.TerminalStatus == forwardRecoveryHandedOff && (v.Operation != "upgrade" || v.Phase != "completed" ||
+			!v.CandidateMayHaveRun || v.SelectedRelease != v.NewRelease || v.OldRelease == v.NewRelease ||
+			v.GateState != "blocked" || v.DesiredBoot || v.DesiredRunning) {
+			return errors.New("invalid_forward_recovery_history")
 		}
 		if e := validateUninitializedShape(*v); e != nil {
 			return e
@@ -273,7 +288,7 @@ func validateRecord(name string, raw []byte) error {
 }
 func validSettlement(a SettlementAction) bool {
 	switch a {
-	case FinishInstall, FinishUninstall, RestoreOldSelection, CompleteReady, StopSelected, StartSelected, LeaveStopped:
+	case FinishInstall, FinishUninstall, RestoreOldSelection, RestoreVerifiedApplication, CompleteReady, StopSelected, StartSelected, LeaveStopped:
 		return true
 	}
 	return false
