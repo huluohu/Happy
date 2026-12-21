@@ -18,6 +18,7 @@ const policy = {
   "docker-first-release.yml": [[], hubSecrets],
   "docker-hub.yml": [[], hubSecrets],
   "extended.yml": [[], []],
+  "linux-first-release.yml": [["publish"], []],
   "openwrt-feed.yml": [["workflow"], []],
   "openwrt.yml": [[], openwrtSecrets],
   "release-candidate.yml": [[], []],
@@ -684,4 +685,26 @@ test("Docker first release follows only a canonical main push and keeps secrets 
   assert.doesNotMatch(preflight, /\bsecrets\./);
   assert.match(commit, /publish-docker-followup\.py publish/);
   assert.equal(commit.match(/\bsecrets\./g)?.length, 2);
+});
+
+test("Linux first release is a push-only, credential-independent two-job flow", () => {
+  const w = jobs(workflow("linux-first-release.yml"));
+  assert.match(
+    w.workflow,
+    /push:\n {4}branches: \[main\]\n {4}paths: \[.github\/workflows\/linux-first-release\.yml\]/,
+  );
+  assert.doesNotMatch(w.workflow, /workflow_dispatch|pull_request|workflow_run/);
+  assert.match(w.prepare, /github\.repository == 'huluohu\/Happy'/);
+  assert.match(w.prepare, /!github\.event\.forced/);
+  assert.match(w.prepare, /publish-linux-first\.py assemble/);
+  assert.doesNotMatch(w.prepare, /contents:\s*write|\bsecrets\./);
+  assert.match(w.publish, /needs: prepare/);
+  assert.match(w.publish, /contents: write/);
+  assert.match(w.publish, /run-id: \$\{\{ github\.run_id \}\}/);
+  assert.match(
+    w.publish,
+    /artifact-ids: \$\{\{ needs\.prepare\.outputs\.artifact \}\}/,
+  );
+  assert.doesNotMatch(w.publish, /environment:|\bsecrets\./);
+  assert.match(w.publish, /publish-linux-first\.py publish/);
 });
