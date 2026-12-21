@@ -672,15 +672,23 @@ test("release candidate binds privileged OpenWrt fixture opt-in to the exact aut
 test("Docker first release follows only a canonical main push and keeps secrets out of the build", () => {
   const w = jobs(workflow("docker-first-release.yml"));
   assert.match(w.workflow, /push:\n {4}branches: \[main\]/);
-  assert.doesNotMatch(w.workflow, /workflow_dispatch|pull_request|workflow_run/);
+  assert.doesNotMatch(
+    w.workflow,
+    /workflow_dispatch|pull_request|workflow_run/,
+  );
   assert.match(w.build, /github\.repository == 'huluohu\/Happy'/);
   assert.match(w.build, /!github\.event\.forced/);
   assert.doesNotMatch(w.build, /\bsecrets\./);
   assert.match(w.publish, /needs: build/);
   assert.match(w.publish, /environment: happy-release/);
   assert.match(w.publish, /run-id: \$\{\{ github\.run_id \}\}/);
-  assert.match(w.publish, /artifact-ids: \$\{\{ needs\.build\.outputs\.id \}\}/);
-  const [preflight, commit] = w.publish.split("      - name: Push and read both platforms anonymously");
+  assert.match(
+    w.publish,
+    /artifact-ids: \$\{\{ needs\.build\.outputs\.id \}\}/,
+  );
+  const [preflight, commit] = w.publish.split(
+    "      - name: Push and read both platforms anonymously",
+  );
   assert.match(preflight, /publish-docker-followup\.py verify/);
   assert.doesNotMatch(preflight, /\bsecrets\./);
   assert.match(commit, /publish-docker-followup\.py publish/);
@@ -693,7 +701,10 @@ test("Linux first release is a push-only, credential-independent two-job flow", 
     w.workflow,
     /push:\n {4}branches: \[main\]\n {4}paths: \[.github\/workflows\/linux-first-release\.yml\]/,
   );
-  assert.doesNotMatch(w.workflow, /workflow_dispatch|pull_request|workflow_run/);
+  assert.doesNotMatch(
+    w.workflow,
+    /workflow_dispatch|pull_request|workflow_run/,
+  );
   assert.match(w.prepare, /github\.repository == 'huluohu\/Happy'/);
   assert.match(w.prepare, /!github\.event\.forced/);
   assert.match(w.prepare, /publish-linux-first\.py assemble/);
