@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/docker-first-release.yml
+      - scripts/publish-docker-followup.py
 
 permissions:
   contents: read
