@@ -174,6 +174,11 @@ jobs:
         working-directory: web
       - name: Observe the OpenWrt first-policy test actor
         env: &openwrt_first_policy_actor
+          HAPPY_TEST_OPENWRT_AUTOMATED_TAG: >-
+            ${{ runner.environment == 'github-hosted' && github.repository == 'huluohu/Happy' &&
+            github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' &&
+            inputs.automated_release && !inputs.main_preview && github.ref_type == 'tag' &&
+            github.ref == format('refs/tags/{0}', inputs.version) && inputs.version || '' }}
           HAPPY_TEST_OPENWRT_HOSTED_ACTOR: >-
             ${{ runner.environment == 'github-hosted' &&
             github.repository == 'huluohu/Happy' &&

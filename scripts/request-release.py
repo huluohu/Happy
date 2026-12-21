@@ -125,8 +125,8 @@ def gh(method, endpoint, body=None):
 
 
 def release_intent(subject):
-    if subject == "Release native v0.1.2":
-        return "v0.1.2", True
+    if subject in ("Release native v0.1.2", "Release native v0.1.3"):
+        return subject.removeprefix("Release native "), True
     if subject.startswith("Release "):
         version = subject.removeprefix("Release ")
         if VERSION.fullmatch(version):

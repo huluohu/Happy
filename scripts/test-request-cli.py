@@ -104,8 +104,9 @@ class CLI(TestCase):
     def test_native_only_subject_is_exact_and_does_not_bypass_other_tags(self):
         intent = runpy.run_path(str(SCRIPT))["release_intent"]
         self.assertEqual(intent("Release native v0.1.2"), ("v0.1.2", True))
+        self.assertEqual(intent("Release native v0.1.3"), ("v0.1.3", True))
         self.assertEqual(intent("Release v0.1.2"), ("v0.1.2", False))
-        for bad in ("Release native v0.1.3", "Release native v0.1.2 ", "Release native v0.1.2 extra"):
+        for bad in ("Release native v0.1.4", "Release native v0.1.2 ", "Release native v0.1.2 extra"):
             self.assertIsNone(intent(bad))
 
     def test_ordinary_commit_does_not_write(self):

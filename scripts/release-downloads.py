@@ -74,7 +74,7 @@ def checksums(directory, names):
 
 def core_release(tag):
     # A missing NAS approval must never silently narrow a different release.
-    return tag in {"v0.1.0", "v0.1.1", "v0.1.2"}
+    return tag in {"v0.1.0", "v0.1.1", "v0.1.2", "v0.1.3"}
 
 
 def scoped_linux_names(tag):
@@ -761,7 +761,7 @@ def distribution_links(identity, final, *, native_only=False):
             "Expected a full release source commit")
     feed = os.environ.get("FEED", "")
     require(SHA.fullmatch(feed), "Expected a signed feed digest")
-    require(not native_only or tag == "v0.1.2", "Native-only publication scope differs")
+    require(not native_only or tag in {"v0.1.2", "v0.1.3"}, "Native-only publication scope differs")
     if not native_only:
         hub = hub_repository()
         oci = os.environ.get("OCI", "")
@@ -997,9 +997,9 @@ def main():
     e = os.environ
     automated = e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_ACTOR") == "github-actions[bot]" and e.get("NEW_RELEASE_TAG") == "true"
     publishing = automated or e["GITHUB_EVENT_NAME"] == "push"
-    native_only = publishing and args.tag == "v0.1.2" and args.operation in ("validate", "draft", "publish") and (
+    native_only = publishing and args.tag in {"v0.1.2", "v0.1.3"} and args.operation in ("validate", "draft", "publish") and (
         subprocess.check_output(["git", "show", "-s", "--format=%B", identity["sourceCommit"]], text=True).partition("\n")[0]
-        == "Release native v0.1.2")
+        == "Release native " + args.tag)
     if args.operation == "verify-formal-nas-source":
         require(e.get("GITHUB_REF_TYPE") == "tag" and (automated or (e.get("EVENT_CREATED") == "true"
                 and e.get("EVENT_DELETED") == "false")), "Only a newly created version tag can prepare formal NAS packages")

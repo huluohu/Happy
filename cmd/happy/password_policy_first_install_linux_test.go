@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -71,11 +70,8 @@ func TestOpenWrtFirstPolicyCommandBeforeOwnerEnrollment(t *testing.T) {
 	for _, group := range groups {
 		extraGroups = extraGroups || group != gid
 	}
-	ref := os.Getenv("GITHUB_REF")
-	trustedRef := ref == "refs/heads/main" || (strings.HasPrefix(ref, "refs/tags/v") && os.Getenv("GITHUB_REF_PROTECTED") == "true")
-	if optIn && (os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
-		os.Getenv("GITHUB_REPOSITORY") != "huluohu/Happy" || os.Getenv("GITHUB_EVENT_NAME") != "push" || !trustedRef) {
-		t.Fatal("dedicated actor setup is restricted to the explicitly opted-in owned GitHub-hosted push")
+	if optIn && !approvedOpenWRTHostedActor(os.Getenv) {
+		t.Fatal("dedicated actor setup is restricted to the explicitly opted-in owned GitHub-hosted event")
 	}
 	modes := []string{"empty", "prepared-tls", "unsafe-tls", "wrong-root", "wrong-group", "wrong-hash", "malformed", "source-alias", "retained-state", "retained-owner", "pending", "existing-policy", "dangling-policy", "locked", "startup-shared", "no-confirm"}
 	if extraGroups {

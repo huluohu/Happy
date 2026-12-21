@@ -646,3 +646,23 @@ test("ordinary CI rejects invalid workflows before expensive build gates", () =>
   assert.ok(go >= 0 && go < lint);
   assert.ok(lint < dependencies && dependencies < matrix);
 });
+
+test("release candidate binds privileged OpenWrt fixture opt-in to the exact automated tag", () => {
+  const candidate = jobs(workflow("release-candidate.yml")).candidate;
+  const [start, end] = [
+    candidate.indexOf("HAPPY_TEST_OPENWRT_AUTOMATED_TAG:"),
+    candidate.indexOf("HAPPY_TEST_OPENWRT_HOSTED_ACTOR:"),
+  ];
+  assert.ok(start >= 0 && end > start);
+  const automated = candidate.slice(start, end);
+  for (const check of [
+    "runner.environment == 'github-hosted'",
+    "github.repository == 'huluohu/Happy'",
+    "github.event_name == 'workflow_dispatch'",
+    "github.actor == 'github-actions[bot]'",
+    "inputs.automated_release && !inputs.main_preview",
+    "github.ref == format('refs/tags/{0}', inputs.version)",
+  ])
+    assert.ok(automated.includes(check), check);
+  assert.doesNotMatch(automated, /GITHUB_REF_PROTECTED|secrets[.:]/);
+});
