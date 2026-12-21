@@ -124,6 +124,16 @@ def gh(method, endpoint, body=None):
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
+def release_intent(subject):
+    if subject == "Release native v0.1.2":
+        return "v0.1.2", True
+    if subject.startswith("Release "):
+        version = subject.removeprefix("Release ")
+        if VERSION.fullmatch(version):
+            return version, False
+    return None
+
+
 def main():
     if os.environ.get("GITHUB_REPOSITORY") != "huluohu/Happy" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
         return
@@ -138,13 +148,13 @@ def main():
     if commit.get("sha") != sha or not isinstance(commit.get("message"), str):
         raise ValueError("Unexpected release request commit")
     subject = commit["message"].partition("\n")[0]
-    if not subject.startswith("Release "):
+    intent = release_intent(subject)
+    if intent is None:
         return
-    version = subject.removeprefix("Release ")
-    if not VERSION.fullmatch(version):
-        return
-    validate_hub = runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"]
-    validate_hub(os.environ.get("HUB", ""))
+    version, native_only = intent
+    if not native_only:
+        validate_hub = runpy.run_path(str(Path(__file__).with_name("docker-hub.py")))["repository"]
+        validate_hub(os.environ.get("HUB", ""))
     print("Release", version, request(run, sha, version, gh))
 
 

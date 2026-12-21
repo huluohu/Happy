@@ -753,17 +753,20 @@ def require_public_hub_repository(target):
             and result.get("name") == name and result.get("is_private") is False, error)
 
 
-def distribution_links(identity, final):
+def distribution_links(identity, final, *, native_only=False):
     """Build the same draft and public text. Never derive it from a later receipt."""
     tag, revision = identity["version"], identity["sourceCommit"]
     numeric(tag)
     require(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision),
             "Expected a full release source commit")
-    hub = hub_repository()
-    oci, feed = os.environ.get("OCI", ""), os.environ.get("FEED", "")
-    require(re.fullmatch(r"sha256:[a-f0-9]{64}", oci) and SHA.fullmatch(feed),
-            "Expected an OCI index digest and a signed feed digest")
-    image = f"docker.io/{hub}@{oci}"
+    feed = os.environ.get("FEED", "")
+    require(SHA.fullmatch(feed), "Expected a signed feed digest")
+    require(not native_only or tag == "v0.1.2", "Native-only publication scope differs")
+    if not native_only:
+        hub = hub_repository()
+        oci = os.environ.get("OCI", "")
+        require(re.fullmatch(r"sha256:[a-f0-9]{64}", oci), "Expected an OCI index digest")
+        image = f"docker.io/{hub}@{oci}"
     github = "https://github.com/huluohu/Happy"
     readme = f"{github}/blob/{revision}/README.md"
     guide = f"{readme}#docker-快速启动"
@@ -776,17 +779,19 @@ def distribution_links(identity, final):
     base = raw + "openwrt-feed/" + tag
     frozen = raw + commit + "/" + tag
     if final:
-        require(os.environ.get("PUBLISHED_REF_SHA256") == hashlib.sha256(image.encode("ascii")).hexdigest()
-                and os.environ.get("PUBLISHED_OCI") == oci,
-                "Docker Hub readback missing or different from the draft")
+        if not native_only:
+            require(os.environ.get("PUBLISHED_REF_SHA256") == hashlib.sha256(image.encode("ascii")).hexdigest()
+                    and os.environ.get("PUBLISHED_OCI") == oci,
+                    "Docker Hub readback missing or different from the draft")
         require(os.environ.get("PUBLISHED_FEED_URL") == base and os.environ.get("PUBLISHED_FEED") == feed
                 and os.environ.get("PUBLISHED_FEED_COMMIT") == commit,
                 "OpenWrt feed readback missing or different from the draft")
-    return (
+    docker_links = ("\n\nDocker Hub image is not part of this publication.\n" if native_only else (
         f"\n\n### Docker Hub · Linux amd64 / arm64\n\n```sh\ndocker pull {image}\n```\n\n"
         f"For a fresh install with separate app data and file storage, follow the [first-install guide]({guide}) "
         f"using the [source archive for this build]({source_archive}). Use version `{tag}` and the exact "
-        "index reference above. Pulling the image does not create the volumes or enroll an owner.\n"
+        "index reference above. Pulling the image does not create the volumes or enroll an owner.\n"))
+    return (docker_links +
         f"\n### Linux installation\n\nSee [portable and systemd installation]({linux_guide}).\n"
         f"\n### OpenWrt · {tag}\n\n"
         f"Follow [OpenWrt software source setup]({openwrt_guide}) for your firmware and architecture. "
@@ -889,15 +894,16 @@ def require_docker_native_products(expected, observed):
             "Docker Hub did not verify the same released native Linux products")
 
 
-def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None):
+def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None, native_only=False):
     require(os.environ.get("HAPPY_RELEASE_ENABLED") == "true", "Set HAPPY_RELEASE_ENABLED=true in happy-release")
     files, build, native = sealed(identity, folder, pin, stcp=stcp, https=https,
                                   with_build=True, with_products=True)
-    require_docker_native_products(native, os.environ.get("PREPARED_OCI_PRODUCTS", ""))
-    if number is not None:
-        require_docker_native_products(native, os.environ.get("PUBLISHED_OCI_PRODUCTS", ""))
+    if not native_only:
+        require_docker_native_products(native, os.environ.get("PREPARED_OCI_PRODUCTS", ""))
+        if number is not None:
+            require_docker_native_products(native, os.environ.get("PUBLISHED_OCI_PRODUCTS", ""))
     tag = identity["version"]
-    links = distribution_links(identity, number is not None)
+    links = distribution_links(identity, number is not None, native_only=native_only)
     repo = remote_guard(identity)
 
     def recheck_before_write():
@@ -914,7 +920,7 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
         "Linux: portable + systemd. macOS: portable. OpenWrt: signed APK / signed IPK feed.\n"
     )
     body = (f"Source: {identity['sourceCommit']}\nSHA256SUMS.release: {pin}\n"
-            f"{scope_note}Docker images are distributed separately.")
+            f"{scope_note}" + ("" if native_only else "Docker images are distributed separately."))
     if stcp:
         body += "\nOptional Linux managed-STCP helpers (amd64 and arm64): unsigned, not enabled by default."
     if https is not None:
@@ -926,7 +932,8 @@ def publish_assets(identity, folder, pin, number=None, *, stcp=False, https=None
     final = number is not None
     created = False
     if not final:
-        require_public_hub_repository(hub_repository())
+        if not native_only:
+            require_public_hub_repository(hub_repository())
         pages = json.loads(subprocess.check_output(["gh","api","--paginate","--slurp",releases+"?per_page=100"]))
         prior = [r for page in pages for r in page if r["tag_name"] == tag]
         require(len(prior) <= 1, "Duplicate release tag")
@@ -990,6 +997,9 @@ def main():
     e = os.environ
     automated = e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_ACTOR") == "github-actions[bot]" and e.get("NEW_RELEASE_TAG") == "true"
     publishing = automated or e["GITHUB_EVENT_NAME"] == "push"
+    native_only = publishing and args.tag == "v0.1.2" and args.operation in ("validate", "draft", "publish") and (
+        subprocess.check_output(["git", "show", "-s", "--format=%B", identity["sourceCommit"]], text=True).partition("\n")[0]
+        == "Release native v0.1.2")
     if args.operation == "verify-formal-nas-source":
         require(e.get("GITHUB_REF_TYPE") == "tag" and (automated or (e.get("EVENT_CREATED") == "true"
                 and e.get("EVENT_DELETED") == "false")), "Only a newly created version tag can prepare formal NAS packages")
@@ -1020,7 +1030,8 @@ def main():
             result = "version="+args.tag+"\nhttps=off\nstcp=off\nnas=off"
         else:
             result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))+"\nnas=on"
-        if publishing:
+        result += "\nnative_only="+("true" if native_only else "false")
+        if publishing and not native_only:
             result += "\nhub="+hub_repository()
     elif args.operation == "inventory":
         return inventory(identity, Path("bin/packages"))
@@ -1048,7 +1059,7 @@ def main():
         context = e.get("HTTPS_CONTEXT") or None
         require(https == bool(context), "Inconsistent reviewed HTTPS selection")
         ident = int(e["DRAFT_ID"]) if args.operation == "publish" else None
-        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident, stcp=selected, https=context))
+        result = "release_id="+str(publish_assets(identity, output, e["SEAL"], ident, stcp=selected, https=context, native_only=native_only))
     with open(e["GITHUB_OUTPUT"],"a") as f:
         print(result, file=f)
 

@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,7 @@ MOCK = '''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
+version = os.environ["FAKE_VERSION"]
 api_version = None
 if len(a) >= 3 and a[1] == "--header":
     api_version = a.pop(2)
@@ -32,20 +34,20 @@ if route.endswith("/git/commits/"+"c"*40):
     out={"sha":"c"*40,"message":os.environ["SUBJECT"]}
 elif route.endswith("/git/ref/heads/main"):
     out={"object":{"type":"commit","sha":"c"*40,"url":"https://api.github.com/commit"}}
-elif route.endswith("/git/matching-refs/tags/v0.1.0"):
-    out=[{"ref":"refs/tags/v0.1.0","object":{"type":"commit","sha":"c"*40,"url":"https://api.github.com/commit"}}] if '"POST", "repos/huluohu/Happy/git/refs"' in log.read_text() else []
+elif route.endswith("/git/matching-refs/tags/"+version):
+    out=[{"ref":"refs/tags/"+version,"object":{"type":"commit","sha":"c"*40,"url":"https://api.github.com/commit"}}] if '"POST", "repos/huluohu/Happy/git/refs"' in log.read_text() else []
 elif route.endswith("/git/refs"):
-    assert body == {"ref":"refs/tags/v0.1.0","sha":"c"*40}
+    assert body == {"ref":"refs/tags/"+version,"sha":"c"*40}
     out={}
 elif route.endswith("/actions/workflows/release.yml/dispatches"):
-    assert body["ref"] == "v0.1.0" and body["inputs"]["automated"] == "true"
+    assert body["ref"] == version and body["inputs"]["automated"] == "true"
     assert api_version == "X-GitHub-Api-Version: 2026-03-10"
     if os.environ["NO_RECEIPT"] == "true":
         sys.exit(0)
     out={"workflow_run_id":690012,"html_url":"https://github.com/huluohu/Happy/actions/runs/690012"}
-elif route.endswith("/actions/workflows/release.yml/runs?branch=v0.1.0&head_sha="+"c"*40+"&event=workflow_dispatch&per_page=2"):
+elif route.endswith("/actions/workflows/release.yml/runs?branch="+version+"&head_sha="+"c"*40+"&event=workflow_dispatch&per_page=2"):
     assert method == "GET"
-    out={"total_count":1, "workflow_runs":[{"id":690012, "head_branch":"v0.1.0", "head_sha":"c"*40,
+    out={"total_count":1, "workflow_runs":[{"id":690012, "head_branch":version, "head_sha":"c"*40,
         "event":"workflow_dispatch", "path":".github/workflows/release.yml", "actor":{"login":"github-actions[bot]"},
         "repository":{"id":1443073202}, "head_repository":{"id":1443073202}}]}
 else:
@@ -55,7 +57,7 @@ print(json.dumps(out))
 
 
 class CLI(TestCase):
-    def run_cli(self, subject, run=RUN, hub="owner/happy", expect_failure=False, *, no_receipt=False):
+    def run_cli(self, subject, run=RUN, hub="owner/happy", expect_failure=False, *, no_receipt=False, version="v0.1.0"):
         with TemporaryDirectory() as tmp:
             p=Path(tmp)
             gh=p/"gh"
@@ -67,7 +69,7 @@ class CLI(TestCase):
             env=os.environ | {
                 "PATH":str(p)+os.pathsep+os.environ["PATH"], "FAKE_LOG":str(log), "SUBJECT":subject,
                 "GITHUB_EVENT_PATH":str(event), "GITHUB_REPOSITORY":"huluohu/Happy",
-                "GITHUB_EVENT_NAME":"workflow_run", "HUB":hub, "NO_RECEIPT":str(no_receipt).lower(),
+                "GITHUB_EVENT_NAME":"workflow_run", "HUB":hub, "FAKE_VERSION":version, "NO_RECEIPT":str(no_receipt).lower(),
             }
             x=subprocess.run([sys.executable,"-IBS",str(SCRIPT)], env=env, check=not expect_failure, capture_output=True, text=True)
             if expect_failure:
@@ -90,6 +92,21 @@ class CLI(TestCase):
             with self.subTest(hub=hub):
                 _, calls = self.run_cli("Release v0.1.0", hub=hub, expect_failure=True)
                 self.assertFalse(any(row[0] != "GET" for row in calls))
+
+    def test_native_only_commit_dispatches_without_hub(self):
+        out, calls = self.run_cli("Release native v0.1.2\n\nPublish verified native downloads.",
+                                  hub="", version="v0.1.2")
+        self.assertEqual(out, "Release v0.1.2 dispatched https://github.com/huluohu/Happy/actions/runs/690012")
+        writes = [row for row in calls if row[0] == "POST"]
+        self.assertEqual([row[1].rsplit("/", 1)[-1] for row in writes], ["refs", "dispatches"])
+        self.assertEqual(writes[0][2]["ref"], "refs/tags/v0.1.2")
+
+    def test_native_only_subject_is_exact_and_does_not_bypass_other_tags(self):
+        intent = runpy.run_path(str(SCRIPT))["release_intent"]
+        self.assertEqual(intent("Release native v0.1.2"), ("v0.1.2", True))
+        self.assertEqual(intent("Release v0.1.2"), ("v0.1.2", False))
+        for bad in ("Release native v0.1.3", "Release native v0.1.2 ", "Release native v0.1.2 extra"):
+            self.assertIsNone(intent(bad))
 
     def test_ordinary_commit_does_not_write(self):
         _, calls=self.run_cli("Fix sync", hub="")

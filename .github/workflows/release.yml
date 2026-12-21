@@ -37,6 +37,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       hub: ${{ steps.plan.outputs.hub }}
+      native_only: ${{ steps.plan.outputs.native_only }}
       stcp: ${{ steps.plan.outputs.stcp }}
       https: ${{ steps.plan.outputs.https }}
       nas: ${{ steps.plan.outputs.nas }}
@@ -59,11 +60,7 @@ jobs:
           HAPPY_STCP_RELEASE: ${{ vars.HAPPY_STCP_RELEASE }}
           HUB: ${{ vars.DOCKERHUB_REPOSITORY }}
           NAS: ${{ vars.HAPPY_NAS_APPROVALS }}
-        run: |
-          python3 -IBS scripts/release-downloads.py validate "$VERSION"
-          if [[ "$NEW_RELEASE_TAG" == true ]]; then
-            : "${HUB:?Set DOCKERHUB_REPOSITORY}"
-          fi
+        run: python3 -IBS scripts/release-downloads.py validate "$VERSION"
       - name: Check whether this commit can skip the tag workflow
         if: github.event_name == 'workflow_dispatch' && !(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
         run: |
@@ -132,7 +129,7 @@ jobs:
 
   docker-build:
     needs: [plan, native]
-    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success'"
+    if: "!cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' && needs.plan.outputs.native_only != 'true'"
     permissions:
       actions: read
       contents: read
@@ -274,7 +271,7 @@ jobs:
     needs: [plan, native, openwrt, docker-build, nas, https-review]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' &&
-      needs.openwrt.result == 'success' && needs.docker-build.result == 'success' &&
+      needs.openwrt.result == 'success' && ((needs.plan.outputs.native_only == 'true' && needs.docker-build.result == 'skipped') || (needs.plan.outputs.native_only == 'false' && needs.docker-build.result == 'success')) &&
       ((needs.plan.outputs.nas == 'on' && needs.nas.result == 'success') ||
        (needs.plan.outputs.nas == 'off' && needs.nas.result == 'skipped')) &&
       (((github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.outputs.https == 'on' && needs.https-review.result == 'success') ||
@@ -308,12 +305,18 @@ jobs:
           NAS_MODE: ${{ needs.plan.outputs.nas }}
           LINUX_RESTART_ID: ${{ needs.native.outputs.linux_restart_id }}
           ROUTER: ${{ needs.openwrt.outputs.artifact_id }}
+          NATIVE_ONLY: ${{ needs.plan.outputs.native_only }}
           OCI_ID: ${{ needs.docker-build.outputs.artifact_id }}
           FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}
           OCI: ${{ needs.docker-build.outputs.digest }}
           FEED: ${{ needs.openwrt.outputs.feed_sha256 }}
         run: |
-          for id in "$DESKTOP" "$ROUTER" "$OCI_ID"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
+          for id in "$DESKTOP" "$ROUTER"; do [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; done
+          if [[ "$NATIVE_ONLY" == true ]]; then
+            [[ "$NEW_RELEASE_TAG" == true && -z "$OCI_ID" && -z "$OCI" ]]
+          else
+            [[ "$OCI_ID" =~ ^[1-9][0-9]{0,14}$ && "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
+          fi
           if [[ "$NAS_MODE" == on ]]; then
             [[ "$NAS" =~ ^[1-9][0-9]{0,14}$ && -z "$LINUX_RESTART_ID" ]]
           else
@@ -332,7 +335,6 @@ jobs:
           else
             [[ "$STCP" == off && -z "$STCP_ID" && -z "$STCP_PINS" ]]
           fi
-          [[ "$OCI" =~ ^sha256:[a-f0-9]{64}$ ]]
           if [[ "$NEW_RELEASE_TAG" == true ]]; then
             [[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ ]]
             [[ "$FEED" =~ ^[a-f0-9]{64}$ ]]
@@ -433,7 +435,7 @@ jobs:
   draft:
     needs: [plan, collect, docker-build, openwrt]
     if: >-
-      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.docker-build.result == 'success' && needs.openwrt.result == 'success'
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && ((needs.plan.outputs.native_only == 'true' && needs.docker-build.result == 'skipped') || (needs.plan.outputs.native_only == 'false' && needs.docker-build.result == 'success')) && needs.openwrt.result == 'success'
     environment: happy-release
     permissions:
       contents: write
@@ -479,7 +481,7 @@ jobs:
     needs: [plan, collect, draft, docker-build, openwrt, docker-publish, feed]
     if: >-
       !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.collect.result == 'success' && needs.draft.result == 'success' &&
-      needs.docker-build.result == 'success' && needs.openwrt.result == 'success' && needs.docker-publish.result == 'success' && needs.feed.result == 'success'
+      ((needs.plan.outputs.native_only == 'true' && needs.docker-build.result == 'skipped') || (needs.plan.outputs.native_only == 'false' && needs.docker-build.result == 'success')) && needs.openwrt.result == 'success' && ((needs.plan.outputs.native_only == 'true' && needs.docker-publish.result == 'skipped') || (needs.plan.outputs.native_only == 'false' && needs.docker-publish.result == 'success')) && needs.feed.result == 'success'
     environment: happy-release
     permissions:
       contents: write
@@ -532,7 +534,7 @@ jobs:
       contents: read
     needs: [plan, draft, docker-build]
     if: >-
-      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.docker-build.result == 'success'
+      !cancelled() && (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.result == 'success' && needs.draft.result == 'success' && needs.plan.outputs.native_only == 'false' && needs.docker-build.result == 'success'
     uses: ./.github/workflows/docker-hub.yml
     # Forward only these names; the called happy-release job owns the environment.
     secrets:

@@ -54,7 +54,7 @@ class NASPlan(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     m["main"]()
-                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\nnas=on\n" + ("hub=owner/happy\n" if publish else ""))
+                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\nnas=on\nnative_only=false\n" + ("hub=owner/happy\n" if publish else ""))
 
     def test_approved_tag_and_partial_or_empty_preview(self):
         self.validate("", False)
@@ -73,14 +73,43 @@ class NASPlan(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", version]), \
                         patch.dict(ops, source=lambda _:identity, remote_guard=Mock(return_value="repo"),
                                    require_source_ci=Mock(), nas_plan=Mock(side_effect=AssertionError("read NAS"))), \
+                        patch("subprocess.check_output", return_value=f"Release {version}\n"), \
                         patch("subprocess.run") as ancestry:
                     m["main"]()
                     ops["remote_guard"].assert_called_once_with(identity)
                     ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
                     ancestry.assert_called_once()
-                self.assertEqual(out.read_text(), f"version={version}\nhttps=off\nstcp=off\nnas=off\nhub=owner/happy\n")
+                self.assertEqual(out.read_text(), f"version={version}\nhttps=off\nstcp=off\nnas=off\nnative_only=false\nhub=owner/happy\n")
         self.assertFalse(m["core_release"]("v0.1.3"))
         self.assertFalse(m["core_release"]("v1.2.3"))
+
+    def test_native_only_exact_commit_runs_ci_and_preserves_feed_checks(self):
+        tag = "v0.1.2"
+        identity = dict(self.identity, version=tag)
+        with TemporaryDirectory() as temp:
+            output = Path(temp)/"plan"
+            env = dict(RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output), DEFAULT_BRANCH="main",
+                       GITHUB_EVENT_NAME="push", EVENT_CREATED="true", EVENT_DELETED="false")
+            with patch.dict(os.environ, env, clear=True), patch("sys.argv", ["release", "validate", tag]), \
+                    patch.dict(ops, source=lambda _:identity, remote_guard=Mock(return_value="repo"),
+                               require_source_ci=Mock()), patch("subprocess.run") as ancestry, \
+                    patch("subprocess.check_output", return_value="Release native v0.1.2\n\nRelease notes") as subject:
+                m["main"]()
+                self.assertEqual(output.read_text(), "version=v0.1.2\nhttps=off\nstcp=off\nnas=off\nnative_only=true\n")
+                subject.assert_called_once_with(["git", "show", "-s", "--format=%B", identity["sourceCommit"]], text=True)
+                ops["remote_guard"].assert_called_once_with(identity)
+                ops["require_source_ci"].assert_called_once_with("repo", "main", identity["sourceCommit"])
+                ancestry.assert_called_once()
+            env = dict(FEED="b"*64, PLANNED_FEED_COMMIT="c"*40, PUBLISHED_FEED="b"*64,
+                       PUBLISHED_FEED_COMMIT="c"*40,
+                       PUBLISHED_FEED_URL=f"https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/{tag}")
+            with patch.dict(os.environ, env, clear=True):
+                draft = m["distribution_links"](identity, False, native_only=True)
+                self.assertEqual(draft, m["distribution_links"](identity, True, native_only=True))
+                self.assertNotIn("docker pull", draft)
+                self.assertIn("Docker Hub image is not part of this publication", draft)
+                with patch.dict(os.environ, PUBLISHED_FEED="d"*64), self.assertRaisesRegex(ValueError, "OpenWrt feed readback"):
+                    m["distribution_links"](identity, True, native_only=True)
 
     def test_require_both_producer_tool_pins(self):
         builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
@@ -302,7 +331,7 @@ class RetryContract(unittest.TestCase):
         plan = self.workflow.split("\n  plan:\n", 1)[1].split("\n  native:\n", 1)[0]
         permissions = plan.split("    permissions:\n", 1)[1].split("\n    runs-on:", 1)[0]
         self.assertEqual(permissions.splitlines(), ["      actions: read", "      contents: read"])
-        self.assertIn('run: |\n          python3 -IBS scripts/release-downloads.py validate "$VERSION"', plan)
+        self.assertIn('run: python3 -IBS scripts/release-downloads.py validate "$VERSION"', plan)
         self.assertIn("needs: plan", self.workflow.split("\n  native:\n", 1)[1].split("\n  openwrt:", 1)[0])
 
     @classmethod
@@ -460,12 +489,17 @@ class RetryContract(unittest.TestCase):
         self.assertIn("FEED_ID: ${{ needs.openwrt.outputs.feed_artifact_id }}",gate)
         command = textwrap.dedent(gate.split("run: |\n",1)[1])
         def accepted(**updates):
-            env = dict(GITHUB_EVENT_NAME="push",NEW_RELEASE_TAG="true",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",LINUX_RESTART_ID="",
+            env = dict(GITHUB_EVENT_NAME="push",NEW_RELEASE_TAG="true",NATIVE_ONLY="false",HTTPS_PAIR="off",HTTPS_ID="",STCP="off",STCP_ID="",STCP_PINS="",DESKTOP="71",NAS_MODE="on",NAS="72",ROUTER="73",OCI_ID="74",FEED_ID="75",LINUX_RESTART_ID="",
                        OCI="sha256:"+"a"*64,FEED="b"*64)
             env.update(updates)
             return subprocess.run(["bash","-euo","pipefail","-c",command],env=env).returncode == 0
         self.assertTrue(accepted())
         self.assertTrue(accepted(NAS_MODE="off", NAS="", LINUX_RESTART_ID="76"))
+        native = dict(NAS_MODE="off", NAS="", LINUX_RESTART_ID="76", NATIVE_ONLY="true", OCI_ID="", OCI="")
+        self.assertTrue(accepted(**native))
+        for override in (dict(FEED_ID=""), dict(FEED=""), dict(OCI_ID="74"), dict(NEW_RELEASE_TAG="false")):
+            self.assertFalse(accepted(**(native | override)))
+
         for bad in ("", "0", "71", "73", "74", "75", "bad"):
             self.assertFalse(accepted(NAS_MODE="off", NAS="", LINUX_RESTART_ID=bad))
         self.assertFalse(accepted(LINUX_RESTART_ID="76"))
