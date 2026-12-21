@@ -1,7 +1,12 @@
 """Tests for the separate first-release Docker publisher."""
 from copy import deepcopy
 from pathlib import Path
+import json
+import os
 import runpy
+import sys
+import tempfile
+from unittest.mock import patch
 import unittest
 
 MOD = Path(__file__).with_name("publish-docker-followup.py")
@@ -16,6 +21,7 @@ class Push(unittest.TestCase):
                           repository=dict(id=1443073202, full_name="huluohu/Happy", default_branch="main"))
         self.env = dict(GITHUB_SHA=SHA, GITHUB_REF=REF, GITHUB_EVENT_NAME="push",
                         GITHUB_REPOSITORY="huluohu/Happy", GITHUB_RUN_ID="111", OCI_ARTIFACT_ID="234",
+                        NATIVE_RUN="50728743425",
                         INDEX_DIGEST="sha256:" + "1"*64, NATIVE_PRODUCT_PINS="2"*64 + ":" + "3"*64,
                         HUB_REPOSITORY="fooololo/happy", HAPPY_RELEASE_ENABLED="true")
 
@@ -31,7 +37,7 @@ class Push(unittest.TestCase):
             ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "workflow_dispatch"),
             ("GITHUB_REF", "refs/tags/v0.1.3"), ("GITHUB_REPOSITORY", "other/Happy"),
             ("HUB_REPOSITORY", "other/happy"), ("HAPPY_RELEASE_ENABLED", "false"), ("OCI_ARTIFACT_ID", "12,21"),
-            ("INDEX_DIGEST", ""), ("NATIVE_PRODUCT_PINS", "2"*64 + ":" + "2"*64),
+            ("INDEX_DIGEST", ""), ("NATIVE_RUN", "50728743424"), ("NATIVE_PRODUCT_PINS", "2"*64 + ":" + "2"*64),
         ):
             with self.subTest(name=name, value=value):
                 with self.assertRaises(ValueError):
@@ -41,6 +47,41 @@ class Push(unittest.TestCase):
             with self.subTest(name=name, value=value):
                 with self.assertRaises(ValueError):
                     self.module["plan"](deepcopy(self.event) | {name:value}, self.env)
+
+    def test_hosted_entrypoint_verifies_and_publishes_the_pinned_build(self):
+        entry = self.module["main"]
+        namespace = entry.__globals__
+        original = namespace["SOURCE"]
+        run = 50728743425
+        calls = []
+        def select(run_id, revision, version, api):
+            calls.append((run_id, revision, version))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            event = root/"event.json"
+            event.write_text(json.dumps(self.event))
+            github_output = root/"output"
+            env = self.env | dict(GITHUB_EVENT_PATH=str(event), GITHUB_RUN_ATTEMPT="1",
+                                  RUNNER_TEMP=temp, GITHUB_OUTPUT=str(github_output))
+            artifact = dict(id=234, expired=False, name=f"happy-docker-followup-{SHA}-1",
+                            workflow_run=dict(id=111, head_sha=SHA, head_branch="main",
+                                              head_repository_id=1443073202, repository_id=1443073202))
+            with patch.dict(namespace, {"api": lambda _: artifact}), patch.dict(original, {"select": select}), \
+                 patch.dict(os.environ, env, clear=True), \
+                 patch.dict(namespace["HUB"], {"verify": lambda *a, **k: calls.append("verified"), \
+                     "publish_verified_plan": lambda *a, **k: (None, "sha256:"+"1"*64)}):
+                with patch.object(sys, "argv", ["publisher", "verify"]):
+                    entry()
+                    artifact["workflow_run"]["head_sha"] = "f"*40
+                    with self.assertRaisesRegex(ValueError, "not from this exact run"):
+                        entry()
+                    artifact["workflow_run"]["head_sha"] = SHA
+                with patch.object(sys, "argv", ["publisher", "publish"]):
+                    entry()
+            self.assertEqual(calls, [(run, namespace["REVISION"], namespace["VERSION"]), "verified",
+                                     (run, namespace["REVISION"], namespace["VERSION"]),
+                                     (run, namespace["REVISION"], namespace["VERSION"])])
+            self.assertEqual(github_output.read_text(), "digest=sha256:"+"1"*64+"\n")
 
 
 if __name__ == "__main__":

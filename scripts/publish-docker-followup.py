@@ -13,6 +13,7 @@ SOURCE = runpy.run_path(str(ROOT/"select-docker-release-source.py"))
 VERSION = "v0.1.3"
 REVISION = "479caea8b14fc81d9cd80da6b883cd15f5648c7f"
 TARGET = "fooololo/happy"
+NATIVE_RUN = 50728743425
 require = SOURCE["require"]
 field = SOURCE["field"]
 
@@ -31,6 +32,7 @@ def plan(event, env):
             "Docker follow-up requires an ordinary push to the canonical main branch")
     require(env.get("HAPPY_RELEASE_ENABLED") == "true", "Happy release is disabled")
     require(env.get("HUB_REPOSITORY") == TARGET, "Wrong Docker Hub destination")
+    require(env.get("NATIVE_RUN") == str(NATIVE_RUN), "Wrong original native build run")
     for name in ("OCI_ARTIFACT_ID", "GITHUB_RUN_ID"):
         raw = env.get(name, "")
         require(raw.isascii() and raw.isdecimal() and 0 < len(raw) <= 16
@@ -50,8 +52,7 @@ def main():
         os.environ.pop(secret, None)
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
     planned = plan(event, env)
-    run = SOURCE["discover"](REVISION, VERSION, api)
-    SOURCE["select"](run, REVISION, VERSION, api)
+    SOURCE["select"](NATIVE_RUN, REVISION, VERSION, api)
     artifact = api(SOURCE["REPO"] + "/actions/artifacts/" + env["OCI_ARTIFACT_ID"])
     origin = field(artifact, "workflow_run")
     require(field(artifact, "id") == int(env["OCI_ARTIFACT_ID"])
