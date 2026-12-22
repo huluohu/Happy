@@ -28,13 +28,46 @@ IPK_ARCH = {"linux-amd64": "x86_64", "linux-arm64": "aarch64_generic"}
 PAYLOAD_FORMAT = "happy-openwrt-24.10-ipk-payload-v1"
 
 
-def tar_bytes(rows):
+DIRECTORY_MODE = 0o755
+
+
+def archive_bytes(entries):
     result = io.BytesIO()
     with gzip.GzipFile(fileobj=result, filename="", mode="wb", compresslevel=9, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.USTAR_FORMAT) as out:
-            for name, perms, data in rows:
-                out.addfile(STAGE.archive_member("./" + name, perms, len(data)), io.BytesIO(data))
+            for name, perms, data in entries:
+                # data is None for a directory.
+                member = STAGE.archive_member("./" + name, perms, 0 if data is None else len(data))
+                if data is None:
+                    member.type = tarfile.DIRTYPE
+                out.addfile(member, None if data is None else io.BytesIO(data))
     return result.getvalue()
+
+
+def tar_bytes(rows):
+    return archive_bytes(rows)
+
+
+def payload_layout(paths):
+    """The exact member order of an installed payload: every directory before the first
+    file below it. opkg extracts listed entries only and never creates a missing parent
+    directory; a file below an absent directory is lost with
+    "wfopen: ...: No such file or directory"."""
+    directories = {"/".join(parts[:cut]) for path in paths
+                   for parts in (path.split("/"),) for cut in range(1, len(parts))}
+    return sorted(directories | set(paths))
+
+
+def payload_bytes(rows):
+    files = {name: (perms, data) for name, perms, data in rows}
+    entries = []
+    for path in payload_layout(files):
+        if path in files:
+            entries.append((path, *files[path]))
+        else:
+            # OpenWrt's own packages carry directories as "dir/".
+            entries.append((path + "/", DIRECTORY_MODE, None))
+    return archive_bytes(entries)
 
 
 def opkg_arch(target):
@@ -48,7 +81,7 @@ def make_ipk(binary, approved, version, target=TARGET):
     if not APK.VERSION.fullmatch(version) or not STAGE.SHA256.fullmatch(approved):
         raise ValueError("invalid version or independently approved digest")
     rows = APK.approved_rows(binary, approved, target, PAYLOAD_FORMAT)
-    data_archive = tar_bytes(sorted(rows))
+    data_archive = payload_bytes(sorted(rows))
     size = sum(len(data) for _, _, data in rows)
     control = (
         "Package: happy\n"
@@ -127,6 +160,7 @@ def verified_payload(package, index, target=TARGET):
     index_selection(index, target)
     data_name = "./data.tar.gz"
     installed = {}
+    order = []
     executable = None
     installed_init = None
     try:
@@ -149,9 +183,17 @@ def verified_payload(package, index, target=TARGET):
                 with tarfile.open(fileobj=outer.extractfile(member), mode="r|gz") as data:
                     for entry in data:
                         path = entry.name[2:]
-                        if (not entry.isfile() or not entry.name.startswith("./") or
+                        if (not (entry.isfile() or entry.isdir()) or not entry.name.startswith("./") or
                                 any(p in {"", ".", ".."} for p in path.split("/")) or
-                                path in installed or entry.uid or entry.gid):
+                                entry.name in order or entry.uid or entry.gid):
+                            raise ValueError("invalid or duplicate IPK payload entry")
+                        order.append(entry.name)
+                        if entry.isdir():
+                            # The header carries "dir/" like OpenWrt's own packages; tarfile hides that slash.
+                            if entry.size or entry.mode != DIRECTORY_MODE:
+                                raise ValueError("invalid IPK payload directory")
+                            continue
+                        if path in installed:
                             raise ValueError("invalid or duplicate IPK payload entry")
                         limit = STAGE.MAX_BINARY if path == "usr/sbin/happy" else 1 << 20
                         if not 0 < entry.size <= limit or entry.offset_data + entry.size > STAGE.MAX_BINARY + (16 << 20):
@@ -166,6 +208,8 @@ def verified_payload(package, index, target=TARGET):
                             executable = raw
         if len(seen) != 3 or not installed_init or not executable:
             raise ValueError("missing IPK native files")
+        if order != ["./" + name for name in payload_layout(installed)]:
+            raise ValueError("IPK payload directories are missing, unexpected or out of order")
         STAGE.check_elf(executable, target)
         expected = {name: (mode, len(raw), hashlib.sha256(raw).hexdigest())
                     for name, mode, raw in APK.package_rows(executable, target, PAYLOAD_FORMAT)}

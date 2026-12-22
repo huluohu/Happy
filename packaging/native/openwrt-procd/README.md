@@ -963,7 +963,11 @@ python3 packaging/native/openwrt-procd/build-native-ipks.py --verify \
 再用 `renameat2(RENAME_NOREPLACE)` 整体发布；不支持该操作时不覆盖或逐个写入目标目录。
 在一个新的目录中输出 IPK、`Packages.gz`、`Packages.sig` 和校验清单，不输出私钥。
 签名保护源索引，索引绑定 IPK 的长度和 SHA-256；**不能用 `opkg install ./happy.ipk`
-代替从签名源安装**。在工具所在的本机先独立核对发布方公钥摘要和包：
+代替从签名源安装**。
+`data.tar.gz` 在每个文件之前列出它的全部上级目录（`etc/`、`usr/libexec/happy/`、`usr/share/doc/happy/licenses/runtime/` 等，
+0755，属主 0），与 OpenWrt 自带软件包的布局一致：opkg 只解归档里列出的条目，不会创建缺失的上级目录，
+没有目录条目时 `/usr/libexec/happy/openwrt-split-uci.uc` 和 `/usr/share/doc/happy/` 下的文件不会落盘。
+`--verify` 要求这些目录条目恰好是文件需要的那些、各出现一次、顺序正确。在工具所在的本机先独立核对发布方公钥摘要和包：
 
 ```sh
 python3 packaging/native/openwrt-procd/build-signed-ipk-feed.py --verify \

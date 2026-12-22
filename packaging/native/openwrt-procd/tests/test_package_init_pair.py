@@ -124,7 +124,7 @@ class PackagedInitPair(unittest.TestCase):
             init, mode = data["etc/init.d/happy"]
             pin = digest(data[ipk.STAGE.UCI_HELPER][0]).encode()
             data["etc/init.d/happy"] = init.replace(pin, b"0" * 64, 1), mode
-            payload = ipk.tar_bytes([(name, entry.mode, raw) for name, (raw, entry) in data.items()])
+            payload = ipk.payload_bytes([(name, entry.mode, raw) for name, (raw, entry) in data.items()])
             outer["data.tar.gz"] = payload, outer["data.tar.gz"][1]
             mismatch = ipk.tar_bytes([(name, entry.mode, raw) for name, (raw, entry) in outer.items()])
             with self.assertRaisesRegex(ValueError, "trusted caller pin"):
