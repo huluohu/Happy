@@ -16,7 +16,7 @@
 | Docker 一份 Compose 直启并在浏览器完成首设 | 已实现 | 交接源码已有：根目录 `compose.yaml`、一次性 `happy-init`（自签 CA 与管理端证书、首设密码策略、设置码）、待首设模式与浏览器首设页；本机 Docker Engine（linux/arm64）与真实浏览器已验收。尚未发布为镜像，amd64 主机未实跑；旧的摘要固定安装方式保留为高级用法 | [progress.md](handoff/progress.md)（Docker 行）、[plan.md](handoff/plan.md) A1–A8、[docker-hub-install.md](docker-hub-install.md)、`compose.yaml`、`cmd/happy/first_run.go`、`internal/server/first_run.go`、`scripts/verify-compose-first-run.py` |
 | Linux 原生全新安装 | 已实现 | v0.1.3 已发布 amd64/arm64 便携版与 systemd 版；仅支持全新安装和同版重启 | [progress.md](handoff/progress.md)（Linux 行）、[native-linux-systemd.md](native-linux-systemd.md) |
 | Linux 跨版本升级与故障恢复 | 部分 | 候选实现与单测齐全，但全部基于 FakeHost/临时目录，无实走切换与恢复证据 | [progress.md](handoff/progress.md)（Linux 行）、[plan.md](handoff/plan.md) D1–D4、`packaging/native/linux-systemd/internal/native/upgrade.go` |
-| OpenWrt 正式发布与验签安装 | 部分 | 构建/测试依据在，签名/上传/软件源管线已接，向 v0.1.3 追加的编排已实现并离线验证；签名密钥未配置，正式 APK/IPK、软件源、验签安装未发布 | [progress.md](handoff/progress.md)（OpenWrt 行）、[plan.md](handoff/plan.md) B1–B4、`packaging/native/openwrt-procd/release-feed.py`、`.github/workflows/openwrt-first-append.yml` |
+| OpenWrt 正式发布与验签安装 | 部分 | 构建/测试依据在，签名/上传/软件源管线已接，向 v0.1.3 追加的编排已实现并离线验证，签名密钥已生成并写入 `openwrt-signing`；正式 APK/IPK、软件源、验签安装未发布 | [progress.md](handoff/progress.md)（OpenWrt 行）、[plan.md](handoff/plan.md) B1–B4、`packaging/native/openwrt-procd/release-feed.py`、`.github/workflows/openwrt-first-append.yml` |
 | NAS 三平台（群晖/威联通/飞牛） | 部分 | 打包源与部分实验验证在；正式下载与部署生命周期验收未完成 | [progress.md](handoff/progress.md)（NAS 行）、[nas-release.md](nas-release.md)、[nas-qnap-compose.md](nas-qnap-compose.md) |
 
 ## 网络与访问

@@ -1,0 +1,276 @@
+# D1 演练：在实验虚拟机里安装 v0.1.3 并完成首设（2026-12-22）
+
+经所有者同意（2026-12-22）在一次性实验虚拟机 `happy-d-wave` 里演练。安装助手是用本地模拟的正式 Release 记录交接出来的，
+这不构成正式批准，也不改变 GitHub 上的任何东西。模拟记录的做法和交接输出见 [linux-native-d1.txt](linux-native-d1.txt)。
+不含任何密钥、设置码或密码；管理员密码只保存在虚拟机里 root 的私有文件 `/root/d1-lab/owner-password`（0600），没有出现在任何输出里。
+
+## 1. 主机
+
+- `/etc/nsswitch.conf` 的 passwd、group 只有 `files`（备份 `/etc/nsswitch.conf.before-d1`）；服务账号 `happy`（uid 1000，`/usr/sbin/nologin`）。
+- 镜像自带的生成器 `/etc/systemd/system-generators/lxc`（不属于任何软件包）每次重载都会生成全局 drop-in `/run/systemd/system/service.d/zzz-lxc-service.conf`
+  和容器标记 `/run/systemd/container`，安装助手按设计拒绝。实验里把它移到 `/root/d1-lab/lxc-generator.backup` 并清掉已生成的文件。真实主机上没有它。
+- 内核 7.2.12-orbstack，根文件系统 btrfs。
+
+## 2. 交接、预检、安装
+
+```
+{"architecture": "arm64", "bundleSHA256": "ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26", "helperSHA256": "7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9", "status": "helper_staged_not_executed"}
+stage exit 0
+== preflight
+{"stopStatus":"","operation":"preflight","status":"preflight_passed","code":"","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+== install
+{"stopStatus":"","operation":"install","status":"install_unknown","code":"outcome_unknown","transactionID":"569b122b74b8b56908a66a1e60e23979","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 5
+== review-first-owner
+{"status":"refused","code":"stopped_fresh_install_required"}
+exit 3
+== state
+inactive
+disabled
+/opt/happy:
+total 4
+drwxr-xr-x 1 root root  46 Dec 22 12:09 .
+drwxr-xr-x 1 root root  38 Dec 22 12:09 ..
+-rw-r--r-- 1 root root 642 Dec 22 12:09 activation.json
+drwxr-xr-x 1 root root 140 Dec 22 12:09 releases
+
+/opt/happy/releases:
+total 0
+drwxr-xr-x 1 root root 140 Dec 22 12:09 .
+drwxr-xr-x 1 root root  46 Dec 22 12:09 ..
+drwxr-xr-x 1 root root 306 Dec 22 12:09 candidate-v2-479caea8b14fc81d9cd80da6b883cd15f5648c7f-9595f938f32d50ca
+ls: cannot open directory '/var/lib/happy': Permission denied
+ls: cannot open directory '/var/lib/happy-native': Permission denied
+```
+
+`install` 返回 exit 5、`install_unknown`：文件已经发布，但事务停在 `reload_intent`。只读诊断：
+
+```
+== diagnose
+{"stopStatus":"","operation":"diagnose","status":"refused","code":"manual_recovery_required","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+
+exit 0
+== reconcile
+{"stopStatus":"","operation":"reconcile","status":"refused","code":"manual_recovery_required","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+
+exit 0
+== unit
+ls: cannot access '/etc/systemd/system/happy.service.d': No such file or directory
+-rw-r--r-- 1 root root 673 Dec 22 12:09 /etc/systemd/system/happy.service
+LoadState=loaded
+FragmentPath=/etc/systemd/system/happy.service
+DropInPaths=/run/systemd/system/service.d/zzz-lxc-service.conf
+UnitFileState=disabled
+DropInPaths=/run/systemd/system/service.d/zzz-lxc-service.conf
+```
+
+原始原因取自用 v0.1.3 源码临时编译的诊断（用完即删）：`observeOwned: foreign_dropin_directory`，
+即安装触发的 daemon-reload 又生成了那个全局 drop-in（第一次是我把生成器的备份留在了生成器目录里，它仍可执行）。移走之后：
+
+```
+-- generator dir:
+drwxr-xr-x 1 root root  52 Dec 22 12:16 .
+drwxr-xr-x 1 root root 278 Dec 18 15:47 ..
+lrwxrwxrwx 1 root root   9 Oct 15 23:58 systemd-gpt-auto-generator -> /dev/null
+-- artifacts:
+ls: cannot access '/run/systemd/container': No such file or directory
+ls: cannot access '/run/systemd/system/service.d': No such file or directory
+-- unit:
+LoadState=loaded DropInPaths= UnitFileState=disabled 
+== reconcile
+{"stopStatus":"","operation":"reconcile","status":"transaction_pending","code":"explicit_settlement_required","transactionID":"569b122b74b8b56908a66a1e60e23979","requiresInitialization":true,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":["finish-install","finish-uninstall"]}
+
+== diagnose
+{"stopStatus":"","operation":"diagnose","status":"transaction_pending","code":"not_assessed","transactionID":"569b122b74b8b56908a66a1e60e23979","requiresInitialization":true,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":["finish-install","finish-uninstall"]}
+```
+
+事务被读出来为 `transaction_pending`，允许 `finish-install`、`finish-uninstall`。产品没有悄悄继续，而是等明确处置。执行 `finish-install`：
+
+```
+== settle finish-install
+{"stopStatus":"","operation":"settle","status":"installed_initialization_required","code":"","transactionID":"569b122b74b8b56908a66a1e60e23979","requiresInitialization":true,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+== review-first-owner
+{"status":"stopped_fresh_install_reviewed","serviceUser":"happy","binary":"/opt/happy/releases/candidate-v2-479caea8b14fc81d9cd80da6b883cd15f5648c7f-9595f938f32d50ca/happy","binarySHA256":"9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb"}
+exit 0
+== diagnose
+{"stopStatus":"","operation":"diagnose","status":"stopped_same_release","code":"not_assessed","transactionID":"569b122b74b8b56908a66a1e60e23979","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+== state
+inactive
+disabled
+/var/lib/happy:
+total 0
+drwx------ 1 1000 1000   0 Dec 22 12:09 .
+drwxr-xr-x 1    0    0 236 Dec 22 12:09 ..
+
+/var/lib/happy-native:
+total 8
+drwx------ 1 0 0  118 Dec 22 12:16 .
+drwxr-xr-x 1 0 0  236 Dec 22 12:09 ..
+drwx------ 1 0 0    0 Dec 22 12:09 backups
+-rw------- 1 0 0    0 Dec 22 12:09 operation.lock
+-rw------- 1 0 0 1980 Dec 22 12:09 ownership.json
+-rw------- 1 0 0  662 Dec 22 12:16 receipt.json
+drwx------ 1 0 0   74 Dec 22 12:16 transactions
+700 1000:1000 /var/lib/happy
+644 0:0 /etc/systemd/system/happy.service
+644 0:0 /opt/happy/activation.json
+```
+
+## 3. 首个密码策略
+
+策略是实验用的四条合成条目（不是生产数据集）。按文档在所选发行版目录里以服务账号运行导入脚本：
+
+```
+700 happy:happy /home/happy/d1-policy
+700 happy:happy /home/happy/d1-policy/policy
+600 happy:happy /home/happy/d1-policy/policy/password-policy.json
+data id: 117:107730:945
+== import first policy
+Policy import unconfirmed. Inspect the private directory; never retry over a file.
+```
+
+脚本报「未确认」，并要求先查看目录。目录里已经有 `password-policy.json`（0600，happy:happy，236 字节）。原始原因（诊断包装）：
+
+```
+  falsy call: value=False type=bool
+  line 115 locals: published=True listing=['password-policy.json'] NAME(module)='password-policy.json'
+  source line 115: 
+  held kinds: ['tuple', 'tuple', 'tuple', 'tuple'] expected kind tuple
+   now[-1][:6] = (117, 107730, '945', 16832, 1000, 1000)  expected[:6] = (117, 107730, '945', 16832, 1000, 1000)
+   A=True B=True D=True
+   full now[-1] = (117, 107730, '945', 16832, 1000, 1000, 1, 40, 1797913347055516536, 1797913347055516536)
+   full expected = (117, 107730, '945', 16832, 1000, 1000, 1, 0, 1797913346960516570, 1797913346960516570)
+REFUSED: ValueError: first policy unavailable
+  at 146 check(True)
+  at 115 require(now[-1][:6] == expected[:6] and (published or now[-1] == expected)
+  at 25 raise ValueError("first policy unavailable")
+  data listing: ['password-policy.json']
+   identity fd 20 (117, 111890, '945', 33152, 1000, 1000) nlink 1
+   identity fd 16 (117, 107730, '945', 16832, 1000, 1000) nlink 1
+   identity fd 37 (117, 107778, '945', 33261, 0, 0) nlink 1
+   identity fd 31 (117, 111889, '945', 16832, 1000, 1000) nlink 1
+   identity fd 39 (117, 111890, '945', 33152, 1000, 1000) nlink 1
+   identity fd 35 (117, 107730, '945', 16832, 1000, 1000) nlink 1
+    password-policy.json 0o100600 1000 1000 1 236 xattrs []
+exit 0
+```
+
+失败的是脚本最后一次核对 `os.listdir(directory) == [NAME]`。那一刻列表读出来是旧的空列表。对照实验（同一个描述符反复列目录，每次改动后列两次）：
+
+```
+kernel 7.2.12-orbstack-00394-gbecdd6130068, Python 3.12.3, data filesystem: btrfs
+== btrfs (/var/lib/happy parent)
+empty listing: []
+password-policy.json first listing after link: [] | second: ['password-policy.json']
+  after unlink: ['password-policy.json'] ['password-policy.json']
+a.txt first listing after link: ['password-policy.json'] | second: ['password-policy.json', 'a.txt']
+  after unlink: ['a.txt'] ['a.txt']
+zzz.txt first listing after link: ['a.txt'] | second: ['a.txt', 'zzz.txt']
+  after unlink: ['zzz.txt'] ['zzz.txt']
+== tmpfs (/dev/shm)
+empty listing: []
+password-policy.json first listing after link: ['password-policy.json'] | second: ['password-policy.json']
+  after unlink: [] []
+a.txt first listing after link: ['a.txt'] | second: ['a.txt']
+  after unlink: [] []
+zzz.txt first listing after link: ['zzz.txt'] | second: ['zzz.txt']
+  after unlink: [] []
+== ext4 (loop image)
+empty listing: []
+password-policy.json first listing after link: ['password-policy.json'] | second: ['password-policy.json']
+  after unlink: [] []
+a.txt first listing after link: ['a.txt'] | second: ['a.txt']
+  after unlink: [] []
+zzz.txt first listing after link: ['zzz.txt'] | second: ['zzz.txt']
+  after unlink: [] []
+```
+
+只有这台虚拟机的 btrfs 会读到过期内容，tmpfs 和 ext4 都正常。这是 OrbStack 环境的特性，真实 btrfs 上是否如此没有验证。
+已发布文件的摘要与批准的策略一致，产品自己的加载器判定有效：
+
+```
+-- source policy digest:   23d52d45d3261c7f3da2565469a902eb7e68fc7cf5d7078ca968201920435495
+-- imported policy digest: 23d52d45d3261c7f3da2565469a902eb7e68fc7cf5d7078ca968201920435495
+600 happy:happy 236 bytes /var/lib/happy/password-policy.json
+-- product check as the service user:
+{"status":"valid","entryCount":4}
+exit 0
+```
+
+## 4. 首个管理员（真实控制终端）
+
+伪终端驱动程序按提示逐个回答，读出公开计划里的 ID 并原样输入。程序的三个候选 ID 之前都已取消（驱动程序解析错误，没有写入任何账号）。
+
+```
+
+Username: owner
+Display name: Lab Owner
+New password (hidden): 
+Confirm password (hidden): 
+{"plan":{"id":"f7c143ddb6d1ac1927a7df84ada501166734b406cdcc123c","actor":"local-custody:1000","operation":"identity.local_initialize","version":0,"identityVersion":0,"before":{"id":"","username":"","displayName":"","role":"","scoped":false,"serviceNames":[],"disabled":false,"deleted":false,"revision":0,"authVersion":0},"after":{"id":"002faf70e5df353f7d77789a3a7dbe0a0ddaf34c7aa4d5ecea3e7b0707fc1aad","username":"owner","displayName":"Lab Owner","role":"owner","scoped":false,"serviceNames":[],"disabled":false,"deleted":false,"revision":1,"authVersion":1},"disableServices":[],"passwordPolicy":"3efb4dd211e2eabd69fd9660599095b49ace486b803aece4ebea8a0754b8475f","expires":"2026-12-22T12:36:49.603804719+08:00","digest":"f1df341e1c506db8f60e1c3bc9634d5ab26a9cf1c9f5c39b0196038715f3bd4b"}}
+Review the public plan. This local operation invalidates prior account authority and keeps configured services stopped. Type the exact plan ID to confirm; any other line cancels: f7c143ddb6d1ac1927a7df84ada501166734b406cdcc123c
+f7c143ddb6d1ac1927a7df84ada501166734b406cdcc123c
+{"job":{"operation":"identity.local_initialize","planId":"f7c143ddb6d1ac1927a7df84ada501166734b406cdcc123c","id":"35adb8c3d6798480d369140f359b74fd3995db41a67a3d86","actor":"local-custody:1000","digest":"f1df341e1c506db8f60e1c3bc9634d5ab26a9cf1c9f5c39b0196038715f3bd4b","status":"succeeded","version":0,"at":"2026-12-22T12:33:49.645910703+08:00"}}
+-- data directory
+600 1000:1000 236 bytes /var/lib/happy/password-policy.json
+600 1000:1000 0 bytes /var/lib/happy/state.json.lock
+600 1000:1000 27 bytes /var/lib/happy/state.json.identity-required
+600 1000:1000 1336 bytes /var/lib/happy/state.json
+```
+
+之后 `state.json`（1336 字节，0600，服务账号）落盘。
+
+## 5. 启动、登录、配置改动
+
+```
+== start
+{"stopStatus":"","operation":"start","status":"running_management_ready","code":"","transactionID":"324decc98b10856f50b8c0c74dbc6b66","requiresInitialization":false,"managementReady":true,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+== diagnose
+{"stopStatus":"","operation":"diagnose","status":"running_management_ready","code":"not_assessed","transactionID":"324decc98b10856f50b8c0c74dbc6b66","requiresInitialization":false,"managementReady":true,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+== service
+active
+disabled
+MainPID=5596 User=1000 DropInPaths= 
+   5596 happy    happy
+LISTEN 0      4096       127.0.0.1:16666      0.0.0.0:*          
+== public mode
+{"kind":"local-account"}
+
+health/ready 200
+```
+
+```
+target listener: 200
+mode: 200 {"kind":"local-account"}
+
+login: 200 {"ok":true}
+
+state: 200 version 0 identityVersion 1 canWrite True services []
+me: 200 {'username': None, 'displayName': None, 'role': None}
+preview body: {"identityVersion":1,"id":"f10a6af0dcc6100fa4c3bbc09379eb0b2a30bfc4b01f56d1","actor":"002faf70e5df353f7d77789a3a7dbe0a0ddaf34c7aa4d5ecea3e7b0707fc1aad","version":0,"before":null,"after":{"kind":"tcp","name":"lab-forward","listen":"127.0.0.1:28080","target":"127.0.0.1:28081","enabled":true},"expires"
+preview: 200 {'id': 'f10a6af0dcc6100fa4c3bbc09379eb0b2a30bfc4b01f56d1', 'actor': '002faf70e5df353f7d77789a3a7dbe0a0ddaf34c7aa4d5ecea3e7b0707fc1aad', 'digest': '9c1eec006414dd3015e093dcb5ba86464a8ca26261b59dda95b340551d4e93ca'}
+execute: 200 {'operation': None, 'status': 'succeeded', 'version': 1}
+services after: [('lab-forward', 'tcp', '127.0.0.1:28080', '127.0.0.1:28081', True)]
+snapshot written: /root/d1-lab/before-state.json state version 1
+driver exit 0
+```
+
+登录 200；状态可写；预览 200 后执行 200（任务 `succeeded`，状态版本 1）；规则 `lab-forward` 在列表里。升级前的状态快照存为虚拟机里的 `/root/d1-lab/before-state.json`。
+
+## 6. D2、D3 没有做，以及卡在哪
+
+候选版的升级只接受 `happy-native-linux-forward-v2` 前进包，包里必须内嵌一份 `happy-native-forward-evidence-v2` 证据文档，
+列出 7 个用例的真实追踪文件（`scripts/build-native-forward-v2.py`；校验在 `packaging/native/linux-systemd/internal/native/forward_evidence.go`，
+它明确写着记录校验不能证明测试执行过）。仓库里只有校验器和打包器，没有产出这些证据的工具，这 7 例要用真实的旧版和候选版二进制实际跑出来：
+
+1. `old-state-reopen`、2. `candidate-state-reopen`、3. `operator-config-and-user-files-preserved`、6. `pre-start-recover-old`、7. `after-run-deny-old-selection`：
+   可以靠安装助手的命令行走通（停止、启动、升级前后比对、`restore-old-selection`）。
+4. `unresolved-jobs-refuse`：需要先用真实二进制制造一个未决任务（例如让进程在任务执行中被强杀），再确认 `preflight --operation upgrade` 返回 `upgrade_unresolved_jobs`。
+5. `mount-identity-refuse`：需要先登记独立文件盘（`happy folders-enroll`），再更换挂载，确认升级拒绝。
+
+没有完整的 7 例就造不出前进包，也就无法实走升级与恢复。下一步是写出这套用真实二进制的资格认定流程并逐例跑通；这是 D2、D3 本身的工作，不是前置条件之外的东西。
