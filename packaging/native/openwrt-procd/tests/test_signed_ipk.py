@@ -145,12 +145,68 @@ class SignedIPKFeed(unittest.TestCase):
                     rows.append((ipk.STAGE.UCI_HELPER, 0o644, changed))
                 bad = ipk.tar_bytes([("debian-binary", 0o644, b"2.0\n"),
                                      ("control.tar.gz", 0o644, outer["control.tar.gz"][0]),
-                                     ("data.tar.gz", 0o644, ipk.tar_bytes(rows))])
+                                     ("data.tar.gz", 0o644, ipk.payload_bytes(rows))])
                 with self.assertRaisesRegex(ValueError, "package-owned UCI helper"):
                     ipk.verify_split_reader_member(bad, index)
 
             self.assertFalse(any("/state" in k or k.endswith((".pem", ".key")) for k in data))
             self.assertEqual(json.loads(data["usr/share/doc/happy/manifest.json"][0])["target"], "linux-amd64")
+
+    def test_payload_carries_every_directory_and_readback_requires_exactly_that_layout(self):
+        # opkg 24.10 extracts listed entries only: without a "dir/" entry before it, a file
+        # below a directory the device does not have yet is lost (wfopen: No such file).
+        def parents(path):
+            return [path[:cut] for cut in range(1, len(path)) if path[cut] == "/"]
+
+        with tempfile.TemporaryDirectory() as d:
+            binary = Path(d) / "happy"
+            binary.write_bytes(executable(62))
+            package, index = ipk.make_ipk(binary, hashlib.sha256(binary.read_bytes()).hexdigest(), "1.0.0-r1")
+            outer = members(package)
+            data = members(outer["data.tar.gz"][0])
+            with tarfile.open(fileobj=io.BytesIO(outer["data.tar.gz"][0]), mode="r:gz") as archive:
+                entries = [(f.name.removeprefix("./"), f) for f in archive]
+            rows = [(path + "/" if f.isdir() else path, f.mode, None if f.isdir() else data[path][0])
+                    for path, f in entries]
+            self.assertEqual(ipk.archive_bytes(rows), outer["data.tar.gz"][0])
+            position = {path: i for i, (path, _) in enumerate(entries)}
+            directories = {path for path, f in entries if f.isdir()}
+            self.assertEqual(directories, {parent for path in data for parent in parents(path)})
+            self.assertEqual([path for path, _ in entries], sorted(position))
+            self.assertEqual(ipk.payload_layout(data), [path for path, _ in entries])
+            for path, f in entries:
+                if f.isdir():
+                    self.assertEqual((f.mode, f.uid, f.gid, f.size), (0o755, 0, 0, 0))
+                else:
+                    self.assertTrue(all(position[parent] < position[path] for parent in parents(path)), path)
+            ipk.verify_split_reader_member(package, index)
+
+            def repack(changed):
+                return ipk.tar_bytes([(name, f.mode, ipk.archive_bytes(changed) if name == "data.tar.gz" else body)
+                                      for name, (body, f) in outer.items()])
+
+            def without(name):
+                return [row for row in rows if row[0] != name]
+
+            def moved(name, to):
+                rest = without(name)
+                return rest[:to] + [(name, 0o755, None)] + rest[to:]
+
+            helper = ipk.STAGE.UCI_HELPER
+            for fault, changed in (
+                    ("files only, the layout of the first 24.10 release",
+                     [row for row in rows if not row[0].endswith("/")]),
+                    ("one directory missing", without("usr/libexec/happy/")),
+                    ("a directory after its file", moved("usr/libexec/happy/", position[helper])),
+                    ("a repeated directory", rows + [("etc/config/", 0o755, None)]),
+                    ("a directory no file needs", rows + [("usr/share/doc/other/", 0o755, None)]),
+                    ("a directory named like a file", rows + [("etc/config/happy/", 0o755, None)]),
+                    ("a private directory", [(path, 0o700 if path == "usr/libexec/happy/" else mode, body)
+                                             for path, mode, body in rows]),
+                    ("a directory with a body", [(path, mode, b"x" if path == "etc/" else body)
+                                                 for path, mode, body in rows])):
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    ipk.verify_split_reader_member(repack(changed), index)
 
     def test_installed_files_and_receipt_match_manual_and_apk_staging(self):
         with tempfile.TemporaryDirectory() as d:
@@ -191,7 +247,7 @@ class SignedIPKFeed(unittest.TestCase):
                 with self.subTest(name=name, absent=replacement is None):
                     rows = [(path, f.mode, raw if path != name else replacement)
                             for path, (raw, f) in data.items() if path != name or replacement is not None]
-                    changed = ipk.tar_bytes([(path, f.mode, raw if path != "data.tar.gz" else ipk.tar_bytes(rows))
+                    changed = ipk.tar_bytes([(path, f.mode, raw if path != "data.tar.gz" else ipk.payload_bytes(rows))
                                              for path, (raw, f) in outer.items()])
                     with self.assertRaises(ValueError):
                         ipk.verify_split_reader_member(changed, index)
@@ -306,7 +362,7 @@ class SignedIPKFeed(unittest.TestCase):
                 for name in ("usr/sbin/happy", "usr/share/doc/happy/manifest.json"):
                     rows = [(item, entry.mode, other[1][item][0] if item == name else data)
                             for item, (data, entry) in payload.items()]
-                    bad = ipk.tar_bytes([(item, entry.mode, ipk.tar_bytes(rows) if item == "data.tar.gz" else data)
+                    bad = ipk.tar_bytes([(item, entry.mode, ipk.payload_bytes(rows) if item == "data.tar.gz" else data)
                                          for item, (data, entry) in outer.items()])
                     with self.subTest(target=target, name=name), self.assertRaises(ValueError):
                         ipk.verified_payload(bad, index, target)
