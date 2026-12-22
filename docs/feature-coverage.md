@@ -16,7 +16,7 @@
 | Docker 一份 Compose 直启并在浏览器完成首设 | 已实现 | 交接源码已有：根目录 `compose.yaml`、一次性 `happy-init`（自签 CA 与管理端证书、首设密码策略、设置码）、待首设模式与浏览器首设页；本机 Docker Engine（linux/arm64）与真实浏览器已验收。尚未发布为镜像，amd64 主机未实跑；旧的摘要固定安装方式保留为高级用法 | [progress.md](handoff/progress.md)（Docker 行）、[plan.md](handoff/plan.md) A1–A8、[docker-hub-install.md](docker-hub-install.md)、`compose.yaml`、`cmd/happy/first_run.go`、`internal/server/first_run.go`、`scripts/verify-compose-first-run.py` |
 | Linux 原生全新安装 | 已实现 | v0.1.3 已发布 amd64/arm64 便携版与 systemd 版；仅支持全新安装和同版重启 | [progress.md](handoff/progress.md)（Linux 行）、[native-linux-systemd.md](native-linux-systemd.md) |
 | Linux 跨版本升级与故障恢复 | 部分 | 候选实现与单测齐全，但全部基于 FakeHost/临时目录，无实走切换与恢复证据 | [progress.md](handoff/progress.md)（Linux 行）、[plan.md](handoff/plan.md) D1–D4、`packaging/native/linux-systemd/internal/native/upgrade.go` |
-| OpenWrt 正式发布与验签安装 | 部分 | 构建/测试依据在，签名/上传/软件源管线已接，向 v0.1.3 追加的编排已实现并离线验证，签名密钥已生成并写入 `openwrt-signing`；正式 APK/IPK、软件源、验签安装未发布 | [progress.md](handoff/progress.md)（OpenWrt 行）、[plan.md](handoff/plan.md) B1–B4、`packaging/native/openwrt-procd/release-feed.py`、`.github/workflows/openwrt-first-append.yml` |
+| OpenWrt 正式发布与验签安装 | 部分 | 签名密钥已生成并写入 `openwrt-signing`；向 v0.1.3 追加的编排已在 GitHub 上实跑，4 个安装包、3 个公钥和清单已追加到 v0.1.3 Release，软件源分支 `openwrt-feed` 已发布；25.12 的两个 APK 用官方 rootfs 自带的 apk 从已发布的源验签安装通过（两个架构） | 24.10 的两个 IPK 已发布但有缺陷：`data.tar.gz` 缺目录条目，OpenWrt 自带的 opkg 安装时漏掉 53 个文件。修复已写好并验证，未合入 `main`、未发布；已发布的包在替换或撤回之前不能用于安装。实机（路由器）安装、升级、卸载未做 | [progress.md](handoff/progress.md)（OpenWrt 行）、[plan.md](handoff/plan.md) B1–B4、[evidence/2026-12-22/openwrt-first-append-publish.txt](handoff/evidence/2026-12-22/openwrt-first-append-publish.txt)、`packaging/native/openwrt-procd/build-signed-ipk-feed.py`、`.github/workflows/openwrt-first-append.yml` |
 | NAS 三平台（群晖/威联通/飞牛） | 部分 | 打包源与部分实验验证在；正式下载与部署生命周期验收未完成 | [progress.md](handoff/progress.md)（NAS 行）、[nas-release.md](nas-release.md)、[nas-qnap-compose.md](nas-qnap-compose.md) |
 
 ## 网络与访问
@@ -97,7 +97,7 @@
 
 1. Docker 单 Compose 首设：发布含首设的镜像，并在 amd64 主机上用发布镜像实跑一遍（plan A1–A8 已实现并验收，发布见 G2）。
 2. Linux 跨版本升级与故障恢复实机验收（plan D1–D4）。
-3. OpenWrt 签名密钥就位后，在 `main` 上手动触发 `openwrt-first-append` 完成 v0.1.3 补发，再做软件源验签安装（追加编排已实现，plan B2；B1、B3、B4 待办）。
+3. OpenWrt：处理已发布的 24.10 IPK 缺陷（替换、撤回或在 Release 说明里标注暂停），把修复合入 `main`；然后在实机上做安装、升级、卸载（plan B3 的 24.10 部分与 B4）。
 4. 群晖/威联通/飞牛正式下载与部署生命周期验收。
 5. DDNS：真实 Cloudflare 账号与外网更新验收；启用腾讯云编解码；通用 DDNS 从 fixture 扩展到真实服务商；自动 DDNS 模型补 provider 调用与持久化。
 6. FRP：普通 TCP 模式单项停止在物理机上复验（C1 已在开发容器通过）。SMB 更多客户端与账号组合已用同一客户端补测方言与账号排列（C3）；其它客户端实现见第 10 项。

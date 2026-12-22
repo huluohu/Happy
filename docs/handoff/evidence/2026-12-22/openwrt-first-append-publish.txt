@@ -1,0 +1,673 @@
+# OpenWrt v0.1.3 追加：发布、匿名读回与 24.10 包缺陷（2026-12-22）
+
+对应 plan.md 的 B1、B3（B4 仍未做）。所有者决定「OpenWrt 是向 v0.1.3 追加」后执行。
+
+## 1. 结论
+
+- 追加已执行：Release v0.1.3 多出 8 个文件（4 个安装包、3 个公钥、`openwrt.json`），原有 6 个文件未动；
+  软件源分支 `openwrt-feed` 指向提交 `4f365c5ed4e320ed39f6340f354eca94be9386e9`（`stable/` 与 `v0.1.3/` 两处内容相同）。
+- 25.12（APK，`x86_64` 与 `aarch64_generic`）：签名、索引、固定提交的源、用官方 rootfs 自带的 apk 真实安装，全部通过。
+- **24.10（IPK，两个架构）有缺陷**：签名与索引摘要正确，但包内 `data.tar.gz` 只有文件条目、没有目录条目；
+  OpenWrt 自带的 opkg 解包时不会创建上级目录，装到设备上会丢 53 个文件（`/usr/libexec/happy/openwrt-split-uci.uc` 与
+  `/usr/share/doc/happy/` 下的 52 个，含 `manifest.json`）。已发布的这两个 IPK 不能用于安装，需要所有者决定替换还是撤回（见第 8 节）。
+- 缺陷已修复并用真实 opkg 验证（第 7 节），但修复只在分支 `handoff-execution` 上，**没有发布**：Release 与软件源里仍是旧的 IPK。
+
+## 2. 发布过程（GitHub Actions，`.github/workflows/openwrt-first-append.yml`）
+
+工作流按设计只能从 `main` 手动触发，所以把追加编排及三处修正推到了 `main`（`da185c12`、`440b3ea3`、`e8afa3cd`、`e06a28f2`）。
+
+| 运行 | 提交 | 参数 | 结果 |
+| --- | --- | --- | --- |
+| 50980153305 | da185c12 | `publish=false` | 失败：`setup-node` 不接受工作区外的版本文件路径 |
+| 50980610036 | 440b3ea3 | `publish=false` | 通过：从原始提交重建，两架构程序与已发布的四个包逐字节相同 |
+| 50981107833 | 440b3ea3 | `publish=true` | `native`、`packages`、`append` 通过（签名并追加 8 个文件）；`feed-plan` 失败：规划时没有原始提交的 worktree |
+| 50982730751 | e8afa3cd | `publish=true resume_from_run=50981107833` | `feed-plan` 仍失败：规划把 Release 文件绑定到软件源，需要同时下载 Release 工件 |
+| 50985512516 | e06a28f2 | `publish=true resume_from_run=50981107833 resume_feed_sha256=96df91e0…` | `feed-plan`、`feed` 通过：软件源已发布并读回 |
+
+`resume_from_run` 与 `resume_feed_sha256` 是这次新增的两个可选输入：第一次运行已经签名、上传了 Release 文件但没有发布软件源时，
+用原运行的工件 ID 和 `packages` 作业打印的 `FEED_SHA256` 只补做规划与发布，不再签名、不再上传。
+
+```
+$ gh run list --workflow openwrt-first-append.yml
+50985512516	success	e06a28f2
+50982730751	failure	e8afa3cd
+50981107833	failure	440b3ea3
+50980610036	success	440b3ea3
+50980153305	failure	da185c12
+
+发布运行（50981107833）的作业结果：
+X feed-plan in 16s (ID 157391285208)
+✓ append in 27s (ID 157391039075)
+✓ native in 1m57s (ID 157389178369)
+✓ packages in 1m43s (ID 157390153291)
+续跑运行（50985512516）的作业结果：
+✓ feed in 39s (ID 157403633700)
+✓ feed-plan in 16s (ID 157403481928)
+```
+
+## 3. 匿名读回：Release 与软件源
+
+不用令牌下载 Release 的 8 个文件和软件源分支的文件，对照 `openwrt.json`、GitHub API 给出的资产摘要，以及追加前保存的 6 个原有资产。
+
+```
+# Anonymous readback of Release v0.1.3 after the append (2026-12-22T08:19Z)
+## files downloaded anonymously earlier (curl, no token)
+084e2ed49497ca692abda4a30d6f96cc5a56ab5517abcc511e480b4535a5acb7  happy-0.1.3-r0-aarch64_generic.apk
+8c7304dcc72f017012f36970a37ad72bb59e19671fff31cf63b83cf53783d27b  happy-0.1.3-r0-x86_64.apk
+c8ab0e72c45332499831fd0aa4545a8927a6268f0c4282dbac1af2337892d4e6  happy-openwrt-apk.pem
+d288214828031658f9f3b6ad5f52be68159fb91277062f32d70450408dff333c  happy-openwrt-index.pem
+900ebd17d842ae567435280fddd2d34a599318e4228399f4382adc003e2c48d8  happy-openwrt-ipk.pub
+3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000  happy_0.1.3-r0_aarch64_generic.ipk
+ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436  happy_0.1.3-r0_x86_64.ipk
+964ce9ebc2d7fd6317efb7f5bbe6bc673ad9f98385f3597ac79d929b1bc77d2a  openwrt.json
+## digests recorded in the Release's openwrt.json
+match  happy-0.1.3-r0-aarch64_generic.apk 084e2ed49497ca69…
+match  happy-0.1.3-r0-x86_64.apk 8c7304dcc72f0170…
+match  happy-openwrt-apk.pem c8ab0e72c4533249…
+match  happy-openwrt-index.pem d288214828031658…
+match  happy-openwrt-ipk.pub 900ebd17d842ae56…
+match  happy_0.1.3-r0_aarch64_generic.ipk 3192ca88d0500d43…
+match  happy_0.1.3-r0_x86_64.ipk ba84db4a4dfd8051…
+products.amd64 c95062b4fc4fbd89… products.arm64 9595f938f32d50ca… signed True version v0.1.3 sourceCommit 479caea8b14f…
+every OpenWrt download equals its digest in openwrt.json: True
+## the same files served by the feed branch (downloaded anonymously from raw.githubusercontent.com)
+same bytes: feed and Release copies for x86_64
+same bytes: feed and Release copies for aarch64_generic
+## asset digests reported by the GitHub API now
+happy-0.1.3-r0-aarch64_generic.apk	16406288	sha256:084e2ed49497ca692abda4a30d6f96cc5a56ab5517abcc511e480b4535a5acb7
+happy-0.1.3-r0-x86_64.apk	17706394	sha256:8c7304dcc72f017012f36970a37ad72bb59e19671fff31cf63b83cf53783d27b
+happy-openwrt-apk.pem	451	sha256:c8ab0e72c45332499831fd0aa4545a8927a6268f0c4282dbac1af2337892d4e6
+happy-openwrt-index.pem	451	sha256:d288214828031658f9f3b6ad5f52be68159fb91277062f32d70450408dff333c
+happy-openwrt-ipk.pub	104	sha256:900ebd17d842ae567435280fddd2d34a599318e4228399f4382adc003e2c48d8
+happy_0.1.3-r0_aarch64_generic.ipk	16363605	sha256:3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000
+happy_0.1.3-r0_x86_64.ipk	17669888	sha256:ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436
+openwrt.json	1022	sha256:964ce9ebc2d7fd6317efb7f5bbe6bc673ad9f98385f3597ac79d929b1bc77d2a
+```
+
+原有 6 个资产追加前后的摘要相同（`happy-native-*`、`happy-v0.1.3-*`、`release.json`、`SHA256SUMS.release`）。
+公钥与本地密钥库里的公钥逐字节相同（只比对公钥文件）。
+
+## 4. 25.12（APK）：用官方 rootfs 自带的 apk 实走
+
+环境：官方 `openwrt-25.12.6-x86-64-rootfs.tar.gz`（摘要与官方 `sha256sums` 相同）解到一次性 amd64 容器的 chroot 里，
+补上开机才会有的 `/tmp/resolv.conf` 与设备节点。apk 为 3.0.5。
+
+### 4.1 索引：带公钥可用，不带公钥被拒
+
+```
+rootfs: 55e52bb34de582a1ebe56bd50f94ff54ac7c77f5bca9cae807656d1930456da4 (official sha256sums: 55e52bb34de582a1ebe56bd50f94ff54ac7c77f5bca9cae807656d1930456da4)
+$ (device) apk --version
+apk-tools 3.0.5, compiled for x86_64.
+exit 0
+== 1. import the two published public keys and add the stable feed (as in the project README)
+$ (device) mkdir -p /etc/apk/keys /etc/apk/repositories.d && cp /lab/keys/happy-apk.pem /lab/keys/happy-index.pem /etc/apk/keys/ && echo https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12
+https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb
+exit 0
+$ (device) apk update
+ [https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb]
+OK: 10960 distinct packages available
+exit 0
+== 2. negative control: without Happy's keys the same feed must be refused
+$ (device) mkdir -p /etc/apk/keys-none && mv /etc/apk/keys/happy-apk.pem /etc/apk/keys/happy-index.pem /etc/apk/keys-none/ && apk --force-refresh update
+1 unavailable, 0 stale; 10959 distinct packages available
+exit 1
+$ (device) cp /etc/apk/keys-none/*.pem /etc/apk/keys/ && apk --force-refresh update
+ [https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/x86_64/packages.adb]
+OK: 10960 distinct packages available
+exit 0
+```
+
+### 4.2 固定提交的源与候选核对（README 的 `check-apk-feed-candidate.py`）
+
+```
+[
+  {
+    "name": "happy",
+    "version": "0.1.3-r0",
+    "arch": "x86_64",
+    "repositories": [
+      "https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/25.12/x86_64/packages.adb"
+    ],
+    "download-url": "https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/25.12/x86_64/happy-0.1.3-r0-x86_64.apk"
+  }
+]
+== candidate check
+apk-index-candidate-matched no-install-authority
+exit 0
+== negative control: the stable base or another commit must not match
+check-apk-feed-candidate.py: error: expected exactly one cached APK candidate from the approved commit, version and architecture
+```
+
+对照命令（把固定提交换掉）以退出码 2 结束。
+
+### 4.3 取回并验签，模拟安装，真实安装
+
+```
+== 5. fetch and verify the candidate package with the device apk
+$ (device) mkdir -p /lab/fetched && apk --no-logfile fetch --output /lab/fetched happy && ls -l /lab/fetched && apk verify /lab/fetched/*.apk
+Downloading happy-0.1.3-r0
+-rw-r--r--    1 root     root      17706394 Dec 22 06:43 happy-0.1.3-r0.apk
+/lab/fetched/happy-0.1.3-r0.apk: OK
+exit 0
+fetched package is byte-identical to the Release asset
+== 6. a dry-run installation of exactly the approved version
+$ (device) apk --no-logfile --simulate add happy=0.1.3-r0 2>&1 | tail -12
+(1/4) Installing coreutils (9.9-r2)
+(2/4) Installing coreutils-stat (9.9-r2)
+(3/4) Installing coreutils-timeout (9.9-r2)
+(4/4) Installing happy (0.1.3-r0)
+OK: 54.6 MiB in 140 packages
+exit 0
+
+$ (device) apk add happy=0.1.3-r0
+(1/4) Installing coreutils (9.9-r2)
+  Executing coreutils-9.9-r2.post-install
+(2/4) Installing coreutils-stat (9.9-r2)
+  Executing coreutils-stat-9.9-r2.post-install
+  * add alternative: /bin/stat -> /usr/libexec/stat-coreutils
+(3/4) Installing coreutils-timeout (9.9-r2)
+  Executing coreutils-timeout-9.9-r2.post-install
+  * add alternative: /usr/bin/timeout -> /usr/libexec/timeout-coreutils
+(4/4) Installing happy (0.1.3-r0)
+OK: 54.6 MiB in 140 packages
+exit 0
+$ (device) apk list --installed --manifest happy
+happy 0.1.3-r0
+exit 0
+== the package's own file list and what exists on the file system
+happy-0.1.3-r0 contains:
+etc/config/happy
+etc/init.d/happy
+lib/apk/packages/happy.conffiles
+lib/apk/packages/happy.conffiles_static
+lib/apk/packages/happy.list
+usr/libexec/happy/openwrt-split-uci.uc
+usr/sbin/happy
+present /usr/sbin/happy
+present /etc/init.d/happy
+present /etc/config/happy
+present /usr/libexec/happy/openwrt-split-uci.uc
+present /usr/share/doc/happy/manifest.json
+present /usr/share/doc/happy/THIRD_PARTY_NOTICES.md
+regular files under the Happy trees: 60
+== the installed program equals the Release's portable amd64 program (c95062b4…)
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4
+```
+
+apk 自己创建上级目录，所以 APK 不受第 6 节的问题影响：`apk info -L happy` 列出 56 个文件，探测的 6 个路径全部存在。
+
+### 4.4 两个已发布 APK 的验签（带公钥与不带公钥）
+
+```
+$ (device) apk --version; ls /etc/apk/keys/ | grep -c pem; ls /etc/apk/keys/ | grep happy
+apk-tools 3.0.5, compiled for x86_64.
+3
+happy-apk.pem
+happy-index.pem
+exit 0
+== x86_64 with the published package key
+$ (device) apk verify /lab/release/happy-0.1.3-r0-x86_64.apk
+/lab/release/happy-0.1.3-r0-x86_64.apk: OK
+exit 0
+== x86_64 without Happy's keys (control)
+$ (device) apk verify /lab/release/happy-0.1.3-r0-x86_64.apk
+/lab/release/happy-0.1.3-r0-x86_64.apk: UNTRUSTED signature
+exit 1
+== aarch64_generic with the published package key
+$ (device) apk verify /lab/release/happy-0.1.3-r0-aarch64_generic.apk
+/lab/release/happy-0.1.3-r0-aarch64_generic.apk: OK
+exit 0
+== aarch64_generic without Happy's keys (control)
+$ (device) apk verify /lab/release/happy-0.1.3-r0-aarch64_generic.apk
+/lab/release/happy-0.1.3-r0-aarch64_generic.apk: UNTRUSTED signature
+exit 1
+== the keys on the device are the published downloads
+identical to the Release downloads happy-openwrt-apk.pem and happy-openwrt-index.pem
+script exit 0
+```
+
+### 4.5 aarch64_generic：官方 arm64 rootfs 自带的 apk，arm64 主机
+
+```
+rootfs: 8fcb00eb886d9add37e111a4ec43d47d57aa74742281c6a8f348a7a7ec37edb7 (official sha256sums: 8fcb00eb886d9add37e111a4ec43d47d57aa74742281c6a8f348a7a7ec37edb7)
+$ (device) apk --version; cat /etc/apk/arch; apk --print-arch
+apk-tools 3.0.5, compiled for aarch64.
+aarch64_generic
+aarch64
+exit 0
+== 1. without Happy's keys the published feed must be refused
+$ (device) mkdir -p /etc/apk/keys /etc/apk/repositories.d && echo https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/25.12/aarch64_generic/packages.adb > /etc/apk/re
+1 unavailable, 0 stale; 11186 distinct packages available
+exit 1
+== 2. with the two published keys
+$ (device) cp /lab/keys/happy-apk.pem /lab/keys/happy-index.pem /etc/apk/keys/ && apk --force-refresh update
+ [https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/25.12/aarch64_generic/packages.adb]
+OK: 11187 distinct packages available
+exit 0
+$ (device) apk add happy=0.1.3-r0
+(4/4) Installing happy (0.1.3-r0)
+OK: 50.6 MiB in 135 packages
+exit 0
+$ (device) apk list --installed --manifest happy
+happy 0.1.3-r0
+exit 0
+usr/libexec/happy/openwrt-split-uci.uc
+usr/sbin/happy
+exit 0
+$ (device) for p in /usr/sbin/happy /etc/init.d/happy /etc/config/happy /usr/libexec/happy/openwrt-split-uci.uc /usr/share/doc/happy/manifest.json; do test -e $p && echo present $p || echo MISSING $p; done; ech
+present /usr/sbin/happy
+present /etc/init.d/happy
+present /etc/config/happy
+present /usr/libexec/happy/openwrt-split-uci.uc
+present /usr/share/doc/happy/manifest.json
+files: 60
+exit 0
+== the installed program: present /usr/share/doc/happy/manifest.json
+$ (device) sha256sum /usr/sbin/happy
+9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb  /usr/sbin/happy
+exit 0
+(products.arm64 in openwrt.json is 9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb)
+$ (device) apk del happy
+(4/4) Purging coreutils (9.9-r2)
+OK: 10.6 MiB in 131 packages
+exit 0
+$ (device) apk list --installed --manifest happy; ls /usr/sbin/happy 2>&1
+ls: /usr/sbin/happy: No such file or directory
+exit 1
+script exit 1
+```
+
+## 5. 24.10（IPK）：签名与索引正确
+
+`usign` 从仓库固定的源码版本 `f1f65026a94137c91b5466b149ef3ea3f20091e9` 编出（工作树干净），用来验已发布的两个 `Packages.sig`。
+
+```
+usign built from the pinned revision f1f65026 (worktree clean)
+key fingerprint: 4620e922f62780fc  (the file name opkg expects under /etc/opkg/keys/)
+keys/happy-ipk.pub equals the Release download happy-openwrt-ipk.pub
+== x86_64: signature over Packages
+OK
+verify exit 0
+== x86_64: negative control, a modified Packages must fail
+verification failed
+tampered exit 1
+== aarch64_generic: signature over Packages
+OK
+verify exit 0
+== aarch64_generic: negative control, a modified Packages must fail
+verification failed
+tampered exit 1
+feed stable/openwrt.json equals the Release openwrt.json
+== x86_64: the index entry for happy
+Package: happy
+Version: 0.1.3-r0
+Architecture: x86_64
+Size: 17669888
+SHA256sum: ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436
+package on the Release: ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436 17669888
+index digest and size equal the Release file: True
+control: Package: happy | Version: 0.1.3-r0 | Architecture: x86_64
+== x86_64: negative control, another real usign key must fail
+verification failed
+other-key exit 1
+== aarch64_generic: the index entry for happy
+Package: happy
+Version: 0.1.3-r0
+Architecture: aarch64_generic
+Size: 16363605
+SHA256sum: 3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000
+package on the Release: 3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000 16363605
+index digest and size equal the Release file: True
+control: Package: happy | Version: 0.1.3-r0 | Architecture: aarch64_generic
+== aarch64_generic: negative control, another real usign key must fail
+verification failed
+other-key exit 1
+```
+
+索引条目的 `SHA256sum`、`Size` 与 Release 上的 IPK 相同；包内控制字段为 `happy 0.1.3-r0`、架构正确；
+IPK 里的程序摘要等于 Release 便携版 Linux 包里的程序，也等于 `openwrt.json` 的 `products`。
+
+## 6. 24.10：真实 opkg 安装暴露的问题
+
+环境：官方 `openwrt-24.10.8-x86-64-rootfs.tar.gz`（摘要 `6c941902…` 与官方 `sha256sums` 相同），按 README 写给设备的步骤走。
+
+### 6.1 设备信息核对、暂存、验签都正常
+
+```
+DISTRIB_ID='OpenWrt'
+DISTRIB_RELEASE='24.10.8'
+DISTRIB_REVISION='r29233-443ec4032a'
+DISTRIB_TARGET='x86/64'
+DISTRIB_ARCH='x86_64'
+DISTRIB_DESCRIPTION='OpenWrt 24.10.8 r29233-443ec4032a'
+DISTRIB_TAINTS=''
+arch all 1
+arch x86_64 10
+== read-only device-facts check: stable, and the pinned v0.1.3 feed commit
+device-feed-inputs-match no-install-authority
+device-feed-inputs-match no-install-authority
+== negative control: the 25.12 series must not match this 24.10 device
+prepare-feed-client.py: error: device firmware or package architecture does not match the feed
+== stage the client files (stable, and pinned)
+staging exit 0
+staging exit 0
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64
+untrusted comment: public key 4620e922f62780fc
+RWRGIOki9ieA/O1u8NwaDInk9ZN0Ube4coJifj7AmwX7hz2FLM6HAkKA
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/24.10/x86_64
+untrusted comment: public key 4620e922f62780fc
+RWRGIOki9ieA/O1u8NwaDInk9ZN0Ube4coJifj7AmwX7hz2FLM6HAkKA
+== 1. the Happy feed without Happy's key must fail its signature check
+$ (device) cat /etc/opkg/happy.conf; echo keys:; ls /etc/opkg/keys/; grep -n check_signature /etc/opkg.conf
+src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64
+keys:
+d310c6f2833e97f7
+5:option check_signature
+Signature check failed.
+Remove wrong Signature file.
+Happy feed lines:
+31:Downloading https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/Packages.sig
+32:Signature check failed.
+$ (device) opkg list happy
+== 2. import the published key, then update again
+Happy feed lines:
+31:Downloading https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/x86_64/Packages.sig
+32:Signature check passed.
+$ (device) opkg list happy
+happy - 0.1.3-r0 - Happy native private network management
+$ (device) opkg info happy
+Package: happy
+Version: 0.1.3-r0
+Depends: procd, uci, coreutils-stat, ucode, ucode-mod-uci, coreutils-timeout
+Status: unknown ok not-installed
+Architecture: x86_64
+Size: 17669888
+Filename: happy_0.1.3-r0_x86_64.ipk
+
+== 3. the commit-pinned v0.1.3 feed
+Happy feed lines:
+31:Downloading https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/24.10/x86_64/Packages.sig
+32:Signature check passed.
+$ (device) opkg list happy
+happy - 0.1.3-r0 - Happy native private network management
+```
+
+不带公钥时 Happy 源 `Signature check failed.`，而 opkg 的退出码仍是 0——与 README「不能只看命令退出码」一致。
+
+### 6.2 真实安装：只落盘 3 个文件
+
+```
+== 5. dry run, then a real installation from the signed feed
+$ (device) opkg install --noaction happy
+Installing happy (0.1.3-r0) to root...
+Downloading https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/24.10/x86_64/happy_0.1.3-r0_x86_64.ipk
+exit 0
+$ (device) opkg install happy
+Installing happy (0.1.3-r0) to root...
+Collected errors:
+Downloading https://raw.githubusercontent.com/huluohu/Happy/4f365c5ed4e320ed39f6340f354eca94be9386e9/v0.1.3/24.10/x86_64/happy_0.1.3-r0_x86_64.ipk
+Configuring happy.
+$ (device) opkg status happy
+Package: happy
+Version: 0.1.3-r0
+Status: install user installed
+Architecture: x86_64
+Installed-Time: 1797923932
+
+exit 0
+$ (device) opkg list-installed | grep -i happy; ls -l /usr/sbin/happy /etc/init.d/happy /etc/config/happy
+happy - 0.1.3-r0
+-rw-r--r--    1 root     root           145 Jan  1  1970 /etc/config/happy
+-rwxr-xr-x    1 root     root         22287 Jan  1  1970 /etc/init.d/happy
+-rwxr-xr-x    1 root     root      45047968 Jan  1  1970 /usr/sbin/happy
+exit 0
+ * wfopen: /usr/libexec/happy/openwrt-split-uci.uc: No such file or directory.
+ * wfopen: /usr/share/doc/happy/THIRD_PARTY_NOTICES.md: No such file or directory.
+ * wfopen: /usr/share/doc/happy/licenses/IETF-STUN.md: No such file or directory.
+ * wfopen: …（共 53 条，其余均为 /usr/share/doc/happy/ 下的文件）
+== 6. the installed program equals the program of the Release's portable amd64 Linux package
+programs in the portable package:
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  portable/happy-v0.1.3-linux-amd64/happy
+installed by opkg:
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  rootfs24/usr/sbin/happy
+program inside the IPK: c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4
+```
+
+### 6.3 原因
+
+```
+$ tar -tvzf data.tar.gz | awk '{print substr($1,1,1)}' | sort | uniq -c      # 已发布的 IPK
+     56 -                                                                                   # 全是普通文件
+$ tar -tvzf data.tar.gz | awk '{print substr($1,1,1)}' | sort | uniq -c      # 官方 coreutils-timeout 9.7-r1
+      1 -
+      3 d                                                                    # ./  ./usr/  ./usr/libexec/
+```
+
+OpenWrt 自带 opkg 的解包器只解归档里列出的条目，不创建缺失的上级目录。`/etc/config`、`/etc/init.d`、`/usr/sbin` 设备上本来就有，
+所以那 3 个文件落盘了；`/usr/libexec/happy` 和 `/usr/share/doc/happy/…` 是本包才会带来的目录，其下 53 个文件全部丢失。
+opkg 把安装标成 `install user installed`，同时打印一批 `wfopen` 错误。
+
+把同一批文件加上目录条目重新打包，同一个 chroot 里安装：
+
+```
+entries by type in the repacked data.tar.gz:
+     56 -
+     57 d
+4620e922f62780fc
+d310c6f2833e97f7
+Installing happy (0.1.3-r0) to root...
+Configuring happy.
+install exit 0
+== opkg files happy (count by top directory)
+56
+      1 /etc/config/happy
+      1 /etc/init.d/happy
+      1 /usr/libexec/happy
+      1 /usr/sbin/happy
+     52 /usr/share/doc
+== files on the file system under the three trees
+56
+== the program and the manifest are present
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4
+-rw-r--r-- 1 root root 849 Jan  1  1970 rootfs24/usr/share/doc/happy/manifest.json
+
+rootfs24/usr/libexec/happy/:
+total 4
+-rw-r--r-- 1 root root 3755 Jan  1  1970 openwrt-split-uci.uc
+== status
+Package: happy
+Version: 0.1.3-r0
+Status: install user installed
+Architecture: x86_64
+Conffiles:
+ /etc/config/happy ebd4733e5d39f69839fd6e53a65a14c52bffac31beef1cadd00e95784fbd8108
+Installed-Time: 1797924096
+
+== remove
+ * opkg_files_cmd: Package happy not installed.
+ls: /usr/sbin/happy: No such file or directory
+/usr/libexec/happy:
+
+/usr/share/doc/happy:
+licenses
+script exit 0
+```
+
+卸载后留下空目录是 opkg 的既有行为：官方包 `luci-lib-jsonc` 卸载后 `/usr/lib/lua/luci` 同样留下，opkg 记录的清单里只有普通文件。
+
+## 7. 修复与验证
+
+改动（未提交到 `main`，未发布）：
+
+```
+packaging/native/openwrt-procd/README.md           |  6 ++-
+ .../native/openwrt-procd/build-signed-ipk-feed.py  | 56 ++++++++++++++++---
+ .../openwrt-procd/tests/test_package_init_pair.py  |  2 +-
+ .../native/openwrt-procd/tests/test_signed_ipk.py  | 62 ++++++++++++++++++++--
+ 4 files changed, 115 insertions(+), 11 deletions(-)
+```
+
+- `build-signed-ipk-feed.py`：`make_ipk` 改用 `payload_bytes`，每个文件之前写入它的全部上级目录条目（`dir/`，0755，属主 0），
+  顺序与 OpenWrt 自带包一致；`verified_payload` 要求目录条目恰好是文件需要的那些、各出现一次、元数据规范、顺序正确。
+  仓库里没有其它代码读 IPK 的 `data.tar.gz`；`build-native-ipks.py` 等调用方经 `make_ipk` 自动得到新布局。
+- 新测试 `test_payload_carries_every_directory_and_readback_requires_exactly_that_layout`：规范布局回读逐字节一致、
+  目录集合与顺序正确；8 种变体被拒——只有文件（v0.1.3 的布局）、缺一个目录、目录排在其文件之后、重复目录、没人需要的目录、
+  与文件同名的目录、0700 的目录、带内容的目录。
+- 既有测试里用文件行重打 `data.tar.gz` 的四处改用 `payload_bytes`。
+
+离线测试（Linux 容器 `happy-dev`，仓库的原生副本）：
+
+```
+$ cd packaging/native/openwrt-procd/tests && python3 -E -s -B -m unittest <module>   # happy-dev，/work 原生副本
+test_signed_ipk: Ran 11 tests … OK          test_prepare_package_input: Ran 7 tests … OK
+test_package_init_pair: Ran 5 tests … OK    test_build_ipk_publication: Ran 2 tests … OK
+test_installed_ipk: Ran 8 tests … OK        test_retained_ipk: Ran 7 tests … OK
+test_ipk_upgrade: Ran 3 tests … OK
+
+$ python3 -E -s -B -m unittest discover -p 'test_*.py'      # 整个目录，改动后与未改动的基线各跑一遍
+Ran 476 tests in 141.742s
+FAILED (failures=17, errors=15, skipped=3)
+失败项与基线逐项相同（32 条），都在依赖 x86-64 构建主机、node 或特定文件系统的模块里：
+17 (test_local_apk_receipt.
+6 (test_native_apks.
+4 (test_disabled_output.
+3 (test_combined_archives.
+1 (test_prepare_split_uci.
+1 (test_disabled_restore.
+```
+
+### 7.1 用修复后的工具重建，再交给真实 opkg
+
+输入是 Release 上便携版 Linux 包里的两个程序（摘要等于 `openwrt.json` 的 `products`）；实验用一次性 usign 密钥签一个本地软件源，
+不使用正式密钥，不发布任何东西。
+
+```
+programs: amd64 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  arm64 9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb
+x86_64: 17670484 bytes, 56 files, 56 directories (published: 56 files, 0 directories); files identical to the published IPK: True
+aarch64_generic: 16365258 bytes, 56 files, 56 directories (published: 56 files, 0 directories); files identical to the published IPK: True
+lab key fingerprint: f0434b5d7c5ee2de
+```
+
+重建出的两个 IPK 的文件与已发布的 IPK 逐项相同（名称、权限、摘要），只是多了目录条目。
+
+x86_64：全新解开的 24.10.8 x86/64 rootfs，依赖取自 OpenWrt 官方源。
+
+```
+== the device
+$ (device) grep DISTRIB_RELEASE /etc/openwrt_release; opkg print-architecture | tail -1
+DISTRIB_RELEASE='24.10.8'
+arch x86_64 10
+exit 0
+== 1. the lab feed without its key
+feeds verified: 7 of 8, download failures: 0
+Signature check failed.
+$ (device) opkg list happy
+exit 0
+== 2. with the key
+feeds verified: 8 of 8, download failures: 0
+$ (device) opkg list happy
+happy - 0.1.3-r0 - Happy native private network management
+exit 0
+$ (device) opkg install happy
+Installing happy (0.1.3-r0) to root...
+Installing coreutils (9.7-r1) to root...
+Installing coreutils-stat (9.7-r1) to root...
+Installing coreutils-timeout (9.7-r1) to root...
+Configuring coreutils.
+Configuring coreutils-stat.
+Configuring coreutils-timeout.
+Configuring happy.
+exit 0
+opkg files happy: 56 files
+installed files: 56, compared with the package rows: 56, differing: [], missing: [], unexpected: []
+$ (device) opkg status happy | grep -v '^Depends\|^Description\|^Section'
+Package: happy
+Version: 0.1.3-r0
+Status: install user installed
+Architecture: x86_64
+Conffiles:
+ /etc/config/happy ebd4733e5d39f69839fd6e53a65a14c52bffac31beef1cadd00e95784fbd8108
+Installed-Time: 1797926629
+
+exit 0
+$ (device) ls -l /usr/libexec/happy/ /usr/share/doc/happy/manifest.json
+-rw-r--r--    1 root     root           849 Jan  1  1970 /usr/share/doc/happy/manifest.json
+
+/usr/libexec/happy/:
+-rw-r--r--    1 root     root          3755 Jan  1  1970 openwrt-split-uci.uc
+exit 0
+== 3. removal
+$ (device) opkg remove happy
+Removing package happy from root...
+exit 0
+$ (device) opkg files happy; ls -d /usr/libexec/happy /usr/share/doc/happy /usr/share/doc 2>&1
+Collected errors:
+/usr/libexec/happy
+/usr/share/doc
+/usr/share/doc/happy
+exit 0
+script exit 0
+```
+
+aarch64_generic：arm64 主机上的全新 24.10.8 armsr/armv8 rootfs（摘要 `eab7e31f…` 与官方 `sha256sums` 相同）。
+
+```
+== the device
+$ (device) grep DISTRIB_RELEASE /etc/openwrt_release; opkg print-architecture | tail -1
+DISTRIB_RELEASE='24.10.8'
+arch aarch64_generic 10
+exit 0
+== 1. the lab feed without its key
+feeds verified: 7 of 8, download failures: 0
+Signature check failed.
+$ (device) opkg list happy
+exit 0
+== 2. with the key
+feeds verified: 8 of 8, download failures: 0
+$ (device) opkg list happy
+happy - 0.1.3-r0 - Happy native private network management
+exit 0
+$ (device) opkg install happy
+Installing happy (0.1.3-r0) to root...
+Configuring happy.
+exit 0
+opkg files happy: 56 files
+installed files: 56, compared with the package rows: 56, differing: [], missing: [], unexpected: []
+$ (device) opkg status happy | grep -v '^Depends\|^Description\|^Section'
+Package: happy
+Version: 0.1.3-r0
+Status: install user installed
+Architecture: aarch64_generic
+Conffiles:
+ /etc/config/happy ebd4733e5d39f69839fd6e53a65a14c52bffac31beef1cadd00e95784fbd8108
+Installed-Time: 1797927166
+
+exit 0
+$ (device) ls -l /usr/libexec/happy/ /usr/share/doc/happy/manifest.json
+-rw-r--r--    1 root     root           849 Jan  1  1970 /usr/share/doc/happy/manifest.json
+
+/usr/libexec/happy/:
+-rw-r--r--    1 root     root          3755 Jan  1  1970 openwrt-split-uci.uc
+exit 0
+== 3. removal
+$ (device) opkg remove happy
+Removing package happy from root...
+exit 0
+$ (device) opkg files happy; ls -d /usr/libexec/happy /usr/share/doc/happy /usr/share/doc 2>&1
+Collected errors:
+/usr/libexec/happy
+/usr/share/doc
+/usr/share/doc/happy
+exit 0
+script exit 0
+```
+
+## 8. 没做、待决定
+
+- B4 实机：以上都是官方 rootfs 的 chroot 与仿真/原生容器，不是路由器。
+- 已发布的 24.10 IPK 仍是缺陷版本。追加工具按设计不替换已有文件（`Existing release asset differs; no upload allowed`），
+  软件源也不重发同版，所以替换或撤回都需要所有者决定并另行安排：
+  替换（删掉 Release 上的 2 个 IPK 和 `openwrt.json`，软件源分支以新提交更新 24.10 的内容）、
+  撤回（从 v0.1.3 去掉 24.10 的文件，随下一个版本发布修好的包），或在 Release 说明里标明 24.10 暂不可用。
+- 修复要先合入 `main`（签名在 GitHub 环境里做），下一版的签名管线才会产出正确的 IPK。
+- 私钥只在本机 `~/.config/happy/openwrt-signing` 和 GitHub 环境里；所有者需要备份，不要重新生成。
