@@ -97,6 +97,11 @@ func start115BrowserFixture(t *testing.T, app string, start func(http.Handler) *
 	var mu sync.Mutex
 	challenge := ""
 	f.api = start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			// The browser's own request for the consent page icon is not a provider call.
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		f.apiCalls.Add(1)
 		q := r.URL.Query()
 		callback := f.management.Load().(string) + cloudstorage.Reference115Callback

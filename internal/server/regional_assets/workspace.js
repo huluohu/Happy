@@ -241,6 +241,9 @@
     let openBaiduScheduleCheck = null;
     let refusedBaiduOutboundGrant = null;
     let baiduManualFillScope = null;
+    // The pair and one-way upload panels of the 115 and Aliyun test channels
+    // show the same saved folder pair; a save or removal in one repaints the others.
+    const presetSiblings=[];
     const setupSchedule = (mode) => {
       const pair=mode==="pair", outbound=mode==="outbound";
       const officialInbound=(open115||openAli)&&mode==="inbound";
@@ -397,10 +400,14 @@
           if(choose)choose.hidden=true;
         }
       };
-      const supportsPreset=(provider==="baidu"||ref115||ali)&&pair;
-      const requireSavedResume=(ref115||ali)&&pair;
+      // The one-way upload task of a reference write channel is its pair task
+      // without the import direction: same saved choice, receipts and review.
+      const referencePaired=(ref115||ali)&&(pair||outbound);
+      const supportsPreset=(provider==="baidu"&&pair)||referencePaired;
+      const requireSavedResume=referencePaired;
       let preset=null,presetLoaded=false,scheduleActive=false,presetGeneration=0;
-      const alipanPair=ali&&pair;
+      const alipanPair=ali&&(pair||outbound);
+      const syncPresets=()=>{for(const view of presetSiblings)if(view!==scheduleView)view.repaintPreset?.();};
       let alipanReceipt=null,alipanCheckKey=null;
       const showAlipanCheck=view=>{
         const panel=schedulePanel.querySelector("[data-alipan-job-check]");
@@ -831,7 +838,7 @@
             return;
           }
           await req(provider,"pair-preset/forget",{id:p.id}); schedulePick++;
-          schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset();
+          schedulePanel.querySelector("[data-schedule-target]")?.replaceChildren(); await paintPreset(); syncPresets();
         }).dataset.baiduPresetForget="";
         return observed;
       }
@@ -1168,7 +1175,7 @@
             }
             const label=t(openAli&&result.state==="check-remote-roster"?"alipanOpenReadRefused":quark&&pair&&result.state==="check-prior"?"quarkPairCheckPrior":quark&&(outbound||pair)&&result.state==="check-remote"?"quarkOwnedOutboundUnknown":ali&&result.state==="alipan-scope-stopped"?"alipanPairScopeStopped":ali&&result.state==="alipan-upload-unknown"?"alipanPairUploadUnknown":ref115&&result.state==="auth-failed"?"reference115Expired":(ref115||officialInbound)&&result.state==="check-remote-roster"?"reference115ReadRefused":quark&&result.state==="check-remote-roster"?"quarkOwnedScheduleStopped":"baiduSchedule-"+result.state);
             info.textContent=result.state==="idle"?"":label+" · "+result.source+(pair?" ↔ ":" → ")+result.destination+
-              (pair?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+" · "+t("baiduPair-import")+": "+result.imported:
+              (pair||referencePaired?" · "+t(ref115?"reference115Upload":ali?"alipanUpload":"baiduPair-upload")+": "+result.uploaded+(pair?" · "+t("baiduPair-import")+": "+result.imported:""):
               " · "+t("baiduScheduleAdded")+result.copied)+" · "+t("baiduScheduleKept")+result.kept+
               (officialInbound?" · ID "+result[inboundJobKey]:"")+
               (inboundBaidu&&Number.isSafeInteger(result.totalCopied)&&result.totalCopied>0||officialInbound?
@@ -1367,7 +1374,7 @@
         if(alipanPair){alipanReceipt=null;alipanCheckKey=null;scheduleStatusRead=null;}
         if(provider==="baidu"||officialInbound)scheduleStatusRead=null; // Let the replacement view read its receipt immediately.
         scheduledCheck=null;
-        scheduleEnabled=(officialInbound&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||(pair&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
+        scheduleEnabled=(officialInbound&&!pair&&!outbound&&state.available)||(quark&&(!(outbound||pair)||!!state.quarkOwnedWrite))||(provider==="baidu"&&!!state.directory&&(!(outbound||pair)||!!state.baiduScheduleUpload))||((pair||outbound)&&(ref115&&!!state.reference115Write||ali&&!!state.alipanWrite));
         schedulePick++;
         if(!scheduleEnabled) {
           if((requireSavedResume||(pair&&provider==="baidu"&&state.directory))&&state.available) {
@@ -1376,8 +1383,8 @@
           }
           return;
         }
-        add(schedulePanel,"h3",t(officialInbound?(openAli?"alipanOpenSchedule":"official115Schedule"):quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
-        add(schedulePanel,"p",t(officialInbound?(openAli?"alipanOpenScheduleScope":"official115ScheduleScope"):quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
+        add(schedulePanel,"h3",t(officialInbound?(openAli?"alipanOpenSchedule":"official115Schedule"):quark&&pair?"quarkTimedPair":quark&&outbound?"quarkOwnedOutbound":referencePaired&&outbound?(ref115?"reference115UploadSchedule":"alipanUploadSchedule"):pair?"baiduPairSchedule":outbound?"baiduUploadSchedule":"baiduSchedule"));
+        add(schedulePanel,"p",t(officialInbound?(openAli?"alipanOpenScheduleScope":"official115ScheduleScope"):quark&&pair?"quarkTimedPairScope":quark&&outbound?"quarkOwnedOutboundScope":quark?"quarkOwnedScheduleScope":referencePaired&&outbound?(ref115?"reference115UploadScheduleScope":"alipanUploadScheduleScope"):pair?"baiduPairScheduleScope":outbound?"baiduUploadScheduleScope":"baiduScheduleScope"));
         if(officialInbound&&state.connected&&!scheduleConnected)add(schedulePanel,"p",t(officialReviewChanged));
         const pick=add(schedulePanel,"div");
         pick.dataset.scheduleTarget="";
@@ -1405,7 +1412,7 @@
           add(schedulePanel,"ul").dataset.alipanTimedPairRows="";
           add(schedulePanel,"div").dataset.alipanJobCheck="";
         }
-        if(pair&&(provider==="baidu"||ref115))add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
+        if(pair&&(provider==="baidu"||ref115)||ref115&&outbound)add(schedulePanel,"ul").dataset.regionalTimedPairRows="";
         if(baiduPair||baiduOutbound)add(schedulePanel,"div").dataset.baiduScheduledRecovery="";
         const choose=button(schedulePanel,t("baiduScheduleChoose"),()=>{
           if(officialInbound&&(!slot115||!choose.isConnected||!scheduleConnected||scheduleMutation||scheduleActive))return;
@@ -1413,7 +1420,7 @@
           return chooseScheduleFolder("root",pick);
         });
         choose.dataset.scheduleChoose="";choose.hidden=officialInbound||!scheduleConnected||requireSavedResume||baiduEditFenced()||baiduPair;
-        if(ali&&pair) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
+        if(ali&&(pair||outbound)) choose.textContent=t("baiduScheduleChoose")+" · "+scheduleFolder;
         if(provider==="baidu")showBaiduStop(null);
         else{
           const stop=button(schedulePanel,t(pair?"baiduPairScheduleStop":outbound?"baiduUploadScheduleStop":"baiduScheduleStop"),async()=>{
@@ -1589,7 +1596,7 @@
             await req(provider,"pair-preset/save",{id:preset?.id||"",local,...(ali?{remoteFolder:scheduleSelection}:{})});
             report(t("baiduPresetSaved"));
             if(requireSavedResume) {schedulePick++;pick.replaceChildren();}
-            await paintPreset();
+            await paintPreset(); syncPresets();
           }).dataset.baiduPresetSave="";
         }
         const denial=baiduPair&&prior?add(pick,"div"):null;
@@ -1787,7 +1794,7 @@
         renderLaunch();
         button(pick,t("cancelFill"),()=>{schedulePick++;pick.replaceChildren()});
       }
-      if(provider==="baidu" || (officialInbound&&!pair&&!outbound) || quark || ((ref115||ali)&&pair))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
+      if(provider==="baidu" || (officialInbound&&!pair&&!outbound) || quark || ((ref115||ali)&&(pair||outbound)))window.setInterval(()=>showScheduledImport().catch(()=>{}),1500);
       scheduleView.retireBaiduChoice=()=>{
         // A new cloud listing invalidates the folder review, even if the
         // listing fails. Leave a dispatched mutation and its receipt alone.
@@ -1821,7 +1828,7 @@
         pick.replaceChildren();
       };
       scheduleView.selectRemote=(selection,path)=>{
-        if(!ali||!pair)return;
+        if(!ali||!(pair||outbound))return;
         // A new listing invalidates the prior button before the next local job poll.
         // Only a fresh status may offer the original read; never replay it here.
         if(selection===null)showAlipanCheck(null);
@@ -1833,6 +1840,10 @@
         if(choose){choose.textContent=t("baiduScheduleChoose")+" · "+path; choose.disabled=selection===null;}
         paintPreset().catch(()=>{});
       };
+      if(supportsPreset){
+        scheduleView.repaintPreset=()=>paintPreset().catch(()=>{});
+        presetSiblings.push(scheduleView);
+      }
       return scheduleView;
     };
     const scheduleView=setupSchedule("inbound");
@@ -3363,7 +3374,7 @@
         if(open115){bindReceipts115(s);device115Mode=s.official115Device===true;scheduleView(s);}
         if(openAli)scheduleView(s);
         // Recovery after an expired 115 preview may only refresh local status.
-        if((ref115&&!disconnectedStatus)||ali)pairScheduleView(s);
+        if((ref115&&!disconnectedStatus)||ali){pairScheduleView(s);uploadScheduleView(s);}
         if (!s.available){
           if(provider==="baidu"&&s.baiduContainerEnrollment===true&&s.connected===false&&
              response?.status===200&&!response.redirected&&response.url===window.location.origin+"/api/cloud-storage/baidu/status")
@@ -4590,6 +4601,7 @@
           const readReference115Expiry=async()=>{
             clearCurrentView();
             pairScheduleView({});
+            uploadScheduleView({});
             const page=pageGeneration;
             context.textContent=t("reference115Expired");
             let now;
@@ -4725,6 +4737,7 @@
           exportPanel.replaceChildren();
           if (nested) {
             pairScheduleView.selectRemote(null,s.folder);
+            uploadScheduleView.selectRemote(null,s.folder);
             alipanLocation.replaceChildren();
             fill.replaceChildren();
             folderLoad++;
@@ -4817,11 +4830,11 @@
               add(alipanLocation,"p",t(selectable && uploadEnabled?"alipanChildWriteScope":"alipanChildReadOnly"));
               if (selectable) {
                 childUploadTools(alipanLocation,snapshot.selection,path);
-                if(uploadEnabled) pairScheduleView.selectRemote(snapshot.selection,path);
+                if(uploadEnabled){pairScheduleView.selectRemote(snapshot.selection,path);uploadScheduleView.selectRemote(snapshot.selection,path);}
               }
               button(alipanLocation,t("alipanParent"),()=>generation===pageGeneration&&browse(snapshot.up)).dataset.action="alipan-folder-up";
             }
-            if (!isChild) pairScheduleView.selectRemote("",s.folder);
+            if (!isChild){pairScheduleView.selectRemote("",s.folder);uploadScheduleView.selectRemote("",s.folder);}
             for (const el of actions.querySelectorAll("[data-alipan-open],[data-alipan-check],[data-action=alipan-pair-open]")) el.hidden=isChild;
           }
           if (!snapshot.entries.length) add(rows, "li", t("empty"));

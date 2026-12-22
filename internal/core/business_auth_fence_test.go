@@ -51,7 +51,7 @@ func TestBusinessAuthUnknownDisabledMoveFencesBothAddresses(t *testing.T) {
 	g, p := credentialGateway(t)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("UNAUTHENTICATED ROOT")) }))
 	defer up.Close()
-	addresses := []string{freeAddress(t), freeAddress(t)}
+	addresses := freeAddresses(t, 2)
 	for i, address := range addresses {
 		root := Spec{Name: []string{"root-old", "root-new"}[i], Kind: "http", Listen: address, Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}
 		plan, e := g.Preview(p, root)

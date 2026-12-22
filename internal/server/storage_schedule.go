@@ -23,9 +23,27 @@ const oneDrivePairSchedule = "onedrive-pair"
 const quarkPairSchedule = "quark-owned-pair"
 const quarkUploadSchedule = "quark-owned-outbound"
 const reference115PairSchedule = "115-pair"
+const reference115UploadSchedule = "115-upload"
+const alipanUploadSchedule = "alipan-upload"
 
 func storagePaired(provider string) bool {
-	return provider == oneDrivePairSchedule || provider == quarkPairSchedule || provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule
+	return provider == oneDrivePairSchedule || provider == quarkPairSchedule || provider == baiduPairSchedule ||
+		isReference115Pair(provider) || isAlipanPair(provider)
+}
+
+// The one-way upload tasks of the two reference write channels share the
+// admission, saved choice, receipts and stop review of their pair task. Only
+// the round differs: it plans no import.
+func isReference115Pair(provider string) bool {
+	return provider == reference115PairSchedule || provider == reference115UploadSchedule
+}
+
+func isAlipanPair(provider string) bool {
+	return provider == alipanPairSchedule || provider == alipanUploadSchedule
+}
+
+func uploadOnlySchedule(provider string) bool {
+	return provider == reference115UploadSchedule || provider == alipanUploadSchedule
 }
 
 type storageScheduleInput struct {
@@ -290,7 +308,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 	if isBaiduSchedule(provider) {
 		baidu = s.scheduledBaiduConnection(p.Session)
 	}
-	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (provider == reference115PairSchedule && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (provider == alipanPairSchedule && s.regionalStorage["alipan-reference"] == nil) || (isBaiduSchedule(provider) && baidu == nil) {
+	if !s.requireTLS || r.TLS == nil || (provider == oneDrivePairSchedule && (s.oneDrive == nil || s.oneDriveUpload == nil)) || (provider == "onedrive" && s.oneDrive == nil) || ((provider == cloudstorage.QuarkOwnedProvider || provider == quarkUploadSchedule || provider == quarkPairSchedule) && s.regionalStorage[cloudstorage.QuarkOwnedProvider] == nil) || (isReference115Pair(provider) && s.regionalStorage[cloudstorage.Reference115Provider] == nil) || (isAlipanPair(provider) && s.regionalStorage["alipan-reference"] == nil) || (isBaiduSchedule(provider) && baidu == nil) {
 		problem(w, 404, "cloud_storage_unavailable")
 		return
 	}
@@ -314,7 +332,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		}
 		s.checkOfficialInboundScheduledImport(w, r, p, provider)
 	case "check":
-		if provider != alipanPairSchedule {
+		if !isAlipanPair(provider) {
 			problem(w, 404, "not_found")
 			return
 		}
@@ -350,7 +368,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				default:
 				}
 			}
-			if provider == alipanPairSchedule && !s.storageScheduleClosing && alipanHeldUpload(j, p) != "" {
+			if isAlipanPair(provider) && !s.storageScheduleClosing && alipanHeldUpload(j, p) != "" {
 				state.AlipanReceiptRevision = j.alipanJobRevision
 			}
 			if provider == baiduPairSchedule || provider == baiduUploadSchedule {
@@ -553,7 +571,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 		} else if !decodeFrontendTLS(w, r, &in) {
 			return
 		}
-		if (in.Preset != "" && ((provider != baiduPairSchedule && provider != reference115PairSchedule && provider != alipanPairSchedule) || len(in.Preset) > 64)) || !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Revision == 0 || in.Destination.Version == 0 || in.Destination.Generation == 0 {
+		if (in.Preset != "" && ((provider != baiduPairSchedule && !isReference115Pair(provider) && !isAlipanPair(provider)) || len(in.Preset) > 64)) || !in.Confirm || !folderIDWire.MatchString(in.Destination.Parent) || in.Destination.Revision == 0 || in.Destination.Version == 0 || in.Destination.Generation == 0 {
 			problem(w, 400, "invalid_input")
 			return
 		}
@@ -570,7 +588,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
-		if provider == alipanPairSchedule {
+		if isAlipanPair(provider) {
 			var err error
 			if receiptRevision, err = readBaiduPairReceiptRevision(rand.Reader); err != nil {
 				problem(w, http.StatusServiceUnavailable, "alipan_receipt_unavailable")
@@ -586,13 +604,13 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 		}
-		if provider == baiduPairSchedule || provider == reference115PairSchedule || provider == alipanPairSchedule {
+		if provider == baiduPairSchedule || isReference115Pair(provider) || isAlipanPair(provider) {
 			// Serialize admission against replacement/forget so a stale saved
 			// choice cannot start while another request changes the preset.
 			s.storagePairPresetMu.Lock()
 			defer s.storagePairPresetMu.Unlock()
 		}
-		if provider == alipanPairSchedule && in.Preset == "" {
+		if isAlipanPair(provider) && in.Preset == "" {
 			existing, e := s.gateway.StoragePairPreset(r.Context(), p, core.PairPresetAlipan, core.BaiduPresetChange{Action: "read"})
 			if e != nil || existing != nil {
 				problem(w, 409, "alipan_preset_unavailable")
@@ -616,14 +634,14 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			} else {
 				source, e = q.BindQuarkOwnedSchedule(p.Session, in.SourceFolder)
 			}
-		} else if provider == alipanPairSchedule {
+		} else if isAlipanPair(provider) {
 			b, ok := s.regionalStorage["alipan-reference"].(scheduledAlipanBinder)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
 				return
 			}
 			source, e = b.BindAlipanPairSchedule(r.Context(), p.Session, in.SourceFolder)
-		} else if provider == reference115PairSchedule {
+		} else if isReference115Pair(provider) {
 			b, ok := s.regionalStorage[cloudstorage.Reference115Provider].(scheduled115Binder)
 			if !ok {
 				problem(w, 404, "cloud_storage_unavailable")
@@ -784,11 +802,11 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			problem(w, 409, "cloud_storage_disconnected")
 			return
 		}
-		if in.Preset != "" || provider == reference115PairSchedule {
+		if in.Preset != "" || isReference115Pair(provider) {
 			kind, failure, remote := core.PairPresetBaidu, "baidu_preset_unavailable", in.SourceFolder
-			if provider == reference115PairSchedule {
+			if isReference115Pair(provider) {
 				kind, failure = core.PairPresetReference115, "115_preset_unavailable"
-			} else if provider == alipanPairSchedule {
+			} else if isAlipanPair(provider) {
 				kind, failure, remote = core.PairPresetAlipan, "alipan_preset_unavailable", source.Name()
 			}
 			pinned, ok := source.(scheduledPresetAccount)
@@ -944,7 +962,7 @@ func (s *Server) storageScheduleRoute(w http.ResponseWriter, r *http.Request, p 
 			}
 		}
 		j.baiduGrantFingerprint = grantFingerprint
-		if provider == alipanPairSchedule {
+		if isAlipanPair(provider) {
 			j.alipanJobRevision = receiptRevision
 		}
 		if provider == baiduPairSchedule {
@@ -1157,7 +1175,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 			set("alipan-scope-stopped", false, nil, nil)
 			return
 		}
-		if j.provider == alipanPairSchedule && errors.Is(e, cloudstorage.ErrAlipanPairUploadUnknown) {
+		if isAlipanPair(j.provider) && errors.Is(e, cloudstorage.ErrAlipanPairUploadUnknown) {
 			set("alipan-upload-unknown", false, nil, &result)
 			return
 		}
@@ -1299,7 +1317,7 @@ func (s *Server) runStorageSchedule(ctx context.Context, j *storageScheduleJob,
 func regionalScheduledPairStatus(provider string, result cloudstorage.BaiduPairView) storageScheduleStatus {
 	out := storageScheduleStatus{Uploaded: result.Uploaded, Imported: result.Imported, Kept: result.Kept}
 	switch provider {
-	case baiduPairSchedule, reference115PairSchedule, alipanPairSchedule:
+	case baiduPairSchedule, reference115PairSchedule, reference115UploadSchedule, alipanPairSchedule, alipanUploadSchedule:
 		if !result.Stopped {
 			return out
 		}
@@ -1346,7 +1364,7 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			return out, cloudstorage.ErrScope
 		}
 		active := func() bool { return ctx.Err() == nil && s.storageScheduleAuthority(j.owner) }
-		binding := &baiduPairFolderBinding{name: j.localName, parent: j.localParent, waitForLocalAdmission: j.provider == alipanPairSchedule}
+		binding := &baiduPairFolderBinding{name: j.localName, parent: j.localParent, waitForLocalAdmission: isAlipanPair(j.provider)}
 		if j.provider == baiduPairSchedule {
 			if !j.baiduPairMedia.observed {
 				return out, errBaiduPairMedia
@@ -1357,12 +1375,18 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 		if e != nil {
 			return out, e
 		}
-		if j.provider == alipanPairSchedule {
+		if isAlipanPair(j.provider) {
 			source, ok := j.source.(*cloudstorage.AlipanPairSource)
 			if !ok {
 				return out, cloudstorage.ErrScope
 			}
-			result, proof, err := source.RunPairWithProof(ctx, work, j.alipanJobRevision)
+			var result cloudstorage.BaiduPairView
+			var proof cloudstorage.AlipanPairProof
+			if j.provider == alipanUploadSchedule {
+				result, proof, err = source.RunUploadWithProof(ctx, work, j.alipanJobRevision)
+			} else {
+				result, proof, err = source.RunPairWithProof(ctx, work, j.alipanJobRevision)
+			}
 			out = regionalScheduledPairStatus(j.provider, result)
 			out.alipanProof = proof
 			return out, err
@@ -1384,7 +1408,18 @@ func (s *Server) runStorageScheduleRound(ctx context.Context, j *storageSchedule
 			result, e := source.RunSavedBaiduPair(ctx, work, j.baiduPairReceiptRevision, round, origin)
 			return regionalScheduledPairStatus(j.provider, result), e
 		}
-		result, e := bound.RunPair(ctx, work)
+		var result cloudstorage.BaiduPairView
+		if j.provider == reference115UploadSchedule {
+			uploader, ok := j.source.(interface {
+				RunUpload(context.Context, cloudstorage.BaiduPairWork) (cloudstorage.BaiduPairView, error)
+			})
+			if !ok {
+				return out, cloudstorage.ErrScope
+			}
+			result, e = uploader.RunUpload(ctx, work)
+		} else {
+			result, e = bound.RunPair(ctx, work)
+		}
 		return regionalScheduledPairStatus(j.provider, result), e
 	}
 

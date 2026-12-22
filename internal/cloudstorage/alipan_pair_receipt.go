@@ -62,13 +62,22 @@ func (c *BrowserConnection) alipanPairSeal(owner, revision string, chain []Entry
 // round. The caller owns the unique server-generated job revision. A failure
 // to capture a binding never changes the original worker's error or rows.
 func (s *AlipanPairSource) RunPairWithProof(ctx context.Context, in BaiduPairWork, revision string) (BaiduPairView, AlipanPairProof, error) {
+	return s.runWithProof(ctx, in, revision, false)
+}
+
+// RunUploadWithProof is RunPairWithProof for the one-way scheduled upload task.
+func (s *AlipanPairSource) RunUploadWithProof(ctx context.Context, in BaiduPairWork, revision string) (BaiduPairView, AlipanPairProof, error) {
+	return s.runWithProof(ctx, in, revision, true)
+}
+
+func (s *AlipanPairSource) runWithProof(ctx context.Context, in BaiduPairWork, revision string, uploadOnly bool) (BaiduPairView, AlipanPairProof, error) {
 	var empty AlipanPairProof
 	if len(revision) != 48 || !reference115CanonicalHex(revision) {
 		return BaiduPairView{}, empty, ErrScope
 	}
 	c := s.connection
 	var record alipanBoundReceipt
-	view, err := c.alipanPair(ctx, s.owner, s.folder, "", in, s, &record)
+	view, err := c.alipanPair(ctx, s.owner, s.folder, "", in, s, &record, uploadOnly)
 	if !errors.Is(err, ErrAlipanPairUploadUnknown) || !view.Stopped || !record.valid() || !s.Active() {
 		return view, empty, err
 	}

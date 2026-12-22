@@ -57,6 +57,29 @@ func TestBaiduPairRoundLimitRejectsBothDirectionsAtomically(t *testing.T) {
 	}
 }
 
+// A one-way upload task drops remote-only rows before planning: nothing is
+// imported, the kept count is unchanged and remote bulk cannot stop the round.
+func TestUploadOnlyCatalogPlansNoImport(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	local := []baiduPairLocal{{"kept.txt", sum, 1, false}, {"local-only.txt", sum, 1, false}, {"TRASH.txt", "", 0, true}}
+	remote := Catalog{Coverage: AuthorizedSubset, Entries: []Entry{
+		{Name: "KEPT.txt", Kind: KindBinary, Bytes: 2}, {Name: "remote-only.txt", Kind: KindBinary, Bytes: 3},
+		{Name: "big.txt", Kind: KindBinary, Bytes: 17 << 20}, {Name: "TRASH.txt", Kind: KindBinary, Bytes: 4},
+		{Name: "A\u030a.txt", Kind: KindBinary, Bytes: 6},
+	}}
+	if p, err := planBaiduPair(local, remote); !errors.Is(err, ErrBaiduPairRoundLimit) || len(p.upload)+len(p.imports) != 0 {
+		t.Fatal("the two-way plan did not stop on the oversized import", err)
+	}
+	before := len(remote.Entries)
+	plan, err := planBaiduPair(local, uploadOnlyCatalog(remote, local))
+	if err != nil || len(plan.imports) != 0 || len(plan.upload) != 1 || plan.upload[0].name != "local-only.txt" || plan.kept != 2 {
+		t.Fatalf("one-way plan selected an import or lost an upload: %+v %v", plan, err)
+	}
+	if len(remote.Entries) != before || remote.Coverage != AuthorizedSubset {
+		t.Fatal("the caller's roster was changed")
+	}
+}
+
 func TestBaiduPairReceiptPreservesVerifiedUploadAcrossPartialRun(t *testing.T) {
 	ctx := context.Background()
 	local := []baiduPairLocal{{"only-local.txt", strings.Repeat("a", 64), 1, false}}

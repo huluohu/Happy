@@ -372,7 +372,7 @@ func TestHTTPTransferUnknownAllWrites(t *testing.T) {
 					g, p := credentialGateway(t)
 					up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "root") }))
 					defer up.Close()
-					addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
+					addresses := freeAddresses(t, 3)
 					for i, a := range addresses {
 						applyShared(t, g, p, Spec{Name: fmt.Sprint("root", i), Kind: "http", Listen: a, Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}, fmt.Sprint("root-enable", i))
 					}
@@ -557,7 +557,7 @@ func TestHTTPTransferUnknownActualEvidenceBeforeClosure(t *testing.T) {
 			g, p := credentialGateway(t)
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "public root") }))
 			defer up.Close()
-			addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
+			addresses := freeAddresses(t, 3)
 			for i, a := range addresses {
 				applyShared(t, g, p, Spec{Name: fmt.Sprint("actual-root", i), Kind: "http", Listen: a, Target: strings.TrimPrefix(up.URL, "http://"), Enabled: true}, fmt.Sprint("actual-enable", i))
 			}

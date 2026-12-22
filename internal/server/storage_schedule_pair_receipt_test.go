@@ -25,7 +25,7 @@ func TestRegionalScheduledPairProjectsPartialReceipts(t *testing.T) {
 		{"response-lost.txt", "upload", "unknown"},
 		{"waiting.txt", "import", "not-started"},
 	}
-	for _, provider := range []string{baiduPairSchedule, reference115PairSchedule, alipanPairSchedule, quarkPairSchedule} {
+	for _, provider := range []string{baiduPairSchedule, reference115PairSchedule, reference115UploadSchedule, alipanPairSchedule, alipanUploadSchedule, quarkPairSchedule} {
 		t.Run(provider, func(t *testing.T) {
 			out := regionalScheduledPairStatus(provider, result)
 			if out.Uploaded != 1 || out.Imported != 0 || out.Kept != 2 || !slices.Equal(out.PairRows, want) {
@@ -34,7 +34,7 @@ func TestRegionalScheduledPairProjectsPartialReceipts(t *testing.T) {
 		})
 	}
 	result.Stopped = false
-	for _, provider := range []string{baiduPairSchedule, reference115PairSchedule, alipanPairSchedule} {
+	for _, provider := range []string{baiduPairSchedule, reference115PairSchedule, reference115UploadSchedule, alipanPairSchedule, alipanUploadSchedule} {
 		t.Run(provider+"/success", func(t *testing.T) {
 			out := regionalScheduledPairStatus(provider, result)
 			if len(out.PairRows) != 0 || out.Uploaded != 1 || out.Kept != 2 {

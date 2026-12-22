@@ -55,14 +55,20 @@ func (s *Reference115PairSource) PresetAccount(ctx context.Context) (string, err
 }
 
 func (s *Reference115PairSource) RunPair(ctx context.Context, in BaiduPairWork) (BaiduPairView, error) {
-	return s.connection.reference115Pair(ctx, s.owner, s.folder, "", in, s.lease)
+	return s.connection.reference115Pair(ctx, s.owner, s.folder, "", in, s.lease, false)
+}
+
+// RunUpload is a one-way scheduled round: the same plan, roster checks and
+// create-only writes as RunPair, without any import.
+func (s *Reference115PairSource) RunUpload(ctx context.Context, in BaiduPairWork) (BaiduPairView, error) {
+	return s.connection.reference115Pair(ctx, s.owner, s.folder, "", in, s.lease, true)
 }
 
 func (c *Reference115) Reference115Pair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork) (BaiduPairView, error) {
-	return c.reference115Pair(ctx, owner, remote, nonce, in, nil)
+	return c.reference115Pair(ctx, owner, remote, nonce, in, nil, false)
 }
 
-func (c *Reference115) reference115Pair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork, bound *browserLease) (out BaiduPairView, err error) {
+func (c *Reference115) reference115Pair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork, bound *browserLease, uploadOnly bool) (out BaiduPairView, err error) {
 	if !c.writerCurrent() || remote != c.folder || in.Check == nil || in.Read == nil || in.Save == nil || in.ValidateImport == nil || in.Active == nil ||
 		!c.archiveBusy.CompareAndSwap(false, true) {
 		return out, ErrScope
@@ -110,6 +116,9 @@ func (c *Reference115) reference115Pair(ctx context.Context, owner, remote, nonc
 		items := make([]baiduPairLocal, 0, len(in.Roster))
 		for _, f := range in.Roster {
 			items = append(items, baiduPairLocal{f.Name, f.SHA256, f.Bytes, f.Protected})
+		}
+		if uploadOnly {
+			view = uploadOnlyCatalog(view, items)
 		}
 		plan, e := planBaiduPair(items, view)
 		if e != nil {

@@ -142,12 +142,18 @@ func (s *AlipanPairSource) PresetAccount(ctx context.Context) (string, error) {
 }
 
 func (s *AlipanPairSource) RunPair(ctx context.Context, in BaiduPairWork) (BaiduPairView, error) {
-	return s.connection.alipanPair(ctx, s.owner, s.folder, "", in, s, nil)
+	return s.connection.alipanPair(ctx, s.owner, s.folder, "", in, s, nil, false)
+}
+
+// RunUpload is a one-way scheduled round: the same plan, prior-attempt
+// barrier and create-only writes as RunPair, without any import.
+func (s *AlipanPairSource) RunUpload(ctx context.Context, in BaiduPairWork) (BaiduPairView, error) {
+	return s.connection.alipanPair(ctx, s.owner, s.folder, "", in, s, nil, true)
 }
 func (c *BrowserConnection) AlipanPair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork) (BaiduPairView, error) {
-	return c.alipanPair(ctx, owner, remote, nonce, in, nil, nil)
+	return c.alipanPair(ctx, owner, remote, nonce, in, nil, nil, false)
 }
-func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork, bound *AlipanPairSource, witness *alipanBoundReceipt) (out BaiduPairView, err error) {
+func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce string, in BaiduPairWork, bound *AlipanPairSource, witness *alipanBoundReceipt, uploadOnly bool) (out BaiduPairView, err error) {
 	w := c.alipanWrite
 	if !c.alipanWriteCurrent() || in.Check == nil || in.Read == nil || in.Save == nil || in.ValidateImport == nil || in.Active == nil {
 		return out, ErrScope
@@ -248,6 +254,9 @@ func (c *BrowserConnection) alipanPair(ctx context.Context, owner, remote, nonce
 		items := make([]baiduPairLocal, 0, len(in.Roster))
 		for _, f := range in.Roster {
 			items = append(items, baiduPairLocal{f.Name, f.SHA256, f.Bytes, f.Protected})
+		}
+		if uploadOnly {
+			view = uploadOnlyCatalog(view, items)
 		}
 		plan, e := planBaiduPair(items, view)
 		if e != nil {

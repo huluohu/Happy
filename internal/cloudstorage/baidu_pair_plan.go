@@ -22,6 +22,25 @@ type baiduPairPlan struct {
 	kept    int
 }
 
+// uploadOnlyCatalog keeps the remote rows that share a name with a local
+// file. A one-way upload task is not concerned with remote-only files: they
+// are neither imported nor allowed to stop the round by exceeding the import
+// limits. The kept count and every scope check see the same remote rows.
+func uploadOnlyCatalog(remote Catalog, local []baiduPairLocal) Catalog {
+	present := make(map[string]bool, len(local))
+	for _, f := range local {
+		present[baiduCompareKey(f.name)] = true
+	}
+	rows := make([]Entry, 0, len(remote.Entries))
+	for _, row := range remote.Entries {
+		if present[baiduCompareKey(row.Name)] {
+			rows = append(rows, row)
+		}
+	}
+	remote.Entries = rows
+	return remote
+}
+
 // Plan from two complete scoped rosters. A file not visible in either roster
 // is not globally absent. Revalidate both scopes and the exact candidate at
 // commit; the plan alone is never permission to mutate. Protected and ambiguous

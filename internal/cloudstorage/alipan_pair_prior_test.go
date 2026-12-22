@@ -35,6 +35,12 @@ func TestOwnedAlipanScheduledProof(t *testing.T) {
 		"proof-record", "proof-attempt", "proof-missing-bound", "proof-no-job"})
 }
 
+// The one-way scheduled upload task: no import, the same prior-attempt
+// barrier, and the same read-only proof for a lost create reply.
+func TestOwnedAlipanScheduledUploadOnly(t *testing.T) {
+	testAlipanScheduled(t, []string{"upload-only", "upload-only-prior", "upload-only-proof"})
+}
+
 func testAlipanScheduled(t *testing.T, modes []string) {
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
@@ -63,7 +69,8 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			proving := strings.HasPrefix(mode, "proof-")
+			oneWay := strings.HasPrefix(mode, "upload-only")
+			proving := strings.HasPrefix(mode, "proof-") || mode == "upload-only-proof"
 			child := strings.HasPrefix(mode, "proof-child")
 			seedMode := mode
 			if proving {
@@ -71,6 +78,12 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				if mode == "proof-prior" {
 					seedMode = "bound"
 				}
+			}
+			if mode == "upload-only" {
+				seedMode = "clean"
+			}
+			if mode == "upload-only-prior" {
+				seedMode = "bound"
 			}
 			switch seedMode {
 			case "clean", "late-reservation", "closed-journal", "create-conflict":
@@ -352,7 +365,14 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 			}
 			if proving {
 				revision := strings.Repeat("ab", 24)
-				view, proof, e := source.RunPairWithProof(ctx, work, revision)
+				var view BaiduPairView
+				var proof AlipanPairProof
+				var e error
+				if oneWay {
+					view, proof, e = source.RunUploadWithProof(ctx, work, revision)
+				} else {
+					view, proof, e = source.RunPairWithProof(ctx, work, revision)
+				}
 				if !errors.Is(e, ErrAlipanPairUploadUnknown) || !view.Stopped || view.Uploaded+view.Imported+saves != 0 {
 					t.Fatal("expected original uncertain upload", view, e)
 				}
@@ -388,7 +408,7 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				before = snapshot()
 				l0, c0, b0, r0, u0 := lists, creates, bodies, reads, links
 				e = c.VerifyAlipanPairProof(context.Background(), session, revision, name, proof, func() bool { return current })
-				if mode == "proof-exact" || mode == "proof-child" {
+				if mode == "proof-exact" || mode == "proof-child" || mode == "upload-only-proof" {
 					if e != nil || bodies != b0+1 || links != u0+1 {
 						t.Fatal("original binding failed", e)
 					}
@@ -396,7 +416,7 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 					t.Fatal("unrelated or unconfirmed result treated as proven", e)
 				}
 				switch mode {
-				case "proof-exact", "proof-child", "proof-bytes", "proof-late-account", "proof-late-job", "proof-late-record":
+				case "proof-exact", "proof-child", "upload-only-proof", "proof-bytes", "proof-late-account", "proof-late-job", "proof-late-record":
 					if bodies != b0+1 || links != u0+1 {
 						t.Fatal("missing single bounded read")
 					}
@@ -410,8 +430,31 @@ func testAlipanScheduled(t *testing.T, modes []string) {
 				}
 				return
 			}
-			result, err := source.RunPair(ctx, work)
+			var result BaiduPairView
+			if oneWay {
+				result, err = source.RunUpload(ctx, work)
+			} else {
+				result, err = source.RunPair(ctx, work)
+			}
 			switch mode {
+			case "upload-only":
+				// Two uploads with their readbacks, and the remote-only in.bin
+				// neither imported nor allowed to stop the round.
+				if err != nil || result.Stopped || result.Uploaded != 2 || result.Imported != 0 || result.Kept != 0 ||
+					reads != 2 || creates != 2 || links != 2 || bodies != 2 || saves != 0 || len(result.Steps) != 2 {
+					t.Fatal("one-way round imported or lost an upload", result, err, reads, creates, links, bodies, saves)
+				}
+				for _, step := range result.Steps {
+					if step.Direction != "upload" || step.State != "verified" {
+						t.Fatal("one-way round planned something else", result.Steps)
+					}
+				}
+				return
+			case "upload-only-prior":
+				want := []baiduPairStep{{"a.bin", "upload", "not-started"}, {"z.bin", "upload", "unknown"}}
+				if !errors.Is(err, ErrAlipanPairUploadUnknown) || lists != 2 || !result.Stopped || !reflect.DeepEqual(result.Steps, want) {
+					t.Fatal("one-way round lost the prior barrier or planned an import", result, err, lists)
+				}
 			case "clean", "other-parent", "other-name":
 				if err != nil || result.Stopped || result.Uploaded != 2 || result.Imported != 1 || reads != 2 || creates != 2 || links != 3 || bodies != 3 || saves != 1 {
 					t.Fatal("fresh transfer blocked", result, err, reads, creates, links, bodies, saves)

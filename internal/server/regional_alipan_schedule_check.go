@@ -13,7 +13,7 @@ import (
 // its source. A prior reservation without this round's binding cannot offer
 // an action, even if its visible filename and owner are identical.
 func alipanHeldUpload(j *storageScheduleJob, p core.Principal) string {
-	if j == nil || j.provider != alipanPairSchedule || p.Session == "" || j.owner.Session != p.Session ||
+	if j == nil || !isAlipanPair(j.provider) || p.Session == "" || j.owner.Session != p.Session ||
 		j.owner.Actor != p.Actor || j.owner.IdentityEpoch != p.IdentityEpoch || j.owner.AuthVersion != p.AuthVersion ||
 		j.owner.Scoped || p.Scoped || p.Role != "owner" || j.owner.Role != p.Role ||
 		j.status.Active || j.status.State != "alipan-upload-unknown" || len(j.alipanJobRevision) != 48 ||

@@ -132,6 +132,37 @@ func TestMCPHTTPStrictAdmissionAndDefaultOff(t *testing.T) {
 	}
 }
 
+// The two state-changing grant calls name the missing confirmation when a
+// correctly shaped request withholds it, before any grant is issued or
+// revoked. The identifiers below match nothing: reaching the grant store
+// would answer differently.
+func TestMCPHTTPExecuteAndRevokeNameAMissingConfirmation(t *testing.T) {
+	s := enrolledFixture(t, identity.Account{Username: "mcp-reader", DisplayName: "Reader", Role: "viewer"})
+	s.mcpNativeLocalAvailable = true
+	owner := namedProfileLogin(t, s, "fixture-owner")
+	for _, route := range []struct{ path, fields string }{
+		{"execute", `{"planId":"plan-missing","key":"mcp-http-service"`},
+		{"revoke", `{"grantId":"grant-missing","key":"mcp-http-revoke"`},
+	} {
+		for _, c := range []struct{ confirm, code string }{
+			{`,"confirm":false`, "confirmation_required"},
+			{`,"confirm":"true"`, "invalid_input"},
+			{`,"confirm":null`, "invalid_input"},
+			{`,"confirm":0`, "invalid_input"},
+		} {
+			w := request(s, "POST", "/api/mcp/grants/"+route.path, route.fields+c.confirm+"}", owner)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), `"`+c.code+`"`) {
+				t.Fatal(route.path, c.confirm, w.Code, w.Body.String())
+			}
+		}
+		// Leaving the field out is an incomplete request, not a refusal.
+		w := request(s, "POST", "/api/mcp/grants/"+route.path, route.fields+"}", owner)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), `"invalid_input"`) {
+			t.Fatal(route.path, "omitted", w.Code, w.Body.String())
+		}
+	}
+}
+
 // A stalled request body is admitted before reading and occupies only one of
 // four slots. A duplicate credential must not occupy another slot.
 func TestMCPHTTPReadBudgetsBeforeBody(t *testing.T) {

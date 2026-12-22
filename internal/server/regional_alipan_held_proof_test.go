@@ -18,8 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 // TestRegionalOwnedAlipanHeldProof is an independent, local-only run.
@@ -107,23 +105,7 @@ func TestRegionalOwnedAlipanHeldProof(t *testing.T) {
 		port = strings.Split(string(b), "\n")[0]
 		return port != ""
 	})
-	res, e := http.Get("http://127.0.0.1:" + port + "/json/list")
-	if e != nil {
-		t.Fatal(e)
-	}
-	var tabs []struct {
-		ID string `json:"id"`
-		WS string `json:"webSocketDebuggerUrl"`
-	}
-	e = json.NewDecoder(res.Body).Decode(&tabs)
-	res.Body.Close()
-	if e != nil || len(tabs) == 0 || tabs[0].WS == "" {
-		t.Fatal("Chromium tab", e)
-	}
-	ws, _, e := websocket.DefaultDialer.Dial(tabs[0].WS, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
+	ws := regionalBrowserDial(t, port)
 	defer ws.Close()
 	defer func() {
 		ws.SetWriteDeadline(time.Now().Add(time.Second))

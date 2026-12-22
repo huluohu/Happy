@@ -49,6 +49,28 @@ func freeAddress(t *testing.T) string {
 	l.Close()
 	return a
 }
+func freeAddresses(t *testing.T, n int) []string {
+	t.Helper()
+	// Reserve every address at once. A probe that releases its port before the
+	// next one starts can hand out the same port twice when ports are scarce,
+	// and two listeners on one address fail validation as http_rule_conflict.
+	listeners := make([]net.Listener, n)
+	defer func() {
+		for _, l := range listeners {
+			l.Close()
+		}
+	}()
+	addresses := make([]string, n)
+	for i := range listeners {
+		l, e := net.Listen("tcp4", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		listeners[i] = l
+		addresses[i] = l.Addr().String()
+	}
+	return addresses
+}
 func spec(t *testing.T) Spec {
 	target := echo(t)
 	return Spec{Name: "album", Listen: freeAddress(t), Target: target, Enabled: true}

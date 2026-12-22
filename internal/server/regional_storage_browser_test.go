@@ -67,6 +67,61 @@ func (m regionalTestTransport) RoundTrip(in *http.Request) (*http.Response, erro
 	return m.rt.RoundTrip(r)
 }
 
+type regionalBrowserTab struct {
+	ID  string `json:"id"`
+	WS  string `json:"webSocketDebuggerUrl"`
+	URL string `json:"url"`
+}
+
+// regionalBrowserPage returns the tab the browser was started with. Recent
+// Chromium builds list their own internal pages first; those reject navigation.
+func regionalBrowserPage(tabs []regionalBrowserTab) int {
+	for i, tab := range tabs {
+		if tab.WS != "" && strings.HasPrefix(tab.URL, "about:blank") {
+			return i
+		}
+	}
+	for i, tab := range tabs {
+		if tab.WS != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+// regionalBrowserTabs waits for the tab the browser was started with. A
+// browser may publish its debugging port before that page exists.
+func regionalBrowserTabs(t *testing.T, port string) ([]regionalBrowserTab, int) {
+	t.Helper()
+	for until := time.Now().Add(30 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		res, err := http.Get("http://127.0.0.1:" + port + "/json/list")
+		if err != nil {
+			continue
+		}
+		var tabs []regionalBrowserTab
+		err = json.NewDecoder(res.Body).Decode(&tabs)
+		res.Body.Close()
+		if err != nil {
+			continue
+		}
+		if startTab := regionalBrowserPage(tabs); startTab >= 0 {
+			return tabs, startTab
+		}
+	}
+	t.Fatal("Chromium tab")
+	return nil, -1
+}
+
+func regionalBrowserDial(t *testing.T, port string) *websocket.Conn {
+	t.Helper()
+	tabs, startTab := regionalBrowserTabs(t, port)
+	ws, _, err := websocket.DefaultDialer.Dial(tabs[startTab].WS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
 func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 	bin := os.Getenv("HAPPY_REGIONAL_CHROMIUM")
 	if bin == "" {
@@ -1534,20 +1589,8 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 		port = strings.Split(string(b), "\n")[0]
 		return port != ""
 	})
-	res, e := http.Get("http://127.0.0.1:" + port + "/json/list")
-	if e != nil {
-		t.Fatal(e)
-	}
-	var tabs []struct {
-		ID string `json:"id"`
-		WS string `json:"webSocketDebuggerUrl"`
-	}
-	e = json.NewDecoder(res.Body).Decode(&tabs)
-	res.Body.Close()
-	if e != nil || len(tabs) == 0 || tabs[0].WS == "" {
-		t.Fatal("Chromium tab", e)
-	}
-	ws, _, e := websocket.DefaultDialer.Dial(tabs[0].WS, nil)
+	tabs, startTab := regionalBrowserTabs(t, port)
+	ws, _, e := websocket.DefaultDialer.Dial(tabs[startTab].WS, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1814,7 +1857,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						return evaluate(`document.body?.innerText.includes(` + strconv.Quote(received) + `)`)
 					})
 					call("Target.closeTarget", map[string]any{"targetId": target.TargetID})
-					call("Target.activateTarget", map[string]any{"targetId": tabs[0].ID})
+					call("Target.activateTarget", map[string]any{"targetId": tabs[startTab].ID})
 				} else {
 					call("Page.navigate", map[string]any{"url": fakeAddress})
 					wait("owned directory consent", func() bool { return js(`!!document.querySelector("#approve")`) == true })

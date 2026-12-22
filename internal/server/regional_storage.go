@@ -382,13 +382,22 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 		s.storageScheduleRoute(w, r, p, reference115PairSchedule)
 		return
 	}
+	if provider == cloudstorage.Reference115Provider && (action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop") {
+		if !c.Status(p.Session).Reference115Write {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, reference115UploadSchedule)
+		return
+	}
 	if provider == cloudstorage.Reference115Provider && action != "list" && action != "begin" && action != "complete" && action != "download" && action != "disconnect" && action != "import" {
 		problem(w, 404, "not_found")
 		return
 	}
 	if provider == "alipan-reference" {
 		switch action {
-		case "list", "begin", "complete", "download", "disconnect", "import", "folder/list", "qr/poll", "write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/status", "pair-schedule/start", "pair-schedule/stop", "pair-schedule/check":
+		case "list", "begin", "complete", "download", "disconnect", "import", "folder/list", "qr/poll", "write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/status", "pair-schedule/start", "pair-schedule/stop", "pair-schedule/check",
+			"upload-schedule/status", "upload-schedule/start", "upload-schedule/stop", "upload-schedule/check":
 		default:
 			problem(w, 404, "not_found")
 			return
@@ -400,6 +409,14 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.storageScheduleRoute(w, r, p, alipanPairSchedule)
+		return
+	}
+	if provider == "alipan-reference" && (action == "upload-schedule/status" || action == "upload-schedule/start" || action == "upload-schedule/stop" || action == "upload-schedule/check") {
+		if !c.Status(p.Session).AlipanWrite {
+			problem(w, 404, "cloud_storage_unavailable")
+			return
+		}
+		s.storageScheduleRoute(w, r, p, alipanUploadSchedule)
 		return
 	}
 	if provider == cloudstorage.Official115Provider && (action == "schedule/status" || action == "schedule/start" || action == "schedule/stop" || action == "schedule/check-import") {
@@ -755,11 +772,11 @@ func (s *Server) regionalStorageRoute(w http.ResponseWriter, r *http.Request) {
 				problem(w, 409, "cloud_storage_busy")
 				return
 			}
-			if provider == "alipan-reference" && !s.stopStorageSchedule(r.Context(), p.Session, alipanPairSchedule) {
+			if provider == "alipan-reference" && (!s.stopStorageSchedule(r.Context(), p.Session, alipanPairSchedule) || !s.stopStorageSchedule(r.Context(), p.Session, alipanUploadSchedule)) {
 				problem(w, 409, "cloud_storage_busy")
 				return
 			}
-			if provider == cloudstorage.Reference115Provider && !s.stopStorageSchedule(r.Context(), p.Session, reference115PairSchedule) {
+			if provider == cloudstorage.Reference115Provider && (!s.stopStorageSchedule(r.Context(), p.Session, reference115PairSchedule) || !s.stopStorageSchedule(r.Context(), p.Session, reference115UploadSchedule)) {
 				problem(w, 409, "cloud_storage_busy")
 				return
 			}

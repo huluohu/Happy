@@ -91,7 +91,7 @@ func TestRegionalStorageHTTPRequiresHTTPSOwnerAndExactSession(t *testing.T) {
 	if denied := call("POST", reference+"begin", "{}", owner, stamp); denied.Code != 404 {
 		t.Fatal("reference activation was exposed", denied.Code)
 	}
-	for _, action := range []string{"write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/start"} {
+	for _, action := range []string{"write/preview", "write/commit", "write/check", "pair/preview", "pair/commit", "pair-schedule/start", "upload-schedule/start"} {
 		if denied := call("POST", reference+action, "{}", owner, stamp); denied.Code != 404 {
 			t.Fatal("reference write unexpectedly exposed", action, denied.Code)
 		}

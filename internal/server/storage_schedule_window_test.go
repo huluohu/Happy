@@ -17,7 +17,7 @@ func (s windowTestSource) Name() string             { return "owned" }
 func (s windowTestSource) Active() bool             { return s.parent.Err() == nil }
 
 func TestStorageScheduleWindow(t *testing.T) {
-	for _, provider := range []string{"baidu", "baidu-upload", "baidu-pair", "alipan-pair", "115-open", "115-reference", "onedrive", "115-pair", "quark-owned-outbound"} {
+	for _, provider := range []string{"baidu", "baidu-upload", "baidu-pair", "alipan-pair", "115-open", "115-reference", "onedrive", "115-pair", "quark-owned-outbound", "115-upload", "alipan-upload"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, tc := range []struct {
 				name          string
@@ -47,7 +47,7 @@ func TestStorageScheduleWindow(t *testing.T) {
 						t.Fatal("expired lease remained active")
 					}
 					switch provider {
-					case "baidu", "baidu-upload", "baidu-pair", "alipan-pair", "115-open":
+					case "baidu", "baidu-upload", "baidu-pair", "alipan-pair", "alipan-upload", "115-open":
 						if receipt == nil || !receipt.Equal(deadline) {
 							t.Fatal("receipt must match the worker")
 						}
