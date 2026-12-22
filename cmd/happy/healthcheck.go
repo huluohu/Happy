@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// managementServing recognizes a listener that is ready, or one that is
+// waiting for its first owner; both are a running service for a health check.
+func managementServing(raw []byte) bool {
+	status := bytes.TrimSpace(raw)
+	return bytes.Equal(status, []byte(`{"status":"ready"}`)) || bytes.Equal(status, []byte(`{"status":"setup"}`))
+}
+
 // checkManagementHealth never opens data/custody, follows redirects, uses an
 // environment proxy, sends credentials or reads unbounded response bodies.
 func checkManagementHealth(address string) error {
@@ -37,7 +44,7 @@ func checkManagementHealthAuthority(address, authority string) error {
 		return failure
 	}
 	raw, e := io.ReadAll(io.LimitReader(response.Body, 129))
-	if e != nil || len(raw) > 128 || !bytes.Equal(bytes.TrimSpace(raw), []byte(`{"status":"ready"}`)) {
+	if e != nil || len(raw) > 128 || !managementServing(raw) {
 		return failure
 	}
 	return nil

@@ -165,6 +165,12 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	if handled, err := baiduContainerCLI(os.Args[1:]); handled {
 		return err
 	}
+	if len(os.Args) > 1 && os.Args[1] == containerInitCommand {
+		return runContainerInit(os.Args[2:], containerServiceUID, containerServiceGID, os.Stdout, os.Stderr)
+	}
+	if containerInitRequested(os.Args[1:]) {
+		return errContainerInitUsage
+	}
 	if len(os.Args) > 1 && os.Args[1] == folderInspectCommand {
 		return runFolderEnrollmentInspect(os.Args[2:], os.Stdout)
 	}
@@ -1265,6 +1271,22 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	}
 	if managementTLS != nil {
 		l = tls.NewListener(l, managementTLS.TLSConfig())
+	}
+	// A container that still holds its setup code has no owner to serve yet.
+	if *containerBind != "" && managementTLS != nil {
+		pending, err := firstRunPending(path, *policyPath)
+		if err != nil {
+			return err
+		}
+		if pending {
+			assets, err := fs.Sub(web.Assets, "dist")
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return serveFirstRun(ctx, l, path, *policyPath, containerStoragePath, *managementOrigin, assets, log.Printf)
+		}
 	}
 	if dns01RenewalRequested && !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 		return fmt.Errorf("dns01_renewal_requires_enrolled_https")

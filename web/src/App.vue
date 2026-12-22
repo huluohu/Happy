@@ -308,6 +308,7 @@ import {
 } from "./oidc-model";
 import AccountSessionsView from "./AccountSessionsView.vue";
 import LocalIdentityGuide from "./LocalIdentityGuide.vue";
+import FirstRunSetup from "./FirstRunSetup.vue";
 import { accountRoute } from "./account-access-model";
 import AccountMenu from "./AccountMenu.vue";
 import NavigationShell from "./NavigationShell.vue";
@@ -602,6 +603,7 @@ const oidcIntentEpoch = ref(0),
 const authMode = ref<AuthMode | "unknown">("unknown"),
   modeReading = ref(false),
   modeError = ref(false),
+  firstRunFinished = ref(false),
   username = ref(""),
   password = ref(""),
   showPassword = ref(false),
@@ -5993,12 +5995,30 @@ async function recheckOwnerEnrollment() {
     authenticated.value ||
     busy.value ||
     modeReading.value ||
-    (authMode.value !== "bootstrap-token" && authMode.value !== "recovery")
+    (authMode.value !== "bootstrap-token" &&
+      authMode.value !== "recovery" &&
+      authMode.value !== "first-run")
   )
     return;
   // A local administrator may have finished setup while this page was open.
   // Only re-read the public mode; do not submit drafts or restore a session.
   await loadAuthenticationMode(false, true);
+}
+async function firstRunDone() {
+  firstRunFinished.value = true;
+  // The service leaves setup mode by restarting, so its answer is briefly
+  // unavailable. Only a different mode ends the wait; nothing is re-submitted.
+  for (let attempt = 0; attempt < 60 && firstRunFinished.value; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (
+      (await loadAuthenticationMode(false, true)) &&
+      authMode.value !== "first-run"
+    )
+      return;
+  }
+  // Still in setup mode after a minute: fall back to the ordinary reload.
+  if (firstRunFinished.value && authMode.value === "first-run")
+    await loadAuthenticationMode();
 }
 async function retryAuthentication() {
   if (await loadAuthenticationMode()) await restoreBrowserSession();
@@ -8339,6 +8359,12 @@ onUnmounted(() => {
             <p v-else-if="authMode === 'recovery'" role="alert">
               {{ t("authRecovery") }}
             </p>
+            <FirstRunSetup
+              v-else-if="authMode === 'first-run'"
+              :locale="prefs.locale"
+              :finished="firstRunFinished"
+              @done="firstRunDone"
+            />
             <form v-else novalidate @submit.prevent="signIn">
               <p class="muted">
                 {{
@@ -8492,7 +8518,9 @@ onUnmounted(() => {
               @authorized="continueOIDC"
             />
             <LocalIdentityGuide
-              v-if="!modeError && authMode !== 'unknown'"
+              v-if="
+                !modeError && authMode !== 'unknown' && authMode !== 'first-run'
+              "
               :hidden="modeReading"
               :mode="authMode"
               :locale="prefs.locale"

@@ -61,7 +61,7 @@ func runOwnerEnrollmentStatus(args []string, output io.Writer) error {
 	}
 	var status string
 	switch string(bytes.TrimSpace(raw)) {
-	case `{"kind":"bootstrap-token"}`:
+	case `{"kind":"bootstrap-token"}`, `{"kind":"first-run"}`:
 		status = "owner_enrollment_required"
 	case `{"kind":"local-account"}`:
 		status = "owner_enrolled_login_not_checked"

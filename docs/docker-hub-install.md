@@ -1,15 +1,64 @@
 # 从 Docker Hub 首次安装
 
-用于 **Linux 全新项目**：只拉取已发布镜像，不构建。需要 Docker Engine 28+、Buildx、Compose 2.24.4+ 和 Python 3.11+。在对应版本的完整项目目录中运行。已有实例请看[更新前核对](docker-advanced.md#docker-hub-更新前核对)，持有两份离线 tar 请看[离线首装](docker-prebuilt.md)。
+两种方式都只拉取已发布镜像，不构建，都在对应版本的完整项目目录中运行。已有实例请看[更新前核对](docker-advanced.md#docker-hub-更新前核对)，持有两份离线 tar 请看[离线首装](docker-prebuilt.md)。
 
-## 准备
+- **单文件首装（v0.1.4 起，推荐）**：只需一个专用的空文件目录和根目录的 `compose.yaml`，在浏览器里完成管理员首设和文件库登记。见下一节。
+- **[按索引摘要首装（高级用法）](#按索引摘要首装高级用法)**：安装器按已核准的索引摘要拉取镜像，导入自己准备的证书和密码策略，并生成安装回执。
+
+## 单文件首装
+
+需要 Docker Engine 和 Compose v2（本文在 Compose v5.5.0 上验证），不需要 Python。
+
+### 准备
+
+- 选一个专用的**空目录**放用户文件，例如 `/srv/happy-files`。它应当单独挂载（一块盘或一个分区），不要与系统盘、应用数据或其他服务共用。目录属于谁都可以：启动前的初始化步骤会把它交给容器内的运行账号（`10001:10001`，`0700`）。目录里已经有任何文件或子目录时，服务会拒绝启动，不会覆盖。
+- 固定管理端口是 `127.0.0.1:16666`，首装前须可用；被占用时设置 `HAPPY_PORT` 换一个 1024–65535 的端口。若提示管理网段 `172.30.92.0/24` 冲突，用 `HAPPY_STORAGE_SUBNET` 换一个不与其他 Docker 网络重叠的 RFC 1918 网段。
+- 在项目根目录（`compose.yaml` 所在处）执行命令，选用标准本地 Docker 套接字，勿设置 `DOCKER_HOST`、`DOCKER_CONTEXT`。安装期间独占文件目录。
+
+### 启动并完成首设
+
+以下是 Bash 命令。默认镜像为 `fooololo/happy:v0.1.4`，可用 `HAPPY_IMAGE` 换成同一仓库的其他版本标签。
+
+```bash
+HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+docker compose logs happy | grep "setup code"
+```
+
+第一条命令先运行一次性的初始化（生成 `localhost` 证书、密码策略和设置码，核对文件目录），再启动服务并等待它健康。此时服务处于**首设模式**，管理台尚未开放。第二条命令的输出里有一行设置码。
+
+用浏览器打开 <https://localhost:16666>，按提示输入设置码，再填管理员用户名、显示名和密码（15 到 128 个字符）。只有能读这台主机容器日志的人才拿得到设置码，不要把它发给别人。提交后服务自行重启进入正常模式，随后用新账号登录。文件目录同时登记为文件库，可在「文件 → 浏览文件夹」里直接使用。
+
+浏览器第一次会提示证书不受信任：`localhost` 证书由这台实例自己的 CA 签发，CA 在应用卷的 `/var/lib/happy/management-ca.pem`。可以选择「高级 → 继续」，或把这个 CA 文件导入浏览器或系统的受信任根。不要改用服务器 IP，不要把管理端口转为公网监听。
+
+### 日常维护
+
+- 应用配置和账号保存在 Compose 卷 `<项目名>_happy_data`，用户文件在你指定的目录。`docker compose down`（不加 `-v`）保留两者；`down -v` 删除账号和配置，不删除用户文件。
+- 重启后再次 `up` 时，初始化步骤只核对目录和权限，不改已有内容，也不会重建账号或设置码。
+- 升级到新版本：保留原来的 `HAPPY_STORAGE_DIR`，先导出镜像标签再拉取和启动（两次命令要用同一个标签，否则 `up` 会回到默认版本）：
+
+  ```bash
+  export HAPPY_IMAGE=fooololo/happy:v1.2.3
+  HAPPY_STORAGE_DIR=/srv/happy-files docker compose pull
+  HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+  ```
+
+  升级前先做备份。
+- 文件目录里出现无关文件、或被指向含应用数据的目录时，服务拒绝启动。换回原目录后即可继续；不要删掉应用卷来“修复”。
+
+完整验收可在隔离环境执行 `python3 -IB scripts/verify-compose-first-run.py --image <镜像>`，它会新建临时项目走完首设、登录、停止再启动和错盘拒绝，结束后清理。
+
+## 按索引摘要首装（高级用法）
+
+用于 **Linux 全新项目**。需要 Docker Engine 28+、Buildx、Compose 2.24.4+ 和 Python 3.11+。这一方式只用根目录的 `docker-compose.yml`；上面的单文件首装用 `compose.yaml`。两者不要混用在同一个项目上。
+
+### 准备
 
 - 从可信发布记录复制完整版本号和 **Docker Hub 双架构索引引用**，格式为 `docker.io/命名空间/仓库@sha256:64位小写十六进制`。没有已核准的索引请停止，不用版本标签、单架构摘要或本机 ID 代替。
 - 选一个未使用的 Compose 项目名。应用配置和账号保存在 `<项目名>_happy_data` 卷；用户文件另挂已有的**空目录**，属主 `10001:10001`、权限 `0700`。运行安装命令的账号必须能检查该目录；不放宽权限，不复用旧数据目录。
 - 在项目和文件盘以外准备自己的私有目录（`0700`），内放三个 `0600` 普通文件：[management-tls.json](native-management-https.md)（证书包含 `localhost` 和匹配私钥）、`management-ca.pem`（可信 CA）、[password-policy.json](password-policy.md#format-and-provenance)（密码策略，不是管理员密码）。
 - 在本机终端选用标准本地 Docker 套接字，勿设置 `DOCKER_HOST`、`DOCKER_CONTEXT` 或 `DOCKER_CONFIG`。安装期间独占项目和挂载目录。固定管理端口是 `127.0.0.1:16666`，首装前须可用；核对不会保留该端口。 若安装器报告管理网段冲突，表示其他本地 Docker 网络已占用 `172.30.92.0/24` 的全部或部分地址。请先由该网络的管理员处理，或使用不冲突的 Docker 主机；不要删除其他项目的网络。
 
-## 核对并安装
+### 核对并安装
 
 以下是 Bash 命令。先将 `IMAGE` 和 `VERSION` 设为发布记录中的实际值，替换项目名和两个目录。64 位 ARM 将 `amd64` 换成 `arm64`。
 
@@ -52,7 +101,7 @@ install_happy=(python3 -IB docker/install-hub.py --project happy-home
 
 如果续启动已经尝试创建或启动容器、结果不明，可以用原安装参数运行 `--private-dir /your/private --check-first-start-record`。它只读核对回执绑定的容器和 Docker 元数据，如能确认，会报告该容器当时未运行；否则报告未知。两种结果都不是启动成功（退出码非零），不会重新验证挂载内容、TLS 或管理员登录，也不表示未曾尝试启动或现在可以重试。若服务在运行，用 `--check-owner-status` 单独核对。
 
-### 浏览器不在 Docker 主机上
+#### 浏览器不在 Docker 主机上
 
 安装命令仍在 Docker 主机执行。能通过 SSH 登录该主机时，在打开浏览器的电脑上运行下面的命令，把 `USER@DOCKER_HOST` 换成平时用于登录该主机的账号和地址：
 
@@ -62,7 +111,7 @@ ssh -N -o ExitOnForwardFailure=yes -L localhost:16666:127.0.0.1:16666 USER@DOCKE
 
 保持连接，在浏览器设备上确认并信任本次安装使用的**公开 CA 证书**，然后打开 <https://localhost:16666> 登录。不要改用服务器 IP，不要把管理端口转为公网监听，也不要复制 TLS 私钥。若本机的 16666 端口已经占用，先释放该端口，再启动转发。
 
-## 登记独立文件盘并验收
+### 登记独立文件盘并验收
 
 先用原管理员通过上面的 HTTPS 地址登录确认能看到管理台，然后退出。下面是**新安装、尚未登记文件库**才执行的一次性操作。它不会迁移已有文件。已经登记或曾中断的实例直接做只读核对，不重试建库。
 

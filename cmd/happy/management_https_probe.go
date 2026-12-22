@@ -133,7 +133,7 @@ func probeManagementReady(transport *http.Transport, origin string) error {
 		return bad
 	}
 	raw, e := io.ReadAll(io.LimitReader(res.Body, 129))
-	if e != nil || len(raw) > 128 || !bytes.Equal(bytes.TrimSpace(raw), []byte(`{"status":"ready"}`)) {
+	if e != nil || len(raw) > 128 || !managementServing(raw) {
 		return bad
 	}
 	return nil

@@ -1,0 +1,110 @@
+# Default Docker deployment: this file, the published image and one file directory.
+#
+#   HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+#   docker compose logs happy        # prints the one-time setup code
+#
+# Then open https://localhost:16666, enter the setup code and create the first
+# administrator. happy-init prepares the application volume and the file
+# directory once per start; happy restarts by itself into normal mode after setup.
+# docker-compose.yml is reserved for the reviewed-digest installers under docker/.
+services:
+  happy-init:
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.4}
+    pull_policy: ${HAPPY_PULL_POLICY:-missing}
+    user: "0:0"
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 256m
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - container-init
+      - -data
+      - /var/lib/happy
+      - -storage
+      - /var/lib/happy-storage
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+
+  happy:
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.4}
+    pull_policy: ${HAPPY_PULL_POLICY:-missing}
+    user: "10001:10001"
+    init: true
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+      - -container-management-network
+      - ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+      - -management-tls-input
+      - /var/lib/happy/management-tls.json
+    ports:
+      - "127.0.0.1:${HAPPY_PORT:-16666}:${HAPPY_PORT:-16666}"
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    restart: unless-stopped
+    stop_grace_period: 10s
+    depends_on:
+      happy-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/var/lib/happy/management-ca.pem"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [happy_storage_management]
+
+volumes:
+  happy_data:
+
+networks:
+  happy_storage_management:
+    ipam:
+      config:
+        - subnet: ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}

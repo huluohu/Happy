@@ -1,4 +1,8 @@
-export type AuthMode = "bootstrap-token" | "local-account" | "recovery";
+export type AuthMode =
+  | "bootstrap-token"
+  | "local-account"
+  | "recovery"
+  | "first-run";
 export function parseAuthMode(value: unknown): AuthMode {
   if (
     !value ||
@@ -12,7 +16,8 @@ export function parseAuthMode(value: unknown): AuthMode {
   if (
     kind !== "bootstrap-token" &&
     kind !== "local-account" &&
-    kind !== "recovery"
+    kind !== "recovery" &&
+    kind !== "first-run"
   )
     throw new Error("login_unavailable");
   return kind;

@@ -35,15 +35,20 @@
 
 ### Docker 安装
 
-**镜像已发布：** [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，支持 x86-64 和 ARM64。在 Linux 上执行：
+**镜像已发布：** [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，支持 x86-64 和 ARM64。无需自己构建镜像。
+
+**v0.1.4 起，单文件首装：** 只要一个专用的空文件目录。在项目根目录执行：
 
 ```bash
-docker pull fooololo/happy:v0.1.3
+HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+docker compose logs happy | grep "setup code"
 ```
 
-这条命令只下载镜像，不会启动服务。v0.1.3 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录。按[首次安装指南](docs/docker-hub-install.md)准备这些文件，再用[同版安装脚本](https://github.com/huluohu/Happy/tree/v0.1.3/docker)和根目录的 Compose 启动，无需自己构建镜像。
+第一条会拉取镜像、完成初始化并启动服务；第二条输出一行设置码。打开 <https://localhost:16666>，输入设置码并创建管理员，服务自行重启后即可登录，文件目录同时登记为文件库。详见[单文件首装](docs/docker-hub-install.md#单文件首装)。
 
-安装时按提示创建管理员，然后打开 <https://localhost:16666>。应用配置由 Happy 保存，用户文件单独挂载。功能都在管理台配置，不需要为每个功能加一个 Compose。已有实例先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。
+**v0.1.3：** 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录。按[按索引摘要首装](docs/docker-hub-install.md#按索引摘要首装高级用法)准备这些文件，再用[同版安装脚本](https://github.com/huluohu/Happy/tree/v0.1.3/docker)和根目录的 `docker-compose.yml` 启动。
+
+应用配置由 Happy 保存，用户文件单独挂载。功能都在管理台配置，不需要为每个功能加一个 Compose。已有实例先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。
 
 ### Linux 原生快速启动
 

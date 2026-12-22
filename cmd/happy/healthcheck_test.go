@@ -15,7 +15,8 @@ import (
 )
 
 func TestHealthProbeRejectsWrongStatusBodyAndRedirect(t *testing.T) {
-	for _, kind := range []string{"ready", "not-ready", "wrong", "oversize"} {
+	// A container that waits for its first owner is serving; only its mode differs.
+	for _, kind := range []string{"ready", "setup", "not-ready", "wrong", "oversize"} {
 		t.Run(kind, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/health/ready" || r.Method != "GET" {
@@ -24,6 +25,8 @@ func TestHealthProbeRejectsWrongStatusBodyAndRedirect(t *testing.T) {
 				switch kind {
 				case "ready":
 					fmt.Fprintln(w, `{"status":"ready"}`)
+				case "setup":
+					fmt.Fprintln(w, `{"status":"setup"}`)
 				case "not-ready":
 					w.WriteHeader(503)
 				case "wrong":
@@ -34,7 +37,7 @@ func TestHealthProbeRejectsWrongStatusBodyAndRedirect(t *testing.T) {
 			}))
 			defer s.Close()
 			e := checkManagementHealth(strings.TrimPrefix(s.URL, "http://"))
-			if (e == nil) != (kind == "ready") {
+			if (e == nil) != (kind == "ready" || kind == "setup") {
 				t.Fatal(kind, e)
 			}
 		})
