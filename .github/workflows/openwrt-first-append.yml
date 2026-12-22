@@ -1,0 +1,258 @@
+name: Append OpenWrt downloads to the first Linux release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to append to. Only the pinned first Linux release is supported.
+        required: true
+        type: string
+        default: v0.1.3
+      publish:
+        description: >-
+          Sign with the OpenWrt signing keys, add the missing OpenWrt files to the
+          Release and publish the feed. Off stops after the rebuilt programs are
+          proven equal to the published ones.
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: openwrt-first-append
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+  APPEND_VERSION: ${{ inputs.version }}
+  PUBLISH: ${{ inputs.publish && 'true' || 'false' }}
+  GOTOOLCHAIN: local
+  TOOL: packaging/native/openwrt-procd/release-feed.py
+jobs:
+  native:
+    # The first release's own commit is rebuilt in a separate worktree and must
+    # reproduce the published programs byte for byte. No signing secret is read.
+    if: github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      pins: ${{ steps.native.outputs.pins }}
+      artifact_id: ${{ steps.stage.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the dispatch and create the original source worktree
+        run: python3 -IB "$TOOL" append-source
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: ${{ runner.temp }}/openwrt-source/.go-version
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: ${{ runner.temp }}/openwrt-source/.node-version
+          package-manager-cache: false
+      - name: Build the original web assets and the two programs from the first release commit
+        id: native
+        run: |
+          if [ "$(npm --version)" != 11.19.1 ]; then npm install -g --ignore-scripts npm@11.19.1; fi
+          test "$(npm --version)" = 11.19.1
+          (cd "$RUNNER_TEMP/openwrt-source/web" && npm ci --ignore-scripts && npm run build)
+          python3 -IB "$TOOL" native
+      - name: Fetch the published Linux packages named by the pinned plan
+        env:
+          DOWNLOAD_BASE: https://github.com/huluohu/Happy/releases/download/v0.1.3/
+        run: |
+          mkdir "$RUNNER_TEMP/published"
+          for name in $(python3 -IB "$TOOL" append-published); do
+            curl --disable --fail --silent --show-error --proto =https --proto-redir =https --location \
+              --max-filesize 68157440 --max-time 300 --retry 2 \
+              --output "$RUNNER_TEMP/published/$name" "$DOWNLOAD_BASE$name"
+          done
+      - name: Prove the rebuilt programs equal the published downloads
+        run: python3 -IB "$TOOL" append-original
+      - id: stage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-append-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-native/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  packages:
+    needs: native
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: openwrt-signing
+    outputs:
+      feed_artifact_id: ${{ steps.feed.outputs.artifact-id }}
+      release_artifact_id: ${{ steps.release.outputs.artifact-id }}
+      feed_sha256: ${{ steps.sign.outputs.feed_sha256 }}
+    env:
+      PINS: ${{ needs.native.outputs.pins }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the dispatch and create the original source worktree
+        run: python3 -IB "$TOOL" append-source
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: ${{ runner.temp }}/openwrt-source/.go-version
+          cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.native.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-native
+      - name: Check the transferred programs and fetch SHA-pinned ImageBuilders
+        run: python3 -IB "$TOOL" prepare
+      - name: Sign and verify the APKs, APK indexes and opkg feeds
+        id: sign
+        env:
+          APK_PRIVATE: ${{ secrets.OPENWRT_APK_PRIVATE_B64 }}
+          INDEX_PRIVATE: ${{ secrets.OPENWRT_INDEX_PRIVATE_B64 }}
+          IPK_PRIVATE: ${{ secrets.OPENWRT_IPK_PRIVATE_B64 }}
+          APK_PUBLIC: ${{ vars.OPENWRT_APK_PUBLIC_B64 }}
+          INDEX_PUBLIC: ${{ vars.OPENWRT_INDEX_PUBLIC_B64 }}
+          IPK_PUBLIC: ${{ vars.OPENWRT_IPK_PUBLIC_B64 }}
+          APK_PIN: ${{ vars.OPENWRT_APK_PUBLIC_SHA256 }}
+          INDEX_PIN: ${{ vars.OPENWRT_INDEX_PUBLIC_SHA256 }}
+          IPK_PIN: ${{ vars.OPENWRT_IPK_PUBLIC_SHA256 }}
+        run: python3 -IB "$TOOL" sign
+      - id: feed
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-append-feed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-feed/
+          if-no-files-found: error
+          retention-days: 35
+          compression-level: 0
+      - id: release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openwrt-append-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openwrt-release/
+          if-no-files-found: error
+          retention-days: 35
+          compression-level: 0
+  append:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: happy-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require exact artifact IDs and the feed digest
+        env:
+          FEED_ID: ${{ needs.packages.outputs.feed_artifact_id }}
+          RELEASE_ID: ${{ needs.packages.outputs.release_artifact_id }}
+          SEAL: ${{ needs.packages.outputs.feed_sha256 }}
+        shell: bash
+        run: '[[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$RELEASE_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.packages.outputs.feed_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-feed
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.packages.outputs.release_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-release
+      - name: Add only the missing OpenWrt downloads and read each one back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEED_SHA256: ${{ needs.packages.outputs.feed_sha256 }}
+          APPEND_UPLOAD: 'true'
+        run: python3 -IBS scripts/append-openwrt-first-release.py upload
+  feed-plan:
+    needs: [packages, append]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      feed_parent: ${{ steps.readback.outputs.feed_parent }}
+      feed_commit: ${{ steps.readback.outputs.feed_commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require one exact feed artifact and its digest
+        env:
+          FEED_ID: ${{ needs.packages.outputs.feed_artifact_id }}
+          SEAL: ${{ needs.packages.outputs.feed_sha256 }}
+        shell: bash
+        run: '[[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.packages.outputs.feed_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-feed
+      - name: Plan the feed only from a Release that already serves every signed file
+        id: readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEED_SHA256: ${{ needs.packages.outputs.feed_sha256 }}
+        run: python3 -IBS "$TOOL" plan
+  feed:
+    needs: [packages, feed-plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: openwrt-feed
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+          fetch-depth: 0
+      - name: Require one exact feed artifact and its digest
+        env:
+          FEED_ID: ${{ needs.packages.outputs.feed_artifact_id }}
+          SEAL: ${{ needs.packages.outputs.feed_sha256 }}
+        shell: bash
+        run: '[[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.packages.outputs.feed_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openwrt-feed
+      - name: Publish the signed feed and read it back
+        env:
+          FEED_SHA256: ${{ needs.packages.outputs.feed_sha256 }}
+          PLANNED_FEED_PARENT: ${{ needs.feed-plan.outputs.feed_parent }}
+          PLANNED_FEED_COMMIT: ${{ needs.feed-plan.outputs.feed_commit }}
+        run: python3 -IB "$TOOL" publish

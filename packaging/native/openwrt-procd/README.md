@@ -16,6 +16,15 @@ Set the example variables to your own reviewed inputs or output locations before
 签名任务从同一运行的工件 ID 获取原始程序和记录，核对两份程序、两份记录及其来源、
 前端和架构；主流程还要将四包与同一提交的 Linux 发布物逐项比对，才能调用 `openwrt-feed.yml`。
 
+首个 Linux 版本 v0.1.3 发布早于本管线，`.github/workflows/openwrt-first-append.yml` 用来把它的 OpenWrt 文件补进同一个 Release。
+它只在默认分支上手动触发，输入 `version`（目前只支持 `v0.1.3`）和 `publish`。`publish` 为 `false`（默认）时只核对、不写任何东西：
+在原始提交的独立 worktree 里重建前端和两架构程序，从 Release 下载四个已发布的 Linux 包，逐个确认重建出的程序与包内程序逐字节相同。
+`publish` 为 `true` 时才进入 `openwrt-signing` 签名并生成软件源，再由 `happy-release` 环境里的任务只上传 Release 还缺的文件
+（每次写入前重新读取 Release，读回不一致即停止，不替换、不删除），Release 文件齐全后才规划并发布 `openwrt-feed`。
+各任务都在调度提交上运行，但产物记录、清单和软件源绑定原始提交；重试是安全的，已存在的文件不会再传。
+本地演练 `publish=true` 的路径需要 x86-64 Linux、Python 3.14+（或预装的 `zstandard` 0.25.0）、Go 1.27.5 和原始提交的前端构建产物，
+密钥用一次性生成的即可；步骤和输出见 `docs/handoff/evidence/2026-12-22/openwrt-first-append.txt` 第 5 节。
+
 工作流使用以下 GitHub Environments。GitHub 标签保护不是启动发布的条件：
 
 - `openwrt-preview`：不设置密钥。

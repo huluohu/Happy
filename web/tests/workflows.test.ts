@@ -20,6 +20,7 @@ const policy = {
   "extended.yml": [[], []],
   "linux-first-release.yml": [["publish"], []],
   "openwrt-feed.yml": [["workflow"], []],
+  "openwrt-first-append.yml": [["append", "feed"], openwrtSecrets],
   "openwrt.yml": [[], openwrtSecrets],
   "release-candidate.yml": [[], []],
   "release-from-commit.yml": [["request"], []],
@@ -227,9 +228,13 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
     const checkouts = source.match(/uses: actions\/checkout@/g)?.length ?? 0;
     const noCredentials =
       source.match(/persist-credentials: false/g)?.length ?? 0;
+    // The two feed publishers push a branch from the dispatch checkout.
     assert.equal(
       noCredentials,
-      checkouts - Number(file === "openwrt-feed.yml"),
+      checkouts -
+        Number(
+          file === "openwrt-feed.yml" || file === "openwrt-first-append.yml",
+        ),
       file,
     );
     const node = source.match(/uses: actions\/setup-node@/g)?.length ?? 0;
@@ -328,6 +333,42 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
   );
   assert.match(feed, /environment: openwrt-feed/);
   assert.match(feed, /persist-credentials: true/);
+});
+
+test("the first-release append is a manual run: signing alone reads the keys and nothing outward runs by default", () => {
+  const source = workflow("openwrt-first-append.yml");
+  const [head, body] = source.split("\njobs:\n");
+  assert.ok(body);
+  assert.match(head, /^on:\n {2}workflow_dispatch:\n/m);
+  assert.doesNotMatch(
+    head,
+    /^ {2}(push|pull_request|pull_request_target|workflow_run|schedule):/m,
+  );
+  const append = jobs(source);
+  // Rebuilding the original commit never holds a key.
+  assert.doesNotMatch(append.native, /secrets\.|environment:/);
+  assert.match(
+    append.native,
+    /if: github\.repository == 'huluohu\/Happy' && github\.ref == 'refs\/heads\/main'/,
+  );
+  // Signing needs the explicit publish input; only its sign step names keys.
+  assert.match(append.packages, /^ {4}if: inputs\.publish$/m);
+  assert.match(append.packages, /^ {4}environment: openwrt-signing$/m);
+  const [beforeSign, signAndAfter] = append.packages.split(
+    "\n        id: sign\n",
+  );
+  assert.doesNotMatch(beforeSign, /secrets\./);
+  const [sign, afterSign] = signAndAfter.split("\n      - ", 2);
+  for (const name of openwrtSecrets)
+    assert.ok(sign.includes("secrets." + name), name);
+  assert.doesNotMatch(afterSign, /secrets\./);
+  // Every outward step runs behind its environment with the run token only.
+  assert.match(append.append, /^ {4}environment: happy-release$/m);
+  assert.match(append.append, /APPEND_UPLOAD: 'true'/);
+  assert.match(append.feed, /^ {4}environment: openwrt-feed$/m);
+  assert.match(append.feed, /persist-credentials: true/);
+  for (const name of ["append", "feed-plan", "feed"])
+    assert.doesNotMatch(append[name], /secrets\./);
 });
 
 test("formal secret bridge cannot be repurposed to a dry run, another job or another secret", () => {

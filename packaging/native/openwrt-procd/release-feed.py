@@ -3,6 +3,7 @@ import base64
 import hashlib
 import http.client
 import importlib.util
+import io
 import json
 import multiprocessing
 import os
@@ -13,8 +14,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zlib
 
 HERE = Path(__file__).resolve().parent
 contract = runpy.run_path(str(HERE / "feed-client-contract.py"))
@@ -32,6 +35,33 @@ BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 KEYS = ("APK", "INDEX", "IPK")
 NATIVE_FILES = tuple(name for arch in ARCH for name in (arch, arch+"-product.json"))
+
+# The first Linux release predates the signing pipeline. Appending its OpenWrt
+# files is a manual dispatch that rebuilds the original commit in a separate
+# worktree of this checkout, so it shares objects and the remote but never
+# the dispatch commit's identity. Set only by the append commands.
+APPEND_SOURCE = None
+APPEND_BRANCH = "main"
+
+
+def tree_root():
+    """Where products are built and verified: this checkout, or the original one."""
+    return APPEND_SOURCE or ROOT
+
+
+def tool_dir():
+    """The reviewed packaging tools next to this script, or the original release's own copy."""
+    return (tree_root()/"packaging/native/openwrt-procd") if APPEND_SOURCE else HERE
+
+
+def append_plan():
+    """Pinned first-release contract: Linux download pins and additive planning."""
+    return runpy.run_path(str(ROOT/"scripts/plan-openwrt-first-append.py"))
+
+
+def source_git(*args):
+    # The original worktree's own identity; git() stays bound to the dispatch checkout.
+    return subprocess.check_output(["git", *args], cwd=tree_root(), timeout=120).decode().strip()
 
 
 def git(*args, data=None, index=None, date=None):
@@ -51,6 +81,47 @@ def checked_event(version, sha, publish):
     if publish:
         require(os.environ.get("NEW_RELEASE_TAG") == "true" and (os.environ["GITHUB_EVENT_NAME"] == "push" or (os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" and os.environ.get("GITHUB_ACTOR") == "github-actions[bot]"))
                 and os.environ["GITHUB_REF"] == "refs/tags/" + version, "Only new release tag pushes")
+
+
+def checked_append_event(version):
+    """An append is a manual run on the default branch. It never borrows the tag-event gate."""
+    e = os.environ
+    require(version == append_plan()["VERSION"], "Append supports only the pinned first release")
+    require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e.get("GITHUB_REPOSITORY") == "huluohu/Happy"
+            and e.get("GITHUB_REF") == "refs/heads/"+APPEND_BRANCH, "Append requires a manual run on the default branch")
+    require(e.get("NEW_RELEASE_TAG") != "true", "Append never claims a release tag event")
+    require(re.fullmatch("[a-f0-9]{40}", e["GITHUB_SHA"]) and git("rev-parse", "HEAD") == e["GITHUB_SHA"],
+            "Expected the exact dispatch commit")
+
+
+def common_dir(directory):
+    path = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], cwd=directory, timeout=120).decode().strip()
+    return (Path(directory)/path).resolve(strict=True)
+
+
+def append_identity():
+    """The original worktree holds exactly the pinned first-release commit and nothing else."""
+    plan = append_plan()
+    commit, tree = plan["linux"]["SOURCE"], plan["linux"]["SOURCE_TREE"]
+    worktree = tree_root()
+    require(worktree.resolve(strict=True) == worktree and common_dir(worktree) == common_dir(ROOT)
+            and source_git("rev-parse", "HEAD") == commit and source_git("rev-parse", "HEAD^{tree}") == tree
+            and source_git("status", "--porcelain=v1", "--untracked-files=normal") == "",
+            "First release worktree is not the clean pinned commit")
+    return commit
+
+
+def append_source(tmp):
+    """Create the worktree of the original commit; it shares this checkout's objects and remote."""
+    plan = append_plan()
+    commit = plan["linux"]["SOURCE"]
+    worktree = tmp/"openwrt-source"
+    require(not worktree.exists(), "First release worktree already exists")
+    present = subprocess.run(["git", "cat-file", "-e", commit+"^{commit}"], cwd=ROOT, stderr=subprocess.DEVNULL)
+    if present.returncode != 0:
+        git("fetch", "--no-tags", "origin", "refs/tags/"+plan["VERSION"])
+    git("worktree", "add", "--detach", str(worktree), commit)
+    return worktree
 
 
 def output(name, value):
@@ -77,14 +148,15 @@ def write(path, data):
 
 def run(script, *args):
     # Never forward raw tool output (including signer diagnostics) to the runner.
-    return subprocess.check_output([sys.executable, "-IB", HERE/script, *args], cwd=ROOT,
+    return subprocess.check_output([sys.executable, "-IB", tool_dir()/script, *args], cwd=tree_root(),
                                    stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL).decode().strip()
 
 
 def locations(version):
+    root = tree_root()
     for arch in ARCH:
-        yield arch, ROOT/"bin/packages"/f"happy-{version}-linux-{arch}"/"happy"
-        yield arch+"-product.json", ROOT/"bin/packages/native-evidence"/f"happy-{version}"/f"{arch}-product.json"
+        yield arch, root/"bin/packages"/f"happy-{version}-linux-{arch}"/"happy"
+        yield arch+"-product.json", root/"bin/packages/native-evidence"/f"happy-{version}"/f"{arch}-product.json"
 
 
 def pin_map(pins):
@@ -107,12 +179,13 @@ def intake_pins(artifact, token, publish):
 
 
 def native_verifier():
-    return runpy.run_path(str(ROOT/"scripts/native-packages.py"))
+    return runpy.run_path(str(tree_root()/"scripts/native-packages.py"))
 
 
 def verify_products(version, expected=None):
     native = native_verifier()
-    source = native["source_identity"](ROOT)
+    root = tree_root()
+    source = native["source_identity"](root)
     files = dict(locations(version))
     stamp = native["OpenWrtProducts"].stamp
     before = {path: stamp(path) for path in files.values()}
@@ -120,9 +193,9 @@ def verify_products(version, expected=None):
     web = set()
     for arch in ARCH:
         record = arch+"-product.json"
-        row = native["_verified_program"](ROOT, version, arch, "product", source,
+        row = native["_verified_program"](root, version, arch, "product", source,
                                           expected[record] if expected else None, offline_metadata=True)
-        web.add(native["product_web_pin"](ROOT, version, arch, row))
+        web.add(native["product_web_pin"](root, version, arch, row))
         pins[arch], pins[record] = row["sha256"], row["verificationSHA256"]
     require(len(web) == 1 and None not in web, "Native products have different or missing v2 frontend evidence")
     require((expected is None or pins == expected) and all(stamp(path) == key for path,key in before.items()),
@@ -147,17 +220,17 @@ def native(tmp, version):
         program = dict(locations(version))[arch]
         program.parent.mkdir(mode=0o700, parents=True)
         subprocess.run([sys.executable, "-IB", "scripts/native-packages.py", "product",
-                        version, program, "linux", arch], cwd=ROOT, check=True)
+                        version, program, "linux", arch], cwd=tree_root(), check=True)
     pins = export_original(tmp, version)
     output("pins", json.dumps(pins, separators=(",", ":")))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-        print("OpenWrt preview native inputs:", version, git("rev-parse", "HEAD"), file=f)
+        print("OpenWrt preview native inputs:", version, source_git("rev-parse", "HEAD"), file=f)
         for name, pin in pins.items():
             print(f"- {name}: `{pin}`", file=f)
 
 
 def builders(work, signed, download=False):
-    spec = importlib.util.spec_from_file_location("pair", HERE/"build-native-apks.py")
+    spec = importlib.util.spec_from_file_location("pair", tool_dir()/"build-native-apks.py")
     pair = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pair)
     options = {}
@@ -178,19 +251,21 @@ def builders(work, signed, download=False):
     return options
 
 
-def transfer(tmp, version, pins, prepare):
+def transfer(tmp, version, pins, prepare, source=None):
     files = dict(locations(version))
     stage = tmp/"openwrt-native"
     pin_map(pins)
     require(set(files) == {p.name for p in stage.iterdir()}, "Missing or unexpected native inputs")
+    # A tag push builds the event commit; an append builds the pinned original commit.
+    commit = source or os.environ["GITHUB_SHA"]
     for name, path in files.items():
         data = regular(stage/name if prepare else path, (1 << 20) if name.endswith(".json") else (64 << 20))
         require(sha256(data) == pins[name], "Native input differs from build job")
         if name.endswith(".json"):
             row = json.loads(data)
             require(row["format"] == "happy-native-build-verification-v2"
-                    and row["sourceCommit"] == os.environ["GITHUB_SHA"]
-                    and row["sourceTree"] == git("rev-parse", "HEAD^{tree}"), "Wrong native product record")
+                    and row["sourceCommit"] == commit
+                    and row["sourceTree"] == git("rev-parse", commit+"^{tree}"), "Wrong native product record")
         if prepare:
             write(path, data)
     return files
@@ -307,9 +382,9 @@ def signed_packages(work, tools, common, build, tree, programs, keys):
 def package(tmp, version, sha, signed, raw):
     work = tmp/"openwrt-work"
     pins = json.loads(os.environ["PINS"])
-    programs = transfer(tmp, version, pins, False)
+    programs = transfer(tmp, version, pins, False, source=sha)
     tools = builders(work, signed)
-    tree = git("rev-parse", "HEAD^{tree}")
+    tree = git("rev-parse", sha+"^{tree}")
     products = {a: pins[a] for a in ARCH}
     pair = ["--revision", sha, "--amd64-sha256", products["amd64"], "--arm64-sha256", products["arm64"]]
     build = ["--native-version", version, "--relocated-product-pins",
@@ -376,7 +451,7 @@ def bundle(feed, version, sha):
             "Invalid OpenWrt public key inventory")
     require(set(manifest) == {"version", "sourceCommit", "sourceTree", "products", "files", "signed"} and
             manifest["version"] == version and manifest["signed"] is True and manifest["sourceCommit"] == sha
-            and manifest["sourceTree"] == git("rev-parse", "HEAD^{tree}")
+            and manifest["sourceTree"] == git("rev-parse", sha+"^{tree}")
             and set(manifest["products"]) == set(ARCH)
             and all(re.fullmatch("[0-9a-f]{64}", pin) for pin in manifest["products"].values())
             and all(assets[n] == pin for n, pin in package_pins.items()),
@@ -529,6 +604,82 @@ def prepare_publication(tmp, version, sha):
     require(regular(tmp/"router"/"openwrt.json", 32768) == files["openwrt.json"],
             "Software feed and release package receipts differ")
     require_sealed_download_packages(tmp/"downloads", os.environ["DOWNLOAD_SEAL"], files)
+    refs, parent = remote_feed()
+    check_tag(version, sha)
+    commit = commit_feed(parent, version, files, date=plan_date(sha))
+    require(git("ls-remote", "origin", BRANCH).split() == refs, "Feed changed while preparing draft")
+    check_tag(version, sha)
+    output("feed_parent", parent or "none")
+    output("feed_commit", commit)
+
+
+def append_published():
+    """The published Linux downloads whose programs the rebuilt ones must equal."""
+    plan = append_plan()
+    names = sorted(name for name in plan["LINUX"] if name.endswith(".tar.gz"))
+    require(len(names) == 4 and {name.rsplit("-linux-", 1)[1] for name in names} == {a+".tar.gz" for a in ARCH}
+            and set(plan["LINUX"]) == set(names) | {"release.json", "SHA256SUMS.release"},
+            "Unexpected published Linux download roster")
+    return names
+
+
+def archive_program(data, name, limit=64 << 20):
+    """The one regular program member of a published archive. Nothing is extracted."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            members = [m for m in archive.getmembers() if m.name.rsplit("/", 1)[-1] == "happy"]
+            require(len(members) == 1 and members[0].isfile() and not members[0].issym() and not members[0].islnk()
+                    and 0 < members[0].size <= limit, "Published archive has no single regular program: "+name)
+            with archive.extractfile(members[0]) as stream:
+                program = stream.read(limit+1)
+    except (tarfile.TarError, EOFError, OSError, zlib.error):
+        raise ValueError("Published archive is unreadable: "+name) from None
+    require(len(program) == members[0].size, "Published program is incomplete: "+name)
+    return program
+
+
+def append_original(tmp, version):
+    """Sign nothing but the published programs: each rebuilt one equals both published archives."""
+    plan, pins = append_plan(), verify_products(version)
+    for arch in ARCH:
+        checked = 0
+        for name in sorted(append_published()):
+            if not name.endswith("-linux-"+arch+".tar.gz"):
+                continue
+            size, digest = plan["LINUX"][name]
+            data = regular(tmp/"published"/name, 64 << 20)
+            require(len(data) == size and "sha256:"+sha256(data) == digest,
+                    "Published download differs from its pin: "+name)
+            require(sha256(archive_program(data, name)) == pins[arch],
+                    "Rebuilt program differs from the published download: "+name)
+            checked += 1
+        require(checked == 2, "Expected the portable and systemd downloads for "+arch)
+    output("native_pins", ":".join(pins[name] for name in NATIVE_FILES))
+
+
+def release_row():
+    """A read-only view of the published first release."""
+    plan = append_plan()
+    raw = subprocess.check_output(["gh", "api", "repos/huluohu/Happy/releases/"+str(plan["RELEASE_ID"])],
+                                  cwd=ROOT, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
+    return json.loads(raw)
+
+
+def append_pins(tmp, version, sha):
+    """Size and digest of every signed OpenWrt download, bound to the verified feed bundle."""
+    plan = append_plan()
+    _, files = publication_input(tmp, version, sha)
+    verified = {Path(k).name: v for k, v in files.items() if k.endswith((".apk", ".ipk"))}
+    verified["openwrt.json"] = files["openwrt.json"]
+    return plan["staged_downloads"](tmp/"openwrt-release", verified), files
+
+
+def prepare_append_publication(tmp, version, sha):
+    """Plan the feed only once the public Release already serves every signed OpenWrt file."""
+    plan = append_plan()
+    pins, files = append_pins(tmp, version, sha)
+    require(plan["plan_append"](release_row(), pins) == [],
+            "Release does not yet serve the signed OpenWrt files")
     refs, parent = remote_feed()
     check_tag(version, sha)
     commit = commit_feed(parent, version, files, date=plan_date(sha))
@@ -725,6 +876,10 @@ def main(command):
     publish_flag = os.environ.get("PUBLISH", "false")
     require(publish_flag in ("true", "false"), "Invalid mode")
     signed = publish_flag == "true"
+    if os.environ.get("APPEND_VERSION"):
+        return append_main(command, version, tmp, signed, raw)
+    require(command in ("check", "native", "export-original", "prepare", "sign", "preview", "plan", "publish"),
+            "Unexpected command or mode")
     checked_event(version, sha, signed)
     if command == "check":
         pins = intake_pins(os.environ.get("NATIVE_ID", ""), os.environ.get("NATIVE_PINS", ""), signed)
@@ -752,6 +907,44 @@ def main(command):
         package(tmp, version, sha, signed, raw)
     else:
         raise ValueError("Unexpected command or mode")
+
+
+def append_main(command, version, tmp, signed, raw):
+    """Explicit first-release append mode. Every command revalidates the dispatch and the worktree."""
+    global APPEND_SOURCE
+    require(command in ("append-source", "append-published", "native", "append-original", "prepare",
+                        "sign", "preview", "plan", "publish"), "Unexpected append command")
+    require(os.environ["APPEND_VERSION"] == version, "Append version differs from the release version")
+    checked_append_event(version)
+    APPEND_SOURCE = append_source(tmp) if command == "append-source" else tmp/"openwrt-source"
+    sha = append_identity()
+    if command == "append-source":
+        return
+    if command == "append-published":
+        print("\n".join(append_published()))
+        return
+    if command == "native":
+        # The native step never holds keys, whichever mode the dispatch selected.
+        native(tmp, version)
+    elif command == "append-original":
+        append_original(tmp, version)
+    elif command == "prepare":
+        pins = json.loads(os.environ["PINS"])
+        transfer(tmp, version, pins, True, source=sha)
+        verify_products(version, pins)
+        (tmp/"openwrt-work").mkdir(mode=0o700)
+        builders(tmp/"openwrt-work", signed, download=True)
+        if signed:
+            check_tag(version, sha)
+    elif command == "plan":
+        require(signed, "Append planning needs the signed feed")
+        prepare_append_publication(tmp, version, sha)
+    elif command == "publish":
+        require(signed, "Append publication needs the signed feed")
+        publish(tmp, version, sha)
+    elif command in ("sign", "preview"):
+        require(signed == (command == "sign"), "Append signing mode differs from the command")
+        package(tmp, version, sha, signed, raw)
 
 
 if __name__ == "__main__":
