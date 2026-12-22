@@ -51,6 +51,7 @@ type SharedTLSMemoryCapability struct {
 }
 type sharedTLSMemoryData struct {
 	lease                *sharedTLSModelBorrow
+	parent               context.Context
 	client, server       *tls.Conn
 	rawClient, rawServer net.Conn
 	observation          SharedTLSMemoryObservation
@@ -301,7 +302,7 @@ func (g *Gateway) openSharedTLSMemory(ctx context.Context, listener, serverName 
 		return state.PeerCertificates[0].VerifyHostname(expected)
 	}}
 	rawClient, rawServer := net.Pipe()
-	created = &sharedTLSMemorySession{&sharedTLSMemoryData{lease: lease, rawClient: rawClient, rawServer: rawServer, timeout: o.IOTimeout, ioGate: make(chan struct{}, 1), handshaking: true}}
+	created = &sharedTLSMemorySession{&sharedTLSMemoryData{lease: lease, parent: ctx, rawClient: rawClient, rawServer: rawServer, timeout: o.IOTimeout, ioGate: make(chan struct{}, 1), handshaking: true}}
 	created.client = tls.Client(rawClient, clientConfig)
 	created.server = tls.Server(rawServer, serverConfig)
 	stopParent := context.AfterFunc(ctx, created.Close)
@@ -397,6 +398,11 @@ func (s *sharedTLSMemorySession) Exchange(ctx context.Context, payload []byte) (
 	s.stateMu.Unlock()
 	if closed {
 		return nil, fail("tls_memory_closed")
+	}
+	// Cancelling the parent closes the session from another goroutine; an
+	// exchange started after that must not borrow the lease in the meantime.
+	if s.parent != nil && s.parent.Err() != nil {
+		return nil, memoryTLSError(s.parent)
 	}
 	if ctx.Err() != nil {
 		return nil, memoryTLSError(ctx)
