@@ -781,12 +781,12 @@ class ReleaseFeed(unittest.TestCase):
         tools = {v:["--imagebuilder-release", v, "--amd64-imagebuilder", self.root/"x",
                     "--arm64-imagebuilder", self.root/"arm"] for v in ("25.12.6", "24.10.8")}
         commands = []
-        def parse(script, *args):
+        def parse(script, *args, reviewed=False):
             r = subprocess.run(["python3", "-IB", SCRIPT.parent/script, *args], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1, r.stderr)
             self.assertNotIn("Traceback", r.stderr)
             self.assertNotIn("usage:", r.stderr)
-            commands.append((script, args[0]))
+            commands.append((script, args[0], reviewed))
             if args[0] == "--verify":
                 return "verified_openwrt_ipk_pair_sha256 " + args[args.index("--receipt-sha256")+1]
             if args[0] in ("--build-apk-indexes", "--verify-apk-indexes"):
@@ -807,4 +807,7 @@ class ReleaseFeed(unittest.TestCase):
             return ("openwrt_pair_sha256 " if apk else "openwrt_ipk_pair_sha256 ")+feed.sha256(target.read_bytes())
         with patch.object(feed, "run", side_effect=parse):
             feed.signed_packages(self.root, tools, common, build, "c"*40, products, keys)
-        self.assertEqual(len(commands), 5)
+        # Five real parsers; only the IPK pair is built and verified by the reviewed packager.
+        self.assertEqual([(script, reviewed) for script, _, reviewed in commands], [
+            ("build-native-apks.py", False), ("build-native-ipks.py", True), ("build-native-ipks.py", True),
+            ("build-native-apks.py", False), ("build-native-apks.py", False)])

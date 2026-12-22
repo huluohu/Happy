@@ -22,6 +22,7 @@ Set the example variables to your own reviewed inputs or output locations before
 `publish` 为 `true` 时才进入 `openwrt-signing` 签名并生成软件源，再由 `happy-release` 环境里的任务只上传 Release 还缺的文件
 （每次写入前重新读取 Release，读回不一致即停止，不替换、不删除），Release 文件齐全后才规划并发布 `openwrt-feed`。
 各任务都在调度提交上运行，但产物记录、清单和软件源绑定原始提交；已存在的文件不会被替换，字节不同时上传会拒绝。
+唯一的例外是 24.10 的 IPK 打包器：原始提交的那一份写出的 `data.tar.gz` 没有目录条目，opkg 安装时会漏掉文件，所以签名的 24.10 软件源由调度提交里修正过的 `build-native-ipks.py` 生成并复核，它的源码根仍指向原始提交的 worktree（程序、记录和源码身份不变）。`publish=false` 的预览仍用原始提交的打包器暂存未签名的 IPK，只用于核对重建，不发布。
 如果签名和上传已完成而软件源没有发布（例如规划任务失败），不要重新签名：用 `resume_from_run`（那次运行的 ID）和
 `resume_feed_sha256`（它签名任务输出的 `FEED_SHA256`）再手动触发一次，只会规划和发布那次运行已签名的软件源。
 本地演练 `publish=true` 的路径需要 x86-64 Linux、Python 3.14+（或预装的 `zstandard` 0.25.0）、Go 1.27.5 和原始提交的前端构建产物，

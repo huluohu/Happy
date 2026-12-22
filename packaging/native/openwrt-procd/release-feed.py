@@ -146,9 +146,16 @@ def write(path, data):
         f.write(data)
 
 
-def run(script, *args):
+def run(script, *args, reviewed=False):
+    """Run one packaging tool against the products. In append mode a tool is the first release's own
+    copy, except a reviewed one: that is the copy next to this script, run with the first release's
+    worktree as its source. The first release's IPK packager writes data archives without directory
+    entries, which opkg cannot install completely, so the reviewed copy signs and verifies 24.10."""
     # Never forward raw tool output (including signer diagnostics) to the runner.
-    return subprocess.check_output([sys.executable, "-IB", tool_dir()/script, *args], cwd=tree_root(),
+    separate = reviewed and APPEND_SOURCE
+    tool = HERE/script if separate else tool_dir()/script
+    env = dict(os.environ, HAPPY_OPENWRT_SOURCE_ROOT=str(tree_root())) if separate else None
+    return subprocess.check_output([sys.executable, "-IB", tool, *args], cwd=tree_root(), env=env,
                                    stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL).decode().strip()
 
 
@@ -358,10 +365,10 @@ def signed_packages(work, tools, common, build, tree, programs, keys):
     ipk_args = [*common, *tools["24.10.8"], *ipk_pub]
     a = run(apk_tool, *apk_args, *build, "--signing-key", apk_key, "--output", apk)
     a_pin = receipt(a, "openwrt_pair_sha256", apk/"openwrt-pair.json")
-    b = run(ipk_tool, *ipk_args, *build, "--signing-key", ipk_key, "--output", ipk)
+    b = run(ipk_tool, *ipk_args, *build, "--signing-key", ipk_key, "--output", ipk, reviewed=True)
     b_pin = receipt(b, "openwrt_ipk_pair_sha256", ipk/"openwrt-ipk-pair.json")
     require(run(ipk_tool, "--verify", *ipk_args, "--tree", tree, "--pair", ipk,
-                "--receipt-sha256", b_pin).split() == ["verified_openwrt_ipk_pair_sha256", b_pin],
+                "--receipt-sha256", b_pin, reviewed=True).split() == ["verified_openwrt_ipk_pair_sha256", b_pin],
             "IPK pair not verified")
     verify = [*apk_args, "--tree", tree, "--pair", apk, "--receipt-sha256", a_pin,
               "--amd64-binary", programs["amd64"], "--arm64-binary", programs["arm64"],
