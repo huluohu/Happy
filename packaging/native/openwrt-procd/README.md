@@ -21,7 +21,9 @@ Set the example variables to your own reviewed inputs or output locations before
 在原始提交的独立 worktree 里重建前端和两架构程序，从 Release 下载四个已发布的 Linux 包，逐个确认重建出的程序与包内程序逐字节相同。
 `publish` 为 `true` 时才进入 `openwrt-signing` 签名并生成软件源，再由 `happy-release` 环境里的任务只上传 Release 还缺的文件
 （每次写入前重新读取 Release，读回不一致即停止，不替换、不删除），Release 文件齐全后才规划并发布 `openwrt-feed`。
-各任务都在调度提交上运行，但产物记录、清单和软件源绑定原始提交；重试是安全的，已存在的文件不会再传。
+各任务都在调度提交上运行，但产物记录、清单和软件源绑定原始提交；已存在的文件不会被替换，字节不同时上传会拒绝。
+如果签名和上传已完成而软件源没有发布（例如规划任务失败），不要重新签名：用 `resume_from_run`（那次运行的 ID）和
+`resume_feed_sha256`（它签名任务输出的 `FEED_SHA256`）再手动触发一次，只会规划和发布那次运行已签名的软件源。
 本地演练 `publish=true` 的路径需要 x86-64 Linux、Python 3.14+（或预装的 `zstandard` 0.25.0）、Go 1.27.5 和原始提交的前端构建产物，
 密钥用一次性生成的即可；步骤和输出见 `docs/handoff/evidence/2026-12-22/openwrt-first-append.txt` 第 5 节。
 

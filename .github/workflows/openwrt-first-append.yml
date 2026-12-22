@@ -15,6 +15,20 @@ on:
         required: true
         type: boolean
         default: false
+      resume_from_run:
+        description: >-
+          Optional ID of an earlier run that already signed and uploaded but did not
+          publish the feed. Its signed feed artifacts are then planned and published as
+          they are; the rebuild, signing and upload jobs are skipped. Give its
+          resume_feed_sha256 too.
+        required: false
+        type: string
+        default: ''
+      resume_feed_sha256:
+        description: The feed digest (FEED_SHA256) that the earlier run's packages job printed. Required with resume_from_run.
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -31,7 +45,7 @@ jobs:
   native:
     # The first release's own commit is rebuilt in a separate worktree and must
     # reproduce the published programs byte for byte. No signing secret is read.
-    if: github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main'
+    if: github.repository == 'huluohu/Happy' && github.ref == 'refs/heads/main' && inputs.resume_from_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -94,7 +108,7 @@ jobs:
           compression-level: 0
   packages:
     needs: native
-    if: inputs.publish
+    if: inputs.publish && inputs.resume_from_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     environment: openwrt-signing
@@ -206,39 +220,59 @@ jobs:
         run: python3 -IBS scripts/append-openwrt-first-release.py upload
   feed-plan:
     needs: [packages, append]
+    # A resumed run has no signing job of its own; it continues an earlier one.
+    if: always() && inputs.publish && (inputs.resume_from_run != '' || (needs.packages.result == 'success' && needs.append.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       feed_parent: ${{ steps.readback.outputs.feed_parent }}
       feed_commit: ${{ steps.readback.outputs.feed_commit }}
+      feed_id: ${{ steps.pick.outputs.feed_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Require one exact feed artifact and its digest
+      # Every command of the tool revalidates the original commit's worktree.
+      - name: Validate the dispatch and create the original source worktree
+        run: python3 -IB "$TOOL" append-source
+      - name: Require the feed digest and exactly one feed artifact of this run or of the resumed run
+        id: pick
         env:
-          FEED_ID: ${{ needs.packages.outputs.feed_artifact_id }}
-          SEAL: ${{ needs.packages.outputs.feed_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN: ${{ inputs.resume_from_run }}
+          RESUME_SEAL: ${{ inputs.resume_feed_sha256 }}
+          SEAL: ${{ inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256 }}
         shell: bash
-        run: '[[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]'
+        run: |
+          [[ "$SEAL" =~ ^[0-9a-f]{64}$ ]]
+          if [[ -n "$RESUME_RUN" ]]; then
+            [[ "$RESUME_RUN" =~ ^[1-9][0-9]{0,14}$ && "$RESUME_SEAL" == "$SEAL" ]]
+            ids=$(gh api "repos/${{ github.repository }}/actions/runs/$RESUME_RUN/artifacts" \
+              --jq '[.artifacts[] | select(.expired == false and (.name | startswith("openwrt-append-feed-"))) | .id] | if length == 1 then .[0] else empty end')
+          else
+            ids='${{ needs.packages.outputs.feed_artifact_id }}'
+          fi
+          [[ "$ids" =~ ^[1-9][0-9]{0,14}$ ]]
+          echo "feed_id=$ids" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.packages.outputs.feed_artifact_id }}
+          run-id: ${{ inputs.resume_from_run || github.run_id }}
+          artifact-ids: ${{ steps.pick.outputs.feed_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/openwrt-feed
       - name: Plan the feed only from a Release that already serves every signed file
         id: readback
         env:
           GH_TOKEN: ${{ github.token }}
-          FEED_SHA256: ${{ needs.packages.outputs.feed_sha256 }}
+          FEED_SHA256: ${{ inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256 }}
         run: python3 -IBS "$TOOL" plan
   feed:
     needs: [packages, feed-plan]
+    if: always() && inputs.publish && needs.feed-plan.result == 'success' && (inputs.resume_from_run != '' || needs.packages.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: openwrt-feed
@@ -251,23 +285,25 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: true
           fetch-depth: 0
+      - name: Validate the dispatch and create the original source worktree
+        run: python3 -IB "$TOOL" append-source
       - name: Require one exact feed artifact and its digest
         env:
-          FEED_ID: ${{ needs.packages.outputs.feed_artifact_id }}
-          SEAL: ${{ needs.packages.outputs.feed_sha256 }}
+          FEED_ID: ${{ needs.feed-plan.outputs.feed_id }}
+          SEAL: ${{ inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256 }}
         shell: bash
         run: '[[ "$FEED_ID" =~ ^[1-9][0-9]{0,14}$ && "$SEAL" =~ ^[0-9a-f]{64}$ ]]'
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.packages.outputs.feed_artifact_id }}
+          run-id: ${{ inputs.resume_from_run || github.run_id }}
+          artifact-ids: ${{ needs.feed-plan.outputs.feed_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/openwrt-feed
       - name: Publish the signed feed and read it back
         env:
-          FEED_SHA256: ${{ needs.packages.outputs.feed_sha256 }}
+          FEED_SHA256: ${{ inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256 }}
           PLANNED_FEED_PARENT: ${{ needs.feed-plan.outputs.feed_parent }}
           PLANNED_FEED_COMMIT: ${{ needs.feed-plan.outputs.feed_commit }}
         run: python3 -IB "$TOOL" publish

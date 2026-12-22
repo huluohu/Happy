@@ -352,7 +352,10 @@ test("the first-release append is a manual run: signing alone reads the keys and
     /if: github\.repository == 'huluohu\/Happy' && github\.ref == 'refs\/heads\/main'/,
   );
   // Signing needs the explicit publish input; only its sign step names keys.
-  assert.match(append.packages, /^ {4}if: inputs\.publish$/m);
+  assert.match(
+    append.packages,
+    /^ {4}if: inputs\.publish && inputs\.resume_from_run == ''$/m,
+  );
   assert.match(append.packages, /^ {4}environment: openwrt-signing$/m);
   const [beforeSign, signAndAfter] = append.packages.split(
     "\n        id: sign\n",
@@ -369,6 +372,22 @@ test("the first-release append is a manual run: signing alone reads the keys and
   assert.match(append.feed, /persist-credentials: true/);
   for (const name of ["append", "feed-plan", "feed"])
     assert.doesNotMatch(append[name], /secrets\./);
+  // A resumed run never rebuilds, signs or uploads again; it only plans and
+  // publishes the signed feed of the earlier run.
+  assert.match(
+    head,
+    /resume_from_run:\n(?: {8}.*\n)*? {8}required: false\n {8}type: string\n {8}default: ''\n/,
+  );
+  assert.match(
+    head,
+    /resume_feed_sha256:\n(?: {8}.*\n)*? {8}required: false\n {8}type: string\n {8}default: ''\n/,
+  );
+  assert.match(append.native, /&& inputs\.resume_from_run == ''$/m);
+  for (const name of ["feed-plan", "feed"]) {
+    assert.match(append[name], /^ {4}if: always\(\) && inputs\.publish/m);
+    // The tool revalidates the original commit's worktree before every command.
+    assert.match(append[name], /run: python3 -IB "\$TOOL" append-source\n/);
+  }
 });
 
 test("formal secret bridge cannot be repurposed to a dry run, another job or another secret", () => {

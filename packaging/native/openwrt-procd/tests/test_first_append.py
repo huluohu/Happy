@@ -467,6 +467,21 @@ class Append(unittest.TestCase):
         self.assertIn("persist-credentials: true", bodies["feed"])
         self.assertEqual(text.count("contents: write"), 2)
         self.assertIn("APPEND_VERSION: ${{ inputs.version }}", head)
+        # Every command of the tool revalidates the original commit's worktree first.
+        for name in ("native", "packages", "feed-plan", "feed"):
+            self.assertLess(bodies[name].index('"$TOOL" append-source'), bodies[name].rindex('"$TOOL"'), name)
+        # A resumed run never rebuilds, signs or uploads again.
+        for name in ("resume_from_run", "resume_feed_sha256"):
+            self.assertRegex(head, "(?m)^      " + name + r":\n(?:        .*\n)*?        required: false\n")
+        self.assertIn("&& inputs.resume_from_run == ''", bodies["native"])
+        self.assertIn("if: inputs.publish && inputs.resume_from_run == ''", bodies["packages"])
+        for name in ("feed-plan", "feed"):
+            self.assertIn("if: always() && inputs.publish", bodies[name])
+            self.assertIn("run-id: ${{ inputs.resume_from_run || github.run_id }}", bodies[name])
+            self.assertIn("inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256", bodies[name])
+        self.assertIn("select(.expired == false and (.name | startswith(\"openwrt-append-feed-\")))", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ steps.pick.outputs.feed_id }}", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ needs.feed-plan.outputs.feed_id }}", bodies["feed"])
 
 
 if __name__ == "__main__":
