@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -253,6 +254,46 @@ class Append(unittest.TestCase):
         for name, pin in pins.items():
             self.assertEqual(feed.sha256(feed.regular(self.scratch/"openwrt-native"/name)), pin)
 
+    def test_the_ipk_pair_is_signed_by_the_reviewed_packager_on_the_original_products(self):
+        # The first release's own IPK packager writes data archives without directory entries, which
+        # opkg cannot install completely. The append signs and verifies 24.10 with the reviewed copy
+        # next to the dispatch checkout, and every other tool stays the first release's own copy.
+        original = self.root/"openwrt-source"
+        self.git("worktree", "add", "-q", "--detach", str(original), self.source)
+        self.addCleanup(self.git, "worktree", "remove", "--force", str(original))
+        calls = []
+
+        def check_output(argv, **options):
+            calls.append((Path(argv[2]), options.get("cwd"), options.get("env")))
+            return b""
+
+        own = original/"packaging/native/openwrt-procd"
+        with self.dispatch(), patch.object(feed, "APPEND_SOURCE", original), \
+                patch.object(feed.subprocess, "check_output", check_output):
+            ambient = dict(os.environ)
+            feed.run("build-native-apks.py", "build")
+            feed.run("build-native-apks.py", "build", reviewed=True)
+            feed.run("build-native-ipks.py", "build", reviewed=True)
+        bound = dict(ambient, HAPPY_OPENWRT_SOURCE_ROOT=str(original))
+        self.assertEqual(calls, [(own/"build-native-apks.py", original, None),
+                                 (feed.HERE/"build-native-apks.py", original, bound),
+                                 (feed.HERE/"build-native-ipks.py", original, bound)])
+        self.assertNotEqual(feed.HERE, own)
+        calls.clear()
+        with self.dispatch(), patch.object(feed.subprocess, "check_output", check_output):
+            # The tag pipeline has one checkout: reviewed or not, a tool is the one next to the script.
+            feed.run("build-native-ipks.py", "build", reviewed=True)
+        self.assertEqual(calls, [(feed.HERE/"build-native-ipks.py", feed.ROOT, None)])
+        reviewed = [line.strip() for line in inspect.getsource(feed.signed_packages).splitlines() if "reviewed=True" in line]
+        # Signing and verifying the IPK pair, and nothing else, use the reviewed copy.
+        self.assertEqual(reviewed, [
+            'b = run(ipk_tool, *ipk_args, *build, "--signing-key", ipk_key, "--output", ipk, reviewed=True)',
+            '"--receipt-sha256", b_pin, reviewed=True).split() == ["verified_openwrt_ipk_pair_sha256", b_pin],'])
+        self.assertEqual([line.strip() for line in inspect.getsource(feed.signed_packages).splitlines()
+                          if line.strip().startswith("a = run(apk_tool")], [
+            'a = run(apk_tool, *apk_args, *build, "--signing-key", apk_key, "--output", apk)'])
+        self.assertIn("HAPPY_OPENWRT_SOURCE_ROOT", (feed.HERE/"build-native-ipks.py").read_text())
+
     def test_archive_member_must_be_one_regular_program(self):
         program, name = b"ELF-amd64", "happy-native-v0.1.3-linux-amd64.tar.gz"
         self.assertEqual(feed.archive_program(self.archive(program, name), name), program)
@@ -467,6 +508,26 @@ class Append(unittest.TestCase):
         self.assertIn("persist-credentials: true", bodies["feed"])
         self.assertEqual(text.count("contents: write"), 2)
         self.assertIn("APPEND_VERSION: ${{ inputs.version }}", head)
+        # Every command of the tool revalidates the original commit's worktree first.
+        for name in ("native", "packages", "feed-plan", "feed"):
+            self.assertLess(bodies[name].index('"$TOOL" append-source'), bodies[name].rindex('"$TOOL"'), name)
+        # A resumed run never rebuilds, signs or uploads again.
+        for name in ("resume_from_run", "resume_feed_sha256"):
+            self.assertRegex(head, "(?m)^      " + name + r":\n(?:        .*\n)*?        required: false\n")
+        self.assertIn("&& inputs.resume_from_run == ''", bodies["native"])
+        self.assertIn("if: inputs.publish && inputs.resume_from_run == ''", bodies["packages"])
+        for name in ("feed-plan", "feed"):
+            self.assertIn("if: always() && inputs.publish", bodies[name])
+            self.assertIn("run-id: ${{ inputs.resume_from_run || github.run_id }}", bodies[name])
+            self.assertIn("inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256", bodies[name])
+        self.assertIn("pick openwrt-append-feed-", bodies["feed-plan"])
+        self.assertIn("pick openwrt-append-release-", bodies["feed-plan"])
+        # Planning binds the Release downloads to the feed, so it reads both artifacts.
+        self.assertEqual(bodies["feed-plan"].count("actions/download-artifact@"), 2)
+        self.assertIn("path: ${{ runner.temp }}/openwrt-release", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ steps.pick.outputs.release_id }}", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ steps.pick.outputs.feed_id }}", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ needs.feed-plan.outputs.feed_id }}", bodies["feed"])
 
 
 if __name__ == "__main__":

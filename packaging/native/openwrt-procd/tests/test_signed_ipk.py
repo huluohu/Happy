@@ -3,7 +3,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import runpy
 import shutil
 import tarfile
 import tempfile
@@ -207,6 +209,21 @@ class SignedIPKFeed(unittest.TestCase):
                                                  for path, mode, body in rows])):
                 with self.subTest(fault=fault), self.assertRaises(ValueError):
                     ipk.verify_split_reader_member(repack(changed), index)
+
+    def test_named_source_root_must_be_a_canonical_absolute_directory(self):
+        # The append pipeline points the reviewed IPK packager at the first release's own worktree;
+        # without a name the packager builds the checkout it lives in.
+        script = runpy.run_path(str(ipk.ROOT/"build-native-ipks.py"))
+        for named in ("relative/path", "/definitely/not/here", str(ipk.ROOT/".."/"packaging")):
+            with self.subTest(named=named), patch.dict(os.environ, dict(HAPPY_OPENWRT_SOURCE_ROOT=named)), \
+                    self.assertRaisesRegex(SystemExit, "named source root is not a canonical absolute directory"):
+                script["source_root"]()
+        canonical = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with patch.dict(os.environ, dict(HAPPY_OPENWRT_SOURCE_ROOT=str(canonical))):
+            self.assertEqual(script["source_root"](), canonical)
+        environment = {k: v for k, v in os.environ.items() if k != "HAPPY_OPENWRT_SOURCE_ROOT"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(script["source_root"](), script["ROOT"])
 
     def test_installed_files_and_receipt_match_manual_and_apk_staging(self):
         with tempfile.TemporaryDirectory() as d:

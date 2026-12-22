@@ -26,6 +26,21 @@ def load(name, path):
     return module
 
 
+def source_root():
+    """The checkout whose identity and products are built: this one, or the one the append pipeline
+    names. Tools stay one reviewed set; only the source identity and the products come from there."""
+    if not os.environ.get("HAPPY_OPENWRT_SOURCE_ROOT"):
+        return ROOT
+    source = Path(os.environ["HAPPY_OPENWRT_SOURCE_ROOT"])
+    try:
+        canonical = source.is_absolute() and source.resolve(strict=True) == source
+    except OSError:
+        canonical = False
+    if not canonical:
+        raise SystemExit("OpenWrt IPK tools refused: the named source root is not a canonical absolute directory")
+    return source
+
+
 staged = load("openwrt_staged", HERE / "prepare-package-input.py")
 native = load("openwrt_native", ROOT / "scripts/native-packages.py")
 ipk = load("openwrt_opkg", HERE / "build-signed-ipk-feed.py")
@@ -67,7 +82,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
           signing_key, public_key, public_key_sha256, output, relocated_product_pins=None, fresh=None):
     parent, rename = ipk.publication_target(output)
     native.package_request([native_version])
-    source = native.source_identity(ROOT)
+    source = native.source_identity(source_root())
     native.require(source["sourceCommit"] == revision and ipk.APK.VERSION.fullmatch(version)
                    and amd64_sha256 != arm64_sha256, "Invalid version, revision or product pair")
     independent_hosts(amd64_host, arm64_host)
@@ -81,7 +96,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
     hosts = {"amd64": amd64_host, "arm64": arm64_host}
     approved = {"amd64": amd64_sha256, "arm64": arm64_sha256}
     native.require(fresh is None or fresh.source == source, "Staging checkout differs")
-    inputs = fresh or native.OpenWrtProducts(ROOT, native_version, source, relocated_product_pins)
+    inputs = fresh or native.OpenWrtProducts(source_root(), native_version, source, relocated_product_pins)
     programs = {}
     for arch, host in hosts.items():
         tool = ipk.host_usign(host)
@@ -142,7 +157,7 @@ def build(*, native_version, version, revision, amd64_host, arm64_host, amd64_sh
         for arch, product in programs.items():
             native.require(inputs.product(arch) == product,
                            "Native evidence changed")
-        native.require(native.source_identity(ROOT) == source, "Source changed")
+        native.require(native.source_identity(source_root()) == source, "Source changed")
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(pair, flags)
         try:
@@ -298,10 +313,10 @@ def stage_unsigned(args):
     """Stage exact package bytes for comparison, not an opkg repository."""
     output = args.output
     native.require(ipk.APK.VERSION.fullmatch(args.version), "Invalid IPK version")
-    native.require(ROOT not in output.parents, "Keep unsigned previews outside the checkout")
+    native.require(source_root() not in output.parents, "Keep unsigned previews outside the checkout")
     ipk.publication_target(output)
     with stage.private_output(output) as destination, ExitStack() as scope:
-        inputs = staged.FreshProducts(native, ROOT, vars(args), scope, args.fresh_root, args.fresh_pins)
+        inputs = staged.FreshProducts(native, source_root(), vars(args), scope, args.fresh_root, args.fresh_pins)
         native.require(inputs.source["sourceTree"] == args.tree, "Unexpected source tree")
         programs = {}
         for arch in ("amd64", "arm64"):
@@ -318,12 +333,12 @@ def stage_unsigned(args):
         copies["review"] = ("UNSIGNED.json", receipt)
         observed = [(path, stage.input_stamp(path.lstat())) for path in inputs.originals]
         observed.extend(inputs.dirs.items())
-        native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
+        native.require(native.source_identity(source_root()) == inputs.source, "Source changed")
         inputs.check(final=True)
         ipk.publication_target(output)
         stage.publish_copies(output, destination, copies, observed, recheck=True)
         inputs.check()
-        native.require(native.source_identity(ROOT) == inputs.source, "Source changed")
+        native.require(native.source_identity(source_root()) == inputs.source, "Source changed")
     return hashlib.sha256(receipt).hexdigest()
 
 
@@ -365,7 +380,7 @@ def main():
     try:
         with ExitStack() as scope:
             archives._official_hosts(options, scope, ipk=ipk)
-            staged.select_fresh(native, ROOT, options, scope)
+            staged.select_fresh(native, source_root(), options, scope)
             print("openwrt_ipk_pair_sha256", build(**options))
     except (ValueError, OSError, EOFError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"OpenWrt IPK pair refused ({type(exc).__name__}); inspect output before retrying.\n")
