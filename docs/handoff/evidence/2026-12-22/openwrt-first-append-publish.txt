@@ -533,6 +533,44 @@ FAILED (failures=17, errors=15, skipped=3)
 3 (test_combined_archives.
 1 (test_prepare_split_uci.
 1 (test_disabled_restore.
+
+同一对照在 amd64 仿真容器里又跑了一遍（基线那一遍与虚拟机构建同时进行，超时类错误偏多；修复版里没有基线没有的失败）：
+amd64 container (Rosetta emulation), whole directory, unmodified baseline versus fixed tree:
+  base: Ran 475 tests in 2923.174s FAILED (failures=4, errors=28, skipped=3)  failing entries 32
+  fixed: Ran 476 tests in 2485.815s FAILED (failures=4, errors=14, skipped=3)  failing entries 18
+  entries only in one run (diff base fixed):
+    1,2d0
+    < ERROR: test_both_stock_targets
+    < ERROR: test_both_stock_targets
+    8,10d5
+    < ERROR: test_disabled_https_from_retained_approvals
+    < ERROR: test_disabled_https_from_retained_approvals
+    < ERROR: test_disabled_https_refuses_unresolved_stock_opkg_merge
+    13,17d7
+    < ERROR: test_init_bound
+    < ERROR: test_last_manager_observation_cannot_validate_an_old_install_or_restore
+    < ERROR: test_last_manager_observation_cannot_validate_an_old_install_or_restore
+    < ERROR: test_last_manager_observation_cannot_validate_an_old_install_or_restore
+    < ERROR: test_last_manager_observation_cannot_validate_an_old_install_or_restore
+    24,27d13
+    < ERROR: test_stock_ipk_after_firmware_reboot
+    < ERROR: test_stock_ipk_after_firmware_reboot
+    < ERROR: test_stock_ipk_after_firmware_reboot
+    < ERROR: test_stock_ipk_after_firmware_reboot
+  entries failing only in the fixed run: 0
+  failing modules in the fixed run:
+          6 (test_native_apks.
+          6 (test_installed_ipk.
+          4 (test_disabled_output.
+          1 (test_prepare_split_uci.
+          1 (test_disabled_restore.
+  messages in the fixed run:
+          3 ValueError: Unexpected scratch ancestor
+          3 UnboundLocalError: cannot access local variable 'marker' where it is not associated with a value
+          3 AssertionError: 2 != 0 : b'usage: prepare-disabled-restore.py [-h] [--output-dir NEW_ABSOLUTE_DIRECTORY]\n    
+          2 FileNotFoundError: [Errno 2] No such file or directory: 'node'
+          1 ValueError: private disabled handoff refused
+          1 AssertionError: "interrupted" does not match "Unexpected scratch ancestor"
 ```
 
 ### 7.1 用修复后的工具重建，再交给真实 opkg
