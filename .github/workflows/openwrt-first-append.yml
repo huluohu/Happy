@@ -44,20 +44,32 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Validate the dispatch and create the original source worktree
-        run: python3 -IB "$TOOL" append-source
+        id: source
+        run: |
+          python3 -IB "$TOOL" append-source
+          # The toolchain is the original release's own, read from its worktree.
+          # The setup actions take versions, not paths outside the workspace.
+          {
+            echo "go=$(cat "$RUNNER_TEMP/openwrt-source/.go-version")"
+            echo "node=$(cat "$RUNNER_TEMP/openwrt-source/.node-version")"
+            echo "npm=$(sed -n 's/^PINNED_NPM = "\(.*\)"$/\1/p' "$RUNNER_TEMP/openwrt-source/scripts/web_build_sbom.py")"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version-file: ${{ runner.temp }}/openwrt-source/.go-version
+          go-version: ${{ steps.source.outputs.go }}
           cache: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: ${{ runner.temp }}/openwrt-source/.node-version
+          node-version: ${{ steps.source.outputs.node }}
           package-manager-cache: false
       - name: Build the original web assets and the two programs from the first release commit
         id: native
+        env:
+          NPM: ${{ steps.source.outputs.npm }}
         run: |
-          if [ "$(npm --version)" != 11.19.1 ]; then npm install -g --ignore-scripts npm@11.19.1; fi
-          test "$(npm --version)" = 11.19.1
+          test -n "$NPM"
+          if [ "$(npm --version)" != "$NPM" ]; then npm install -g --ignore-scripts "npm@$NPM"; fi
+          test "$(npm --version)" = "$NPM"
           (cd "$RUNNER_TEMP/openwrt-source/web" && npm ci --ignore-scripts && npm run build)
           python3 -IB "$TOOL" native
       - name: Fetch the published Linux packages named by the pinned plan
@@ -99,10 +111,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Validate the dispatch and create the original source worktree
-        run: python3 -IB "$TOOL" append-source
+        id: source
+        run: |
+          python3 -IB "$TOOL" append-source
+          echo "go=$(cat "$RUNNER_TEMP/openwrt-source/.go-version")" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version-file: ${{ runner.temp }}/openwrt-source/.go-version
+          go-version: ${{ steps.source.outputs.go }}
           cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
