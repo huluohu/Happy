@@ -479,7 +479,12 @@ class Append(unittest.TestCase):
             self.assertIn("if: always() && inputs.publish", bodies[name])
             self.assertIn("run-id: ${{ inputs.resume_from_run || github.run_id }}", bodies[name])
             self.assertIn("inputs.resume_feed_sha256 || needs.packages.outputs.feed_sha256", bodies[name])
-        self.assertIn("select(.expired == false and (.name | startswith(\"openwrt-append-feed-\")))", bodies["feed-plan"])
+        self.assertIn("pick openwrt-append-feed-", bodies["feed-plan"])
+        self.assertIn("pick openwrt-append-release-", bodies["feed-plan"])
+        # Planning binds the Release downloads to the feed, so it reads both artifacts.
+        self.assertEqual(bodies["feed-plan"].count("actions/download-artifact@"), 2)
+        self.assertIn("path: ${{ runner.temp }}/openwrt-release", bodies["feed-plan"])
+        self.assertIn("artifact-ids: ${{ steps.pick.outputs.release_id }}", bodies["feed-plan"])
         self.assertIn("artifact-ids: ${{ steps.pick.outputs.feed_id }}", bodies["feed-plan"])
         self.assertIn("artifact-ids: ${{ needs.feed-plan.outputs.feed_id }}", bodies["feed"])
 

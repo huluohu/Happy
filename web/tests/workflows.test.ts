@@ -385,9 +385,22 @@ test("the first-release append is a manual run: signing alone reads the keys and
   assert.match(append.native, /&& inputs\.resume_from_run == ''$/m);
   for (const name of ["feed-plan", "feed"]) {
     assert.match(append[name], /^ {4}if: always\(\) && inputs\.publish/m);
+    assert.match(
+      append[name],
+      /run-id: \$\{\{ inputs\.resume_from_run \|\| github\.run_id \}\}/,
+    );
     // The tool revalidates the original commit's worktree before every command.
     assert.match(append[name], /run: python3 -IB "\$TOOL" append-source\n/);
   }
+  // Planning binds the Release downloads to the feed, so it reads both artifacts.
+  assert.equal(
+    append["feed-plan"].split("actions/download-artifact@").length,
+    3,
+  );
+  assert.match(
+    append["feed-plan"],
+    /path: \$\{\{ runner\.temp \}\}\/openwrt-release\n/,
+  );
 });
 
 test("formal secret bridge cannot be repurposed to a dry run, another job or another secret", () => {
