@@ -1,0 +1,227 @@
+# D1：原生 Linux 主机环境准备与 v0.1.3 安装助手交接（2026-12-22）
+
+环境：OrbStack Linux 虚拟机 `happy-d-wave`（Ubuntu noble，systemd 255，arm64，根文件系统 btrfs，cgroup v2 统一层级，Python 3.12.3）。
+这是一台一次性的实验虚拟机；下面的主机改动都只在它上面做过。不含任何密钥、设置码或密码。
+
+## 1. 主机改动与 preflight 的 A/B
+
+虚拟机原有三处不满足产品要求，逐个处理后 `preflight --operation install` 才通过。每次只改一处并重跑，顺序如下。
+
+### 1.1 账号查找改为只用本地文件
+
+原 `/etc/nsswitch.conf`：`passwd: files systemd`、`group: files systemd`。备份在 `/etc/nsswitch.conf.before-d1`。
+改为 `passwd: files`、`group: files`（shadow、gshadow 原本就只有 files）。改后 `id`、`sudo` 正常。
+
+```
+-- service account
+happy:x:1000:1000::/home/happy:/bin/bash
+happy:x:1000:
+uid=1000(happy) gid=1000(happy) groups=1000(happy)
+-- preflight with the original nsswitch (passwd: files systemd)
+{"stopStatus":"","operation":"preflight","status":"refused","code":"account_source_not_exclusively_local","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 3
+-- preflight with account lookups from files only
+{"stopStatus":"","operation":"preflight","status":"refused","code":"preflight_refused","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 3
+-- nsswitch now
+passwd: files
+group: files
+shadow: files
+gshadow: files
+-- nothing was installed
+ls: cannot access '/opt/happy': No such file or directory
+ls: cannot access '/var/lib/happy': No such file or directory
+ls: cannot access '/var/lib/happy-native': No such file or directory
+ls: cannot access '/etc/systemd/system/happy.service': No such file or directory
+```
+
+解释：原配置下拒绝码是 `account_source_not_exclusively_local`（与此前记录的一致）。改成只用本地文件后这个拒绝消失，
+但换成笼统的 `preflight_refused`。虚拟机里已有一个早先建的 `happy` 账号（uid 1000，shell 是 `/bin/bash`），
+而产品要求服务账号不可登录（`validateAccount`：`NonLogin`）。
+
+### 1.2 服务账号改为不可登录
+
+```
+-- service account before
+happy:x:1000:1000::/home/happy:/bin/bash
+-- service account after
+happy:x:1000:1000::/home/happy:/usr/sbin/nologin
+uid=1000(happy) gid=1000(happy) groups=1000(happy)
+-- preflight with account lookups from files only and a non-login service account
+{"stopStatus":"","operation":"preflight","status":"refused","code":"preflight_refused","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 3
+-- nothing was installed
+ls: cannot access '/opt/happy': No such file or directory
+ls: cannot access '/var/lib/happy': No such file or directory
+ls: cannot access '/var/lib/happy-native': No such file or directory
+ls: cannot access '/etc/systemd/system/happy.service': No such file or directory
+```
+
+仍是 `preflight_refused`。产品只公开 `account_source_not_exclusively_local` 这一个拒绝码，其余一律笼统拒绝，
+所以用候选源码在虚拟机的临时副本里加了一个只读诊断（逐项调用同样的检查，用完即删），得到确切原因：
+
+```
+REFUSED at nativeSystemdEnvironment: container_not_supported
+```
+
+### 1.3 OrbStack 环境让 systemd 把自己标成 LXC 容器
+
+虚拟机里 PID 1 是真正的 systemd，但 `/run/systemd/container` 内容是 `lxc`，并且 systemd 在启动时生成了对所有服务生效的全局 drop-in
+目录 `/run/systemd/system/service.d/zzz-lxc-service.conf`（关闭各项沙箱保护）。产品对这两样都拒绝，这是有意的：
+容器里不装；会改变 `happy.service` 定义的外来 drop-in 不允许。
+
+```
+-- preflight (files-only accounts, non-login service account, container marker moved aside)
+{"stopStatus":"","operation":"preflight","status":"refused","code":"preflight_refused","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 3
+-- marker restored: lxc
+ls: cannot access '/opt/happy': No such file or directory
+ls: cannot access '/var/lib/happy': No such file or directory
+ls: cannot access '/var/lib/happy-native': No such file or directory
+ls: cannot access '/etc/systemd/system/happy.service': No such file or directory
+```
+
+挪开容器标记后仍拒绝。诊断给出确切原因：`REFUSED at Observe: foreign_dropin_directory`（单元目录扫描遇到 `service.d`）。
+两个标记都在内存盘 `/run` 上，重启后 systemd 会重建。把两个都挪开：
+
+```
+-- preflight (files-only accounts, non-login service account, the two lxc marks moved aside)
+{"stopStatus":"","operation":"preflight","status":"preflight_passed","code":"","transactionID":"","requiresInitialization":false,"managementReady":false,"bootEnabled":false,"retainedData":false,"allowedActions":[]}
+exit 0
+-- marks restored: lxc, zzz-lxc-service.conf
+ls: cannot access '/opt/happy': No such file or directory
+ls: cannot access '/var/lib/happy': No such file or directory
+ls: cannot access '/var/lib/happy-native': No such file or directory
+ls: cannot access '/etc/systemd/system/happy.service': No such file or directory
+```
+
+结论：`preflight_passed`。真实主机上不应做 1.1 和 1.3 这两处改动；这里的改动只为在这台实验虚拟机上得到一个产品认可的主机。
+1.3 是 OrbStack 环境特有的；1.1 在默认的 Ubuntu 24.04 上也需要，因为默认的 `passwd: files systemd` 不满足「只用本地文件」的要求。
+
+## 2. 下载公开的 v0.1.3 包并核对
+
+匿名下载到虚拟机的独立目录，摘要与 GitHub API（`gh api repos/huluohu/Happy/releases/490786332`）给出的资产摘要逐一相同：
+
+```
+happy-native-v0.1.3-linux-amd64.tar.gz  23031324  sha256:0f1554684a48acf3dc4fd2a02da24079b1ceee53a9bdbfab781a1bfea03e7d54
+happy-native-v0.1.3-linux-arm64.tar.gz  21314490  sha256:ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26
+happy-v0.1.3-linux-amd64.tar.gz  17979019  sha256:143b8085525eca20776774245db487288b8de397bb8d5417e1fc7508f5ab875d
+happy-v0.1.3-linux-arm64.tar.gz  16612346  sha256:8fb2e3d424d373afd3664ed0ca5c7f3573b3bd70d4c069120fa851799a8b04b5
+release.json  701  sha256:a8a15c21f8440fe8b837fb146afeb2e70049e1790e8d5afd0daaa644b05a01c9
+SHA256SUMS.release  485  sha256:e9c834b9d21410479032e444d09aafc0d711433df1cc969c855bd40eacb8f02c
+```
+
+v0.1.3 的 `release.json` 全文：
+
+```
+{"files": {"happy-native-v0.1.3-linux-amd64.tar.gz": "0f155468…", "happy-native-v0.1.3-linux-arm64.tar.gz": "ca763ef2…",
+ "happy-v0.1.3-linux-amd64.tar.gz": "143b8085…", "happy-v0.1.3-linux-arm64.tar.gz": "8fb2e3d4…"},
+ "linuxSystemd": "fresh-install-and-same-release-restart", "releaseScope": "linux-native",
+ "sourceCommit": "479caea8b14fc81d9cd80da6b883cd15f5648c7f", "sourceTree": "394650a07ad07e85071f0bfacb16f136972ca9f8", "version": "v0.1.3"}
+（摘要在此缩写；文件本身的摘要是 a8a15c21…a01c9，见上表。）
+```
+
+arm64 包内清单：`format: happy-native-linux-v2`，`adapterABI: 2`，`cliProfile: happy-native-restart-v2`，`upgradeFrom: []`；
+`happy` 的摘要 9595f938…10dcb 与已发布便携版、systemd 版里的程序相同；`happy-native`（助手）的摘要 7ed13691…e6ce9。
+
+## 3. 按文档交接安装助手：确切报错
+
+文档命令（`docs/native-linux-systemd.md`）：`python3 -IBS scripts/receive-native-helper.py from-release --version v0.1.3 --arch arm64 --release-directory … --directory … --release-checksums-sha256 e9c834b9… --helper-sha256 7ed13691…`。
+分别用 v0.1.3 提交（`479caea8`，与已发布包对应的源码）和交接分支（`c4fb2b79`）的脚本各跑一次：
+
+```
+== source: v0.1.3 commit 479caea8 (the matching source for the published bundle)
+Helper handoff refused or unconfirmed; inspect the destination before retrying.
+exit 1
+== same with the handoff branch script (c4fb2b79)
+Helper handoff refused or unconfirmed; inspect the destination before retrying.
+exit 1
+== direct channel with the same approved digests
+Helper handoff refused or unconfirmed; inspect the destination before retrying.
+exit 1
+total 0
+drwx------ 1 guxiaolong guxiaolong  0 Dec 22 09:24 .
+drwx------ 1 guxiaolong guxiaolong 28 Dec 22 09:24 ..
+```
+
+工具按设计只报一句笼统的拒绝。用诊断包装直接调用内部函数，得到确切原因：
+
+```
+== happy-v013 (479caea8)
+from-release -> REFUSED: KeyError: 'mode' | at line 291
+== happy-dispatch (c4fb2b79)
+from-release -> REFUSED: KeyError: 'mode' | at line 297
+== happy-v013 (479caea8)
+direct -> REFUSED: ValueError: expected matching native Linux ABI1 manifest | at line 25
+bundle equals the expected fresh-only restart manifest: True
+release.json keys: ['files', 'linuxSystemd', 'releaseScope', 'sourceCommit', 'sourceTree', 'version']
+== happy-dispatch (c4fb2b79)
+direct -> REFUSED: ValueError: expected matching native Linux ABI1 manifest | at line 25
+bundle equals the expected fresh-only restart manifest: True
+release.json keys: ['files', 'linuxSystemd', 'releaseScope', 'sourceCommit', 'sourceTree', 'version']
+```
+
+- `from-release` 在「是否为正式 Release」这一步被拒：v0.1.3 的 `release.json` 没有 `mode` 字段（也没有 `products`、`linuxInstallerHelpers`，`releaseScope` 是 `linux-native` 而不是 `linux-openwrt-docker`）。
+- 直交通道被拒：它只接受 `happy-native-linux-v1` / ABI 1 的清单，v0.1.3 的包是 v2 / ABI 2。所以「v0.1.3 改用直交命令」这条路按现有代码走不通。
+- 包本身符合要求：它与接收脚本对「仅全新安装、同版重启」清单的逐字段期望完全相同（两个版本的脚本都是 True）。
+
+## 4. 本地模拟：如果 Release 记录是正式格式
+
+在虚拟机的另一个目录里，用 v0.1.3 已发布的记录加上接收脚本要求的几个字段拼出一份模拟记录（`mode`、`releaseScope`、`products`、`linuxInstallerHelpers`，
+其中的摘要全部取自已发布的包及其清单），重算 `SHA256SUMS.release`，再跑同一条命令。没有改动 GitHub 上的任何东西。
+
+```
+{
+ "mode": "release",
+ "releaseScope": "linux-openwrt-docker",
+ "linuxSystemd": "fresh-install-and-same-release-restart",
+ "products": {
+  "amd64": "c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4",
+  "arm64": "9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb"
+ }
+}
+linuxInstallerHelpers.artifacts: [
+ {
+  "arch": "amd64",
+  "bundle": "happy-native-v0.1.3-linux-amd64.tar.gz",
+  "bundleSHA256": "0f1554684a48acf3dc4fd2a02da24079b1ceee53a9bdbfab781a1bfea03e7d54",
+  "helperSHA256": "148278fcfe69dca471552b001fe413d851397d436e592fc513fb62196bd6febe"
+ },
+ {
+  "arch": "arm64",
+  "bundle": "happy-native-v0.1.3-linux-arm64.tar.gz",
+  "bundleSHA256": "ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26",
+  "helperSHA256": "7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9"
+ }
+]
+simulated SHA256SUMS.release digest: 4df55871de73412001dd4fc974f17fe6caea5c2f6628b338d19befdffe3cfba4
+```
+
+```
+== happy-dispatch (c4fb2b79): from-release against the simulated formal record
+{"architecture": "arm64", "bundleSHA256": "ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26", "helperSHA256": "7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9", "status": "helper_staged_not_executed"}
+== happy-v013 (479caea8): from-release against the simulated formal record
+{"architecture": "arm64", "bundleSHA256": "ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26", "helperSHA256": "7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9", "status": "helper_staged_not_executed"}
+exit 0
+-- /home/guxiaolong/d1/sim-private-happy-dispatch
+total 8836
+drwx------ 1 guxiaolong guxiaolong      24 Dec 22 09:26 .
+drwx------ 1 guxiaolong guxiaolong     130 Dec 22 09:27 ..
+-r-x------ 1 guxiaolong guxiaolong 9044128 Dec 22 09:26 happy-native
+7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9  /home/guxiaolong/d1/sim-private-happy-dispatch/happy-native
+-- /home/guxiaolong/d1/sim-private-happy-v013
+total 8836
+drwx------ 1 guxiaolong guxiaolong      24 Dec 22 09:27 .
+drwx------ 1 guxiaolong guxiaolong     130 Dec 22 09:27 ..
+-r-x------ 1 guxiaolong guxiaolong 9044128 Dec 22 09:27 happy-native
+7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9  /home/guxiaolong/d1/sim-private-happy-v013/happy-native
+-- staged helper matches the approved digest: 7ed13691238147644cec6e403a1a4d45ede48d3fd701fe8405f25327927e6ce9
+```
+
+两个版本的脚本都交接成功：`helper_staged_not_executed`，助手 0500，摘要与批准值一致。也就是说 v0.1.3 这一步缺的只是 Release 记录里的字段，以及一份独立批准的助手摘要。
+
+## 5. 没有做的
+
+- `install`、首设（密码策略导入、`initialize-interactive`）、启动：都没有做。模拟记录不是批准；按产品流程，交接助手需要所有者独立批准，这要等 `docs/handoff/plan.md` 里所有者决定第 6 项的结果。
+- 交接出的两个助手文件在模拟后已删除；虚拟机里两处 LXC 标记已放回原处。`nsswitch` 的改动和它的备份保留在虚拟机里。
+- 1.2 的 `preflight_passed` 是在两处 LXC 标记挪开期间得到的；标记放回后 preflight 会重新拒绝。

@@ -1,0 +1,87 @@
+# internal/core 偶发失败：测试取空闲端口的方式（2026-12-22）
+
+环境：容器 happy-dev（Linux，端口范围 32768 60999，ulimit -n 20480），Go 1.27.5。
+
+## 1. 机制测量
+
+原来的 freeAddress 是「监听 127.0.0.1:0、记下端口、关闭」，一次取三个地址就是连做三次。
+测量程序统计三次里出现重复端口的次数；held 是测量前用监听套接字占住的端口数（模拟端口压力）。
+
+```
+$ for held in 0 15000 20000; do go run . $held 3000; done
+held=0 trials=3000 triple-with-duplicate=1
+held=15000 trials=3000 triple-with-duplicate=4
+held=20000 trials=3000 triple-with-duplicate=30
+```
+
+两个监听落在同一地址时，配置校验报 http_rule_conflict——正是全量测试与镜像构建同时运行时
+TestHTTPTransferUnknownActualEvidenceBeforeClosure 失败过的那一次（preview actual-root1 http_rule_conflict）。
+
+## 2. 加固
+
+新增 freeAddresses(t, n)：同时占住 n 个地址再一起释放，三处一次取多个地址的测试改用它。
+
+```
+-	addresses := []string{freeAddress(t), freeAddress(t)}
++	addresses := freeAddresses(t, 2)
++func freeAddresses(t *testing.T, n int) []string {
++	t.Helper()
++	// Reserve every address at once. A probe that releases its port before the
++	// next one starts can hand out the same port twice when ports are scarce,
++	// and two listeners on one address fail validation as http_rule_conflict.
++	listeners := make([]net.Listener, n)
++	defer func() {
++		for _, l := range listeners {
++			l.Close()
++		}
++	}()
++	addresses := make([]string, n)
++	for i := range listeners {
++		l, e := net.Listen("tcp4", "127.0.0.1:0")
++		if e != nil {
++			t.Fatal(e)
++		}
++		listeners[i] = l
++		addresses[i] = l.Addr().String()
++	}
++	return addresses
++}
+-					addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
++					addresses := freeAddresses(t, 3)
+-			addresses := []string{freeAddress(t), freeAddress(t), freeAddress(t)}
++			addresses := freeAddresses(t, 3)
+```
+
+## 3. 重复运行（容器内 sh /work-go.sh test ./internal/core/ …）
+
+$ -run 'TestBusinessAuthUnknownDisabledMoveFencesBothAddresses|TestHTTPTransferUnknownAllWrites|TestHTTPTransferUnknownActualEvidenceBeforeClosure' -count=30
+改动后的第一次运行：其中一个子测试失败。这个测试不在改动范围内，只是正则顺带匹配到了。
+```
+--- FAIL: TestHTTPTransferUnknownAllWritesPoolAuth (1.13s)
+    --- FAIL: TestHTTPTransferUnknownAllWritesPoolAuth/2/after=true (0.11s)
+        http_transfer_lifecycle_test.go:769: invalid_spec
+FAIL
+FAIL	happy.local/happy/internal/core	137.923s
+FAIL
+```
+同一选择再跑（带临时诊断代码，诊断点都没有触发）：
+```
+PASS
+ok  	happy.local/happy/internal/core	120.470s
+pass 780  fail 0
+```
+$ -run 'TestHTTPTransferUnknownAllWritesPoolAuth' -count=200
+```
+PASS
+ok  	happy.local/happy/internal/core	239.028s
+pass 1200  fail 0
+```
+同一组合选择 -count=80，带临时诊断，同时在前台跑前端 npm test 制造负载：
+```
+PASS
+ok  	happy.local/happy/internal/core	399.342s
+pass 2080  fail 0
+```
+
+结论：三个地址重复的机制已测量并加固。TestHTTPTransferUnknownAllWritesPoolAuth 的那一次 invalid_spec 之后没有复现，原因未定位；
+临时诊断代码已撤掉，这个测试的夹具没有改。

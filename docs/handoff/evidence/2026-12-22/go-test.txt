@@ -1,0 +1,54 @@
+# go test ./... in happy-dev (golang:1.27.5-bookworm, uid 1000:1000, umask 022, TMPDIR=/work/.cache/tmp), 2026-12-22 约 11:44–12:03（北京时间）
+# command: docker exec -u 1000:1000 happy-dev sh /work-go.sh test ./... -timeout 60m -count=1
+# 包含本轮全部改动的最后一遍（internal/core 测试取址加固、SMB 线缆测试、云盘只上传任务及其测试之后）。
+ok  	happy.local/happy/cmd/happy	151.483s
+ok  	happy.local/happy/internal/acmeissuer	17.062s
+ok  	happy.local/happy/internal/autoddnsmodel	0.071s
+ok  	happy.local/happy/internal/buildstamp	0.004s
+ok  	happy.local/happy/internal/cloudflaredmanager	1.059s
+ok  	happy.local/happy/internal/cloudinference	0.019s
+ok  	happy.local/happy/internal/cloudstorage	2.177s
+ok  	happy.local/happy/internal/core	1025.869s
+ok  	happy.local/happy/internal/davsource	0.242s
+ok  	happy.local/happy/internal/ddnscloudflare	2.074s
+ok  	happy.local/happy/internal/ddnstencent	0.004s
+ok  	happy.local/happy/internal/dlnaservice	3.147s
+ok  	happy.local/happy/internal/dockermanager	0.297s
+ok  	happy.local/happy/internal/dockerstorageobserver	0.004s
+ok  	happy.local/happy/internal/filebrowser	120.485s
+ok  	happy.local/happy/internal/filebrowser/filebrowsertest	0.033s
+ok  	happy.local/happy/internal/firstrun	0.591s
+ok  	happy.local/happy/internal/frpingress	0.470s
+ok  	happy.local/happy/internal/ftpservice	0.716s
+ok  	happy.local/happy/internal/iconlibrary	0.010s
+ok  	happy.local/happy/internal/identity	1.910s
+?   	happy.local/happy/internal/jsonbound	[no test files]
+ok  	happy.local/happy/internal/localai	0.026s
+ok  	happy.local/happy/internal/managementorigin	0.003s
+ok  	happy.local/happy/internal/mcp	0.635s
+ok  	happy.local/happy/internal/mcpcatalog	0.851s
+ok  	happy.local/happy/internal/mcpstdio	4.027s
+ok  	happy.local/happy/internal/oidcauth	0.326s
+ok  	happy.local/happy/internal/onedrive	0.321s
+ok  	happy.local/happy/internal/passkey	0.007s
+ok  	happy.local/happy/internal/publicipdiscovery	0.167s
+ok  	happy.local/happy/internal/publicipdiscovery/linuxaddr	0.104s
+ok  	happy.local/happy/internal/rclonemanager	0.078s
+ok  	happy.local/happy/internal/recoveryauth	0.015s
+ok  	happy.local/happy/internal/schedulecron	0.191s
+ok  	happy.local/happy/internal/server	208.054s
+ok  	happy.local/happy/internal/staticassets	0.010s
+ok  	happy.local/happy/internal/stunwire	4.260s
+ok  	happy.local/happy/internal/terminalmanager	1.137s
+?   	happy.local/happy/internal/testfixture	[no test files]
+ok  	happy.local/happy/internal/waf	0.016s
+ok  	happy.local/happy/internal/webdavservice	6.854s
+ok  	happy.local/happy/internal/wolwire	0.413s
+?   	happy.local/happy/packaging/native/linux-systemd/bootstrap	[no test files]
+ok  	happy.local/happy/packaging/native/linux-systemd/cmd/happy-native	0.650s
+ok  	happy.local/happy/packaging/native/linux-systemd/internal/native	221.876s
+?   	happy.local/happy/scripts/ddns-fixture	[no test files]
+?   	happy.local/happy/tests/waf-ui-wire	[no test files]
+?   	happy.local/happy/web	[no test files]
+# exit 0
+# go vet ./cmd/... ./internal/... ./web（容器内，scripts/go.sh vet）：exit 0，无诊断。

@@ -1,0 +1,103 @@
+# E2：115、阿里云盘各加一个独立的定时上传任务（2026-12-22）
+
+对应 plan.md 的 E2。只能在不启用的自建样例通道上验证：两家的官方写入通道缺位，官方通道的定时上传仍是「否」，本文件不改变这一点。
+
+## 1. 做了什么
+
+- 任务类型 `115-upload`、`alipan-upload`（internal/server/storage_schedule.go）。它们沿用各自配对任务的启动校验、保存的目录配对、回执和停止逻辑，
+  阿里云盘的停轮只读核对入口（`upload-schedule/check`）同样适用（internal/server/regional_alipan_schedule_check.go）。
+- HTTP：两个样例通道各加 `upload-schedule/status、start、stop`（阿里云盘另有 `check`），通道未启用写入时返回 404（internal/server/regional_storage.go）。
+- 轮次：复用配对的规划与上传，规划前先把远端独有的文件从名单里去掉，于是不会规划下行，也不会因为远端文件超出下行限制而整轮停止
+  （internal/cloudstorage/baidu_pair_plan.go `uploadOnlyCatalog`；reference115_pair.go `RunUpload`；alipan_pair.go `RunUpload`；alipan_pair_receipt.go `RunUploadWithProof`）。
+  每轮最多 4 个、合计 16 MiB，只补缺失，不覆盖、不删除。
+- 工作区：115 和阿里云盘样例通道各多一个「定时上传」面板，标题和说明六种语言（internal/server/regional_assets/workspace.js、locales.js）。
+  两个面板共用同一份保存的目录配对，一处保存或移除后另一处同步刷新。
+- 与其它定时任务共用一个名额，同一时间只能运行一个。
+
+## 2. 验证
+
+### 2.1 云盘层单元测试
+
+macOS：
+```
+$ go test ./internal/cloudstorage/ -run 'TestUploadOnlyCatalogPlansNoImport|TestOwnedAlipanScheduledUploadOnly' -count=1 -v
+--- PASS: TestOwnedAlipanScheduledUploadOnly (0.10s)
+    --- PASS: TestOwnedAlipanScheduledUploadOnly/upload-only (0.05s)
+    --- PASS: TestOwnedAlipanScheduledUploadOnly/upload-only-prior (0.03s)
+    --- PASS: TestOwnedAlipanScheduledUploadOnly/upload-only-proof (0.02s)
+--- PASS: TestUploadOnlyCatalogPlansNoImport (0.00s)
+PASS
+ok  	happy.local/happy/internal/cloudstorage	3.244s
+```
+
+`upload-only`：两个本机文件各上传一次并读回，远端独有的 `in.bin` 既不导入，也不产生任何下载；`upload-only-prior`：此前的未决上传照旧拦住整轮，
+步骤里只有上传行、没有导入行；`upload-only-proof`：创建回执丢失后，用原回执做一次有界的只读核对并通过。
+`TestUploadOnlyCatalogPlansNoImport`：同一份名单，双向规划因远端有一个超大文件而整轮拒绝，只上行规划则选出上传、不选导入，同名保留数不变，调用方的名单没有被修改。
+
+### 2.2 服务端单元测试（Linux 容器 happy-dev）
+
+```
+$ sh /work-go.sh test ./internal/cloudstorage/ ./internal/server/ -run 'TestUploadOnly|TestOwnedAlipanScheduled|TestBaiduPair|TestStorageScheduleWindow|TestRegionalScheduledPairProjectsPartialReceipts|TestBaiduPairTerminalUploadProof|TestRegionalStorage|TestReference115|TestAlipan' -count=1 -v
+        --- PASS: TestStorageScheduleWindow/alipan-upload/parent (0.00s)
+        --- PASS: TestStorageScheduleWindow/alipan-upload/cap (0.00s)
+        --- PASS: TestStorageScheduleWindow/alipan-upload/expired (0.00s)
+PASS
+ok  	happy.local/happy/internal/server	1.636s
+exit 0
+通过（含子测试）：211，失败：0
+```
+
+新增 internal/server/storage_schedule_upload_only_test.go：两个任务类型归入各自配对任务的分类、不借用其它任务的分类；停止的轮次保留逐方向的回执；
+运行循环对阿里云盘只上传任务的回执丢失、目录移出授权范围和其它失败分别进入与配对任务相同的状态。
+既有的窗口、回执投影和「只读状态下写路由返回 404」测试扩展到新任务类型。
+
+### 2.3 真实浏览器端到端（Linux 容器内 Chromium 156 + Xvfb，自建样例服务）
+
+```
+$ HAPPY_REGIONAL_CHROMIUM=… HAPPY_TEST_ONE_WAY_UPLOAD=1 sh /work-go.sh test ./internal/server/ -run TestRegionalOneWayUploadSchedules -count=1 -v
+    regional_one_way_upload_browser_test.go:265: 115 one-way scheduled upload: one local file uploaded once, two remote-only files not imported, next round a no-op, Stop ended the task
+    regional_one_way_upload_browser_test.go:332: Aliyun Drive one-way scheduled upload: one local file uploaded, remote-only files not imported, next round a no-op, Stop ended the task
+--- PASS: TestRegionalOneWayUploadSchedules (13.46s)
+PASS
+ok  	happy.local/happy/internal/server	13.482s
+exit 0
+```
+
+对每个通道断言：本地放一个文件、远端有若干只有远端才有的文件；经工作区面板选择目录并确认启动；回执显示本轮完成、上传 1、导入 0，
+面板只有上传方向的行；115 样例服务的分配、传输、发布计数各加 1，阿里云盘样例服务的创建计数加 1 且除自己上传文件的读回外没有读取任何远端文件；
+本地目录只有原来的那个文件（没有被导入）；第二轮空转（本轮上传 0、同名保留 1，累计上传 1、导入 0）；点击停止后任务结束。
+
+### 2.4 既有浏览器测试回归（同一容器）
+
+```
+$ HAPPY_TEST_115_WRITE=1 HAPPY_TEST_115_PRESET=1 … -run TestRegionalOwnedChromiumConsentListDownloadDisconnect
+    regional_storage_browser_test.go:4764: 115 reference: original owner and exact local copy survived; new gateway did not revive a grant or provider traffic
+    regional_storage_browser_test.go:4828: 115 owned write: restart and fresh approval never replayed allocation/transfer/publication; stale identity stayed unresolved; trustworthy delay resolution performed exact readback
+    regional_storage_browser_test.go:4879: 115 owned pair: both directions reached verified bytes, kept same-name original and repeated with zero changes
+    regional_storage_browser_test.go:4975: 115 saved pair: cold archive showed paused settings, cloned journal and wrong synthetic account refused, original account with rotated grant plus explicit confirmation copied only missing files, no replay, forget had no provider calls
+    regional_storage_browser_test.go:4977: 115 owned scheduled pair: later additions copied both ways, exact local bytes retained, next no-op, no provider calls after live disconnect
+    regional_storage_browser_test.go:6411: owned Chromium wrote all three exact files; total provider API calls: 26; zero after each disconnection
+$ HAPPY_TEST_ALIPAN_PROOF_ONLY=1 … -run TestRegionalOwnedAlipanHeldProof
+    regional_alipan_held_proof_test.go:375: Alipan child pair: opened original child
+    regional_alipan_held_proof_test.go:399: Alipan child pair: manual child pair observed
+    regional_alipan_held_proof_test.go:412: Alipan child pair: opening timed child pair
+$ HAPPY_TEST_ALIPAN_CHILD_ONLY=1 … -run TestRegionalOwnedAlipanChildSchedule
+    regional_alipan_child_schedule_test.go:453: Alipan child pair: timed child passes with sibling view
+    regional_alipan_child_schedule_test.go:468: Alipan child pair: scope stopped with totals
+    regional_alipan_child_schedule_test.go:485: Alipan explicit child manual and timed pair: exact both directions, protected names, no-op repetition, sibling navigation did not retarget, same-path new folder required separate preview, old job stopped with no transfers and retained completed counts
+```
+
+这三个测试覆盖 115 的手动配对、定时配对、保存与移除目录配对、结果不明的回执，以及阿里云盘的子目录定时配对、回执核对和停止。改动前后都跑过。
+
+### 2.5 顺带修正的测试夹具（与产品无关）
+
+- 取调试标签页：新版 Chromium 把自己的内部页面列在最前面，原来的「取第一个」会取到不能导航的页面。现在等待并选择初始的空白页
+  （`regionalBrowserTabs`、`regionalBrowserDial`），四个浏览器测试共用。
+- 115 样例服务把浏览器为授权页请求图标（`/favicon.ico`）当成了「错误凭据到达服务」；现在忽略它。
+- 这两个浏览器测试在本机 macOS 上跑不完（有一处用了 GNU tar 专有参数），所以在 Linux 容器里跑；容器里浏览器需要包装脚本
+  （无用户命名空间，`--no-sandbox`；无显示器，`xvfb-run`），并设置 `LANG=C.UTF-8`，否则浏览器保存中文文件名时改名。
+- 大测试里同时启用阿里云盘写入和 115 写入时，一处根目录快照断言会因阿里云盘导入的文件不成立，这是测试对场景组合的既有约束；本次按场景分开跑。
+
+### 2.6 Go 全量与 vet（Linux 容器 happy-dev）
+
+见 [go-test.txt](go-test.txt)。

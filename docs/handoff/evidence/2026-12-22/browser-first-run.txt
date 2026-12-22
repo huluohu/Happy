@@ -1,0 +1,16 @@
+# 真实 Chromium（无头 Microsoft Edge + playwright-core）走查，视口 390 × 844（手机）与 1280 × 800（桌面），2026-12-22 06:22（北京时间）
+# 实例由 .cache/browser-check/stage.py 用验收脚本的 Deployment 起在首设模式，镜像 docker.io/fooololo/happy:first-run-local；设置码和密码不打印。
+staged setup-mode instance https://localhost:17667 project happy-browser-f3 (8s)
+ok 24 stored theme and language combinations render the setup form at phone width
+ok phone: setup form renders with 44px targets and no horizontal overflow
+ok phone: wrong code refused with readable text, account kept
+ok phone: claim accepted, page shows completion, then the sign-in form returns after the restart
+ok phone: the new administrator signs in and reaches the console
+ok phone: the orb opens the assistant inside the phone width and closes it again
+ok phone: the file library is initialized through its own review
+ok phone: a file is chosen, sent, reviewed, confirmed and listed through the files form
+ok phone: the listed file downloads with exactly the bytes that were uploaded
+ok desktop: sign-in works after the first run
+browser_first_run_verified 10 steps
+browser exit 0 (22s)
+host directory: 0 -> 1 regular files; the uploaded bytes stored verbatim: no; the name on a path: no

@@ -1,0 +1,25 @@
+# web regression, host, Node 24.13.0, TMPDIR=<repo>/.cache/tmp, 2026-12-22 06:09–06:17 (UTC 22:09–22:17)
+== npm test start 22:09:12
+== npm test exit 0
+ℹ tests 5549
+ℹ pass 5549
+ℹ fail 0
+ℹ duration_ms 92224.404417
+== npm run test:product start 22:10:45
+== npm run test:product exit 0
+ℹ tests 5538
+ℹ pass 5538
+ℹ fail 0
+ℹ duration_ms 345905.816375
+== npm run typecheck start 22:16:31
+== npm run typecheck exit 0
+== npm run lint start 22:16:40
+== npm run lint exit 0
+== npm run format start 22:16:52
+== npm run format exit 0
+== npm run build start 22:17:04
+== npm run build exit 0
+  ✓ built in 7.93s
+== chain exit 0 22:17:12
+
+Steps ran in the order above; each step's full output is in .cache/web-chain/<step>.log (not committed).

@@ -53,6 +53,15 @@ fresh-install and same-release restart only (ABI 2). Use the same
 `from-release` command below; do not use these bundles to replace or
 upgrade an existing installation.
 
+v0.1.3 is the exception. Its `release.json` is the first-release record
+(`files`, `releaseScope: linux-native`, `linuxSystemd`, source and version),
+so `from-release` refuses it: the Release record must carry `mode`, `products`
+and `linuxInstallerHelpers`. The direct command further down accepts only
+ABI 1 bundles, and these are ABI 2. The bundles themselves match the
+fresh-install-and-restart profile the receiver expects; only the Release
+record lacks the fields. Installing v0.1.3 through this helper waits for a
+decision on that record (`docs/handoff/plan.md`, owner decision 6).
+
 On the receiving Linux machine, use a trusted checkout of the matching
 source, Python 3.11+, procfs and a filesystem supporting O_TMPFILE.
 Set `PRIVATE_DIR` to an absolute path to an existing empty, exclusive 0700
@@ -158,7 +167,7 @@ Review and confirm the plan on that terminal. Do not add credentials to the
 command line or use this procedure on already enrolled data. See [local
 identity](local-identity.md) for existing-state and recovery boundaries.
 
-If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible.
+If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible. Ubuntu 24.04's default `passwd: files systemd` does not satisfy it. The same command also refuses a container (`/run/systemd/container`, `/.dockerenv` or `/run/.containerenv` present) and any global service drop-in directory such as `/run/systemd/system/service.d`; those refusals are reported only as `preflight_refused`.
 
 For a **new** [mounted-media-v1 file library](files/owned-folders.md#在独立文件盘启用-dlna-大文件),
 keep Happy stopped. As the same service user at a controlling terminal, use

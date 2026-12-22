@@ -1,0 +1,6 @@
+== race firstrun+server
+ok  	happy.local/happy/internal/firstrun	3.687s
+ok  	happy.local/happy/internal/server	5.879s
+== race cmd/happy
+PASS
+ok  	happy.local/happy/cmd/happy	12.049s

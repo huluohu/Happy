@@ -1,0 +1,49 @@
+# C2：真实 SMB 客户端上的强制注销（2026-12-21，开发容器）
+# 容器内：HAPPY_TEST_SMB_WHEEL_ROOT=/work/.cache/smb-acceptance/wheels，PATH 前置 /work/.cache/smb-acceptance/venv/bin，
+# sh /work-go.sh test ./cmd/happy/ -run "TestSMBSaved(TwoAccounts|Workspace)OwnerHardLogout" -count=1 -v
+=== RUN   TestSMBSavedTwoAccountsOwnerHardLogout
+2026/12/21 20:26:51 INFO smb.account.retirement state=pending scope=until-restart
+--- PASS: TestSMBSavedTwoAccountsOwnerHardLogout (0.49s)
+=== RUN   TestSMBSavedWorkspaceOwnerHardLogout
+2026/12/21 20:26:51 INFO smb.account.retirement state=pending scope=until-restart
+--- PASS: TestSMBSavedWorkspaceOwnerHardLogout (0.37s)
+PASS
+ok  	happy.local/happy/cmd/happy	0.886s
+exit 0
+
+# C3：不同方言与账号组合下的强制注销隔离（2026-12-22，同一容器、同一固定版本客户端 smbprotocol 1.17.0 + pyspnego 0.12.1）
+# 命令：docker exec -u 1000:1000 -e HAPPY_TEST_SMB_WHEEL_ROOT=/work/.cache/smb-acceptance/wheels -e PATH=/work/.cache/smb-acceptance/venv/bin:… \
+#   happy-dev sh /work-go.sh test ./cmd/happy/ -run 'TestSMBSavedDialectsAndAccountsOwnerHardLogout|TestSMBSavedEncryptionRefusesDialectsWithoutIt' -count=1 -v
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout/b_retired_on_3.0.0
+2026/12/22 01:42:00 INFO smb.account.retirement state=pending scope=until-restart
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout/a_retired_on_3.0.2
+2026/12/22 01:42:00 INFO smb.account.retirement state=pending scope=until-restart
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout/c_retired_on_3.1.1
+2026/12/22 01:42:00 INFO smb.account.retirement state=pending scope=until-restart
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout/mixed_dialects,_retired_account_on_two_connections
+2026/12/22 01:42:01 INFO smb.account.retirement state=pending scope=until-restart
+=== RUN   TestSMBSavedDialectsAndAccountsOwnerHardLogout/a_peer_may_not_join_the_retired_account's_connection
+2026/12/22 01:42:01 INFO smb.account.retirement state=pending scope=until-restart
+--- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout (1.85s)
+    --- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout/b_retired_on_3.0.0 (0.39s)
+    --- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout/a_retired_on_3.0.2 (0.37s)
+    --- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout/c_retired_on_3.1.1 (0.39s)
+    --- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout/mixed_dialects,_retired_account_on_two_connections (0.37s)
+    --- PASS: TestSMBSavedDialectsAndAccountsOwnerHardLogout/a_peer_may_not_join_the_retired_account's_connection (0.33s)
+=== RUN   TestSMBSavedEncryptionRefusesDialectsWithoutIt
+--- PASS: TestSMBSavedEncryptionRefusesDialectsWithoutIt (0.35s)
+PASS
+ok  	happy.local/happy/cmd/happy	2.224s
+exit 0
+
+# 新旧四个线缆测试各连跑 20 遍：
+#   -run "TestSMBSaved(DialectsAndAccountsOwnerHardLogout|EncryptionRefusesDialectsWithoutIt|TwoAccountsOwnerHardLogout|WorkspaceOwnerHardLogout)" -count=20
+# 子测试通过 100，失败 0（其中 TestSMBSavedDialectsAndAccountsOwnerHardLogout 每遍 5 个子测试，另三个测试各计 1 个）。
+# PASS
+# ok  	happy.local/happy/cmd/happy	84.432s
+# exit 0
+
+# 说明：第一版「不要求加密的 2.1」场景在 2.0.2 协商失败后没有关闭连接。本机 SMB 服务有意限制每个来源最多 4 条未认证连接
+# （cmd/happy/smb_local.go：MaxPreAuthConnections=4、MaxPreAuthPerSource=4），超出即在接受时关闭，连跑时会随机触发。
+# 现在客户端对失败的连接也关闭，并在关闭后等 50 毫秒再开下一条；这是测试夹具的修正，产品没有改动。

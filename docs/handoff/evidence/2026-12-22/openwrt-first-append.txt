@@ -1,0 +1,330 @@
+# OpenWrt 向 v0.1.3 追加：编排实现与验证（2026-12-22）
+
+对应 plan.md 的 B2。以下输出为本机实跑；不含任何密钥。
+
+## 1. 离线测试（无网络、无密钥）
+
+### macOS（27.3，Python 3.14.7）
+$ cd packaging/native/openwrt-procd/tests && python3 -E -s -B -m unittest test_first_append
+.............
+----------------------------------------------------------------------
+Ran 13 tests in 5.063s
+
+OK
+
+既有套件 test_release_feed（21 项）在 macOS 全过；test_feed_client 有 7 项在 macOS 上一直失败（与本次改动无关：在未改动的 HEAD 上另开 worktree 跑，同样 FAILED (failures=7)），在 Linux 上一律通过，见下。
+
+### Linux 容器 happy-dev（golang:1.27.5-bookworm，Python 3.11.2）
+$ docker exec -u 1000:1000 -w /src happy-dev sh -c 'cd packaging/native/openwrt-procd/tests && python3 -E -s -B -m unittest test_first_append test_release_feed test_feed_client'
+----------------------------------------------------------------------
+Ran 43 tests in 8.449s
+
+OK
+$ docker exec -u 1000:1000 -w /src happy-dev python3 -E -s -B scripts/test-plan-openwrt-first-append.py
+----------------------------------------------------------------------
+Ran 4 tests in 0.028s
+
+OK
+
+### 工作流语法
+$ actionlint .github/workflows/openwrt-first-append.yml
+(no findings)
+
+## 2. 真实数据实走：native 作业（OrbStack Linux 虚拟机 happy-d-wave，arm64）
+
+脚本按 .github/workflows/openwrt-first-append.yml 的 native 作业逐步执行：
+append-source → 在原始提交的 worktree 里构建前端 → native（重建两架构程序）→ 下载 4 个已发布包 → append-original（逐字节比对）。
+编译缓存从空开始（与 GitHub 托管机一致），只借用了已下载的 Go 模块。
+
+```
+toolchain: go version go1.27.5 linux/arm64 | node v24.22.2 | npm 11.19.1 | Python 3.12.3 | Linux aarch64
+dispatch c4fb2b79b9fdaa2e004134b8ac2a756248e7d9c8
+== append-source 21:58:16
+== web 21:58:17
+== native 21:58:30
+== published 22:00:10
+== append-original 22:00:21
+== done 22:00:23
+-- GITHUB_OUTPUT
+native_pins=c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4:df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6:9595f938f32d50ca172cbd0e5885
+pins={amd64, amd64-product.json, arm64, arm64-product.json}   # 四个值即下面的 native_pins
+native_pins=c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4:df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6:9595f938f32d50ca172cbd0e5885
+-- GITHUB_STEP_SUMMARY
+OpenWrt preview native inputs: v0.1.3 479caea8b14fc81d9cd80da6b883cd15f5648c7f
+- amd64: `c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4`
+- amd64-product.json: `df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6`
+- arm64: `9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb`
+- arm64-product.json: `b245016e8509d9043eae46193570825a2f11bac14aacd4829b466f707174a66b`
+-- staged artifact
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  ./amd64
+df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6  ./amd64-product.json
+9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb  ./arm64
+b245016e8509d9043eae46193570825a2f11bac14aacd4829b466f707174a66b  ./arm64-product.json
+total 84712
+-rw------- 1 guxiaolong guxiaolong 45047968 Dec 22 06:00 amd64
+-rw------- 1 guxiaolong guxiaolong     1075 Dec 22 06:00 amd64-product.json
+-rw------- 1 guxiaolong guxiaolong 41681056 Dec 22 06:00 arm64
+-rw------- 1 guxiaolong guxiaolong     1077 Dec 22 06:00 arm64-product.json
+-- published downloads
+0f1554684a48acf3dc4fd2a02da24079b1ceee53a9bdbfab781a1bfea03e7d54  ./happy-native-v0.1.3-linux-amd64.tar.gz
+ca763ef2e9501d1e911ba53d5b972ad435bfc4297edcd5c1f286732112a91a26  ./happy-native-v0.1.3-linux-arm64.tar.gz
+143b8085525eca20776774245db487288b8de397bb8d5417e1fc7508f5ab875d  ./happy-v0.1.3-linux-amd64.tar.gz
+8fb2e3d424d373afd3664ed0ca5c7f3573b3bd70d4c069120fa851799a8b04b5  ./happy-v0.1.3-linux-arm64.tar.gz
+-- worktree state
+0
+479caea8b14fc81d9cd80da6b883cd15f5648c7f
+exit 0
+```
+
+热缓存（上一次构建留下的 go-build）再跑一遍，结果相同：
+
+```
+== append-source 21:57:16
+== web 21:57:18
+== native 21:57:33
+== published 21:57:36
+== append-original 21:57:47
+== done 21:57:49
+native_pins=c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4:df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6:9595f938f32d50ca172cbd0e5885
+native_pins=c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4:df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6:9595f938f32d50ca172cbd0e5885
+exit 0
+```
+
+## 3. 真实数据实走：packages 作业的 prepare 步骤（同一虚拟机）
+
+模拟一台新的托管机：只带着 native 作业的产物和 pins，
+append-source → prepare（把产物放回 worktree 并校验记录绑定原始提交 → 下载并核对 4 个 ImageBuilder → 核对远端标签）。
+
+```
+toolchain: go version go1.27.5 linux/arm64 | Linux aarch64
+dispatch c4fb2b79b9fdaa2e004134b8ac2a756248e7d9c8
+== append-source 22:01:33
+Preparing worktree (detached HEAD 479caea8)
+== prepare 22:01:33
+== done 22:03:36
+-- worktree
+0
+479caea8b14fc81d9cd80da6b883cd15f5648c7f
+-- transferred inputs
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  happy-v0.1.3-linux-amd64/happy
+9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb  happy-v0.1.3-linux-arm64/happy
+df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6  native-evidence/happy-v0.1.3/amd64-product.json
+b245016e8509d9043eae46193570825a2f11bac14aacd4829b466f707174a66b  native-evidence/happy-v0.1.3/arm64-product.json
+-- native artifact
+c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4  ./amd64
+df8ec6d97754a1c47c63a198dfb0894b0a284816ed4a3cdb0796fe4117098ff6  ./amd64-product.json
+9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb  ./arm64
+b245016e8509d9043eae46193570825a2f11bac14aacd4829b466f707174a66b  ./arm64-product.json
+-- pinned imagebuilders
+8b35f66bfa9acac7776c1ffb2b78884ca1d5a1d50b468e0935d5cfbe81f9a643  ./openwrt-imagebuilder-24.10.8-armsr-armv8.Linux-x86_64.tar.zst
+1b0511a92126ed97550d91295459f8869962f9b7c31dd3d0c7cda75c75825741  ./openwrt-imagebuilder-24.10.8-x86-64.Linux-x86_64.tar.zst
+3d0128148395314c510fe7adfc5996cecec51f3011ea2acc560a9c21772301cf  ./openwrt-imagebuilder-25.12.6-armsr-armv8.Linux-x86_64.tar.zst
+a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b  ./openwrt-imagebuilder-25.12.6-x86-64.Linux-x86_64.tar.zst
+total 154420
+-rw------- 1 guxiaolong guxiaolong 40399796 Dec 22 06:03 openwrt-imagebuilder-24.10.8-armsr-armv8.Linux-x86_64.tar.zst
+-rw------- 1 guxiaolong guxiaolong 38136487 Dec 22 06:03 openwrt-imagebuilder-24.10.8-x86-64.Linux-x86_64.tar.zst
+-rw------- 1 guxiaolong guxiaolong 37060608 Dec 22 06:02 openwrt-imagebuilder-25.12.6-armsr-armv8.Linux-x86_64.tar.zst
+-rw------- 1 guxiaolong guxiaolong 42523683 Dec 22 06:01 openwrt-imagebuilder-25.12.6-x86-64.Linux-x86_64.tar.zst
+exit 0
+```
+
+## 4. 第 2、3 节之外没在本机实跑的部分（已由第 5 节补上）
+
+第 2、3 节在 arm64 虚拟机上只走到 `prepare`。签名和打包要求 x86-64 宿主，见第 5 节的 amd64 仿真演练。
+
+## 5. publish=true 路径的本地演练（amd64 仿真容器，一次性实验密钥）
+
+第 2、3 节只走到 `prepare`。签名和打包要求 x86-64 宿主，本机的引擎是 arm64，但 OrbStack 能以 amd64 仿真运行容器，
+所以在一次性容器 `happy-openwrt-lab`（`golang:1.27.5-bookworm` 的 amd64 版本，Python 3.11.2）里把工作流 `publish=true` 的路径走了一遍：
+`native` 作业 → 模拟工件传递 → `packages` 作业的 `append-source`、`prepare`、`sign` → 上传脚本的只读 `plan` → 软件源提交的规划。
+密钥是演练脚本当场生成的一次性密钥（生成方式与 `scripts/setup-openwrt-signing.sh` 相同：两把 RSA 2048、一把 usign ed25519），
+不是运营方的密钥；没有向 GitHub 上传任何资产，没有推送软件源分支。私钥没有出现在任何输出里。
+
+### 5.1 驱动脚本（未入库；工作流文件才是依据）
+
+```sh
+#!/bin/sh
+# Lab rehearsal of .github/workflows/openwrt-first-append.yml with publish=true:
+# the native job, an in-place stand-in for the artifact transfer, the packages
+# job (prepare, sign). Keys are throwaway lab keys made the same way as
+# scripts/setup-openwrt-signing.sh; nothing is uploaded and no feed is pushed.
+set -eu
+umask 022
+cd /lab/src
+export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local HOME=/lab
+export GOCACHE=/lab/.cache/go-build GOMODCACHE=/lab/.cache/go-mod
+cd /lab/src
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REPOSITORY=huluohu/Happy GITHUB_REF=refs/heads/main
+export GITHUB_SHA="$(git rev-parse HEAD)" VERSION=v0.1.3 APPEND_VERSION=v0.1.3 PUBLISH=true
+TOOL=packaging/native/openwrt-procd/release-feed.py
+BASE=https://github.com/huluohu/Happy/releases/download/v0.1.3/
+step() { echo "== $1 $(date -u +%H:%M:%S)"; }
+fetch() { curl --disable --fail --silent --show-error --proto =https --proto-redir =https --location --max-time 600 --retry 2 --output "$2" "$1"; }
+echo "toolchain: $(go version) | $(python3 --version) | $(uname -m) | emulated x86_64"
+echo "dispatch $(git rev-parse HEAD)"
+
+step lab-keys
+umask 077
+mkdir -p /lab/lab-keys && cd /lab/lab-keys
+[ -x usign ] || { rm -rf usign-src && git init -q usign-src && git -C usign-src fetch -q --depth=1 https://github.com/openwrt/usign.git f1f65026a94137c91b5466b149ef3ea3f20091e9 && git -C usign-src checkout -q --detach FETCH_HEAD && (cd usign-src && cc -O2 -std=gnu99 -o /lab/lab-keys/usign ed25519.c edsign.c f25519.c fprime.c sha512.c main.c base64.c) && rm -rf usign-src; }
+for role in APK INDEX; do
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$role.key" 2>/dev/null
+  openssl pkey -in "$role.key" -pubout -out "$role.pub"
+done
+./usign -G -s IPK.key -p IPK.pub
+printf 'lab check\n' > challenge && ./usign -S -s IPK.key -m challenge -x challenge.sig && ./usign -V -p IPK.pub -m challenge -x challenge.sig >/dev/null && echo "lab usign key pair signs and verifies"
+head -1 IPK.pub | cut -c1-40
+umask 022
+cd /lab/src
+
+step native-job
+export RUNNER_TEMP=/lab/runner-native GITHUB_OUTPUT=/lab/out-native GITHUB_STEP_SUMMARY=/lab/summary-native
+rm -rf "$RUNNER_TEMP" /lab/out-native /lab/summary-native
+ git worktree prune
+mkdir -m 700 "$RUNNER_TEMP"
+python3 -IB "$TOOL" append-source
+# The web build of the original commit (Node 24.22.2 on the arm64 VM); assets are architecture independent.
+mkdir "$RUNNER_TEMP/openwrt-source/web/dist" && cp -a /lab/web-dist/dist/. "$RUNNER_TEMP/openwrt-source/web/dist/"
+python3 -IB "$TOOL" native
+mkdir "$RUNNER_TEMP/published"
+for name in $(python3 -IB "$TOOL" append-published); do fetch "$BASE$name" "$RUNNER_TEMP/published/$name"; done
+python3 -IB "$TOOL" append-original
+
+step packages-job
+export RUNNER_TEMP=/lab/runner-packages GITHUB_OUTPUT=/lab/out-packages GITHUB_STEP_SUMMARY=/lab/summary-packages
+export PINS="$(sed -n 's/^pins=//p' /lab/out-native)"
+rm -rf "$RUNNER_TEMP" /lab/out-packages /lab/summary-packages
+ git worktree prune
+mkdir -m 700 "$RUNNER_TEMP" "$RUNNER_TEMP/openwrt-native"
+cp -a /lab/runner-native/openwrt-native/. "$RUNNER_TEMP/openwrt-native/"
+python3 -IB "$TOOL" append-source
+python3 -IB "$TOOL" prepare
+export APK_PRIVATE="$(base64 -w0 /lab/lab-keys/APK.key)" INDEX_PRIVATE="$(base64 -w0 /lab/lab-keys/INDEX.key)" IPK_PRIVATE="$(base64 -w0 /lab/lab-keys/IPK.key)"
+export APK_PUBLIC="$(base64 -w0 /lab/lab-keys/APK.pub)" INDEX_PUBLIC="$(base64 -w0 /lab/lab-keys/INDEX.pub)" IPK_PUBLIC="$(base64 -w0 /lab/lab-keys/IPK.pub)"
+export APK_PIN="$(sha256sum < /lab/lab-keys/APK.pub | cut -d' ' -f1)" INDEX_PIN="$(sha256sum < /lab/lab-keys/INDEX.pub | cut -d' ' -f1)" IPK_PIN="$(sha256sum < /lab/lab-keys/IPK.pub | cut -d' ' -f1)"
+python3 -IB "$TOOL" sign
+step done
+echo "-- GITHUB_OUTPUT (names only)"; sed -n 's/=.*//p' /lab/out-packages
+echo "-- release downloads"; (cd "$RUNNER_TEMP/openwrt-release" && sha256sum ./* | sort -k2 && ls -l | tail -n +2 | awk '{print $1, $5, $9}')
+echo "-- feed"; (cd "$RUNNER_TEMP/openwrt-feed" && find . -type f | sort | xargs sha256sum)
+echo "-- manifest"; cat "$RUNNER_TEMP/openwrt-release/openwrt.json"
+echo "-- summary"; cat /lab/summary-packages
+```
+
+### 5.2 运行
+
+```
+toolchain: go version go1.27.5 linux/amd64 | Python 3.11.2 | x86_64 | emulated x86_64
+dispatch c4fb2b79b9fdaa2e004134b8ac2a756248e7d9c8
+== lab-keys 01:56:41
+OK
+lab usign key pair signs and verifies
+untrusted comment: public key cb00d689e3
+== native-job 01:56:42
+Preparing worktree (detached HEAD 479caea8)
+== packages-job 02:05:53
+Preparing worktree (detached HEAD 479caea8)
+OpenWrt sign failed in python3, exit 1
+exit 1
+```
+
+`native` 作业在仿真下用了约 9 分钟（热缓存时 arm64 原生是 1 分 40 秒），结果与第 2 节相同：两架构程序与已发布包逐字节相同。
+`prepare` 在 x86_64 下下载并核对了 4 个 ImageBuilder，核对了远端标签。`sign` 第一次失败，原因如下（工具按设计不转发子进程输出，这里用诊断包装取出）：
+
+```
+ImageBuilder requires compression.zstd or preinstalled zstandard 0.25.0 (cext)
+```
+
+这是演练环境与 GitHub 的差异：`packages` 作业用 `actions/setup-python` 的 3.14（标准库自带 `compression.zstd`），容器里是 3.11。
+给容器装上 `zstandard==0.25.0` 后重跑 `sign`：
+
+```
+RUN build-native-apks.py --revision 479caea8b14fc81d9cd80da6b883cd15f5648c7f --amd64-sha256 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4 --arm64-sha256 9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7
+RUN build-native-ipks.py --revision 479caea8b14fc81d9cd80da6b883cd15f5648c7f --amd64-sha256 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4 --arm64-sha256 9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7
+RUN build-native-ipks.py --verify --revision 479caea8b14fc81d9cd80da6b883cd15f5648c7f --amd64-sha256 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4 --arm64-sha256 9595f938f32d50ca172cbd0e58854f16c18a88e4ae0a
+RUN build-native-apks.py --build-apk-indexes --revision 479caea8b14fc81d9cd80da6b883cd15f5648c7f --amd64-sha256 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4 --arm64-sha256 9595f938f32d50ca172cbd0e58854f16c
+RUN build-native-apks.py --verify-apk-indexes --revision 479caea8b14fc81d9cd80da6b883cd15f5648c7f --amd64-sha256 c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4 --arm64-sha256 9595f938f32d50ca172cbd0e58854f16
+exit 0
+```
+
+五步依次是：APK 签名、IPK 签名、IPK 复核、APK 索引签名、APK 索引复核。
+
+### 5.3 产出
+
+```
+16adb8eeaea23ba3c0351822ef77a3898f62bddef42294619a60739ce8a2b249  ./happy-0.1.3-r0-aarch64_generic.apk
+6f3c91018608f3207dd6f60798b9558d34a06439898aeef169dbd538f449b893  ./happy-0.1.3-r0-x86_64.apk
+e9397fe6fa98225aca9a6b69fd13f79c49c6d5ab9125516ef1f514964aef3f6e  ./happy-openwrt-apk.pem
+a56fd5a06228c90e39bc608567c996a98c8112aa5485ed28a747a1d30cf2be2b  ./happy-openwrt-index.pem
+bdb7e8648c45609e286b6e4a613432a3d4ac6500f0a6f8f8900832d137d9569e  ./happy-openwrt-ipk.pub
+3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000  ./happy_0.1.3-r0_aarch64_generic.ipk
+ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436  ./happy_0.1.3-r0_x86_64.ipk
+3524f168a36dfdae0e7e4d701ebc88334b2b6be828eba09bc2d8943dfec7bacc  ./openwrt.json
+--
+bf6c3bd538ed3a1ad6687a877e12f30a5808f6d4685f03f0efbd022b830aa9dd  ./24.10/aarch64_generic/Packages.gz
+03cc5f11817a96177d1c6bc2f13ae1ca3dfa78f759982406a4a6bb42aeb4940f  ./24.10/aarch64_generic/Packages.sig
+3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000  ./24.10/aarch64_generic/happy_0.1.3-r0_aarch64_generic.ipk
+b353b248e00d5331d4973944210907581b522040a7c097215c796fb8529bacfb  ./24.10/x86_64/Packages.gz
+24ad6df8acda3a9ef9d75e9894622193e4965f79a96af2aac512394d184f7ece  ./24.10/x86_64/Packages.sig
+ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436  ./24.10/x86_64/happy_0.1.3-r0_x86_64.ipk
+16adb8eeaea23ba3c0351822ef77a3898f62bddef42294619a60739ce8a2b249  ./25.12/aarch64_generic/happy-0.1.3-r0-aarch64_generic.apk
+2e6cca6f091798e4974fd4af34b0793509d147f5400ca2d1422d1405e8f23220  ./25.12/aarch64_generic/packages.adb
+6f3c91018608f3207dd6f60798b9558d34a06439898aeef169dbd538f449b893  ./25.12/x86_64/happy-0.1.3-r0-x86_64.apk
+1ea86c7304635bb97100b90a239f0a6283ef731a15f6ea33059aa995cb5af366  ./25.12/x86_64/packages.adb
+3524f168a36dfdae0e7e4d701ebc88334b2b6be828eba09bc2d8943dfec7bacc  ./openwrt.json
+--
+{"files": {"happy-0.1.3-r0-aarch64_generic.apk": "16adb8eeaea23ba3c0351822ef77a3898f62bddef42294619a60739ce8a2b249", "happy-0.1.3-r0-x86_64.apk": "6f3c91018608f3207dd6f60798b9558d34a06439898aeef169dbd538f449b893", "happy-openwrt-apk.pem": "e9397fe6fa98225aca9a6b69fd13f79c49c6d5ab9125516ef1f514964aef3f6e", "happy-openwrt-index.pem": "a56fd5a06228c90e39bc608567c996a98c8112aa5485ed28a747a1d30cf2be2b", "happy-openwrt-ipk.pub": "bdb7e8648c45609e286b6e4a613432a3d4ac6500f0a6f8f8900832d137d9569e", "happy_0.1.3-r0_aarch64_generic.ipk": "3192ca88d0500d43d8d90267992efd4eb5c31f716fec9c07be3ba1eab047d000", "happy_0.1.3-r0_x86_64.ipk": "ba84db4a4dfd8051ef9c678cda0c2edb792ddd3578c86accf9b6517c67f3b436"}, "products": {"amd64": "c95062b4fc4fbd89fdc9a3fb00648760d7a32796098fa141d965b88128528aa4", "arm64": "9595f938f32d50ca172cbd0e58854f16c18a88e4ae0ad1f897df7738b4b10dcb"}, "signed": true, "sourceCommit": "479caea8b14fc81d9cd80da6b883cd15f5648c7f", "sourceTree": "394650a07ad07e85071f0bfacb16f136972ca9f8", "version": "v0.1.3"}
+
+--
+feed_sha256 2bec292a4e4208e46d2e50a73d5e2bb9a22176be2ae842886dc42fa9247c90ce
+```
+
+`openwrt.json` 里 `signed` 为 `true`，`sourceCommit` 是原始提交 `479caea8…`，`products` 就是已发布程序的摘要（amd64 `c95062b4…`、arm64 `9595f938…`）。
+
+### 5.4 上传脚本的只读 plan，对照真实的 v0.1.3 Release
+
+把签好的两个目录拷回 macOS，`gh api` 读取真实的 Release 记录（只读）：
+
+```
+openwrt_append_missing happy-0.1.3-r0-aarch64_generic.apk happy-0.1.3-r0-x86_64.apk happy-openwrt-apk.pem happy-openwrt-index.pem happy-openwrt-ipk.pub happy_0.1.3-r0_aarch64_generic.ipk happy_0.1.3-r0_x86_64.ipk openwrt.json
+exit 0
+```
+
+缺失的正好是 8 个 OpenWrt 文件；已有的 6 个 Linux 文件没有被当成缺失或变动。
+
+### 5.5 软件源提交的规划（只写本地对象库）
+
+```
+feed_sha256 2bec292a4e4208e46d2e50a73d5e2bb9a22176be2ae842886dc42fa9247c90ce files 11
+remote feed branch: absent parent: None
+planned feed commit: 2cb6452b139bba9773432e191c82d4fe0c4169d4
+tree entries: 23
+  FORMAT
+  stable/24.10/aarch64_generic/Packages.gz
+  stable/24.10/aarch64_generic/Packages.sig
+  stable/24.10/aarch64_generic/happy_0.1.3-r0_aarch64_generic.ipk
+  stable/24.10/x86_64/Packages.gz
+  stable/24.10/x86_64/Packages.sig
+  stable/24.10/x86_64/happy_0.1.3-r0_x86_64.ipk
+  stable/25.12/aarch64_generic/happy-0.1.3-r0-aarch64_generic.apk
+  stable/25.12/aarch64_generic/packages.adb
+  stable/25.12/x86_64/happy-0.1.3-r0-x86_64.apk
+  stable/25.12/x86_64/packages.adb
+  stable/openwrt.json
+  v0.1.3/24.10/aarch64_generic/Packages.gz
+  v0.1.3/24.10/aarch64_generic/Packages.sig
+  v0.1.3/24.10/aarch64_generic/happy_0.1.3-r0_aarch64_generic.ipk
+  v0.1.3/24.10/x86_64/Packages.gz
+  v0.1.3/24.10/x86_64/Packages.sig
+  v0.1.3/24.10/x86_64/happy_0.1.3-r0_x86_64.ipk
+  v0.1.3/25.12/aarch64_generic/happy-0.1.3-r0-aarch64_generic.apk
+  v0.1.3/25.12/aarch64_generic/packages.adb
+  v0.1.3/25.12/x86_64/happy-0.1.3-r0-x86_64.apk
+```
+
+### 5.6 这段演练没有覆盖的
+
+- 三步对外动作：向 Release 上传资产（`uploads.github.com`）、推送 `openwrt-feed` 分支、公开读回。这三步的判断逻辑由第 1 节的离线测试覆盖，
+  推送与读回的实现与已接通的标签管线共用。
+- GitHub 托管机上的真实环境（Python 3.14、原生 x86_64、Actions 的工件上传下载）。
+- 运营方的正式密钥。

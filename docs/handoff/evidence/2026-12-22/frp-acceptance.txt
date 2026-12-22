@@ -1,0 +1,23 @@
+=== RUN   TestOrdinaryTCPActualStockOwnedHostStopsOnlyA
+=== RUN   TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/legacy_profile
+=== RUN   TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/editable_profile
+=== RUN   TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/pinned_pair_material_withdrawal
+--- PASS: TestOrdinaryTCPActualStockOwnedHostStopsOnlyA (2.90s)
+    --- PASS: TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/legacy_profile (0.80s)
+    --- PASS: TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/editable_profile (0.74s)
+    --- PASS: TestOrdinaryTCPActualStockOwnedHostStopsOnlyA/pinned_pair_material_withdrawal (1.36s)
+=== RUN   TestOrdinaryTCPPublicLoopbackRelayCLI
+--- PASS: TestOrdinaryTCPPublicLoopbackRelayCLI (1.77s)
+=== RUN   TestOrdinaryTCPConfigLegacySaveEditAndStableSibling
+--- PASS: TestOrdinaryTCPConfigLegacySaveEditAndStableSibling (0.00s)
+=== RUN   TestOrdinaryTCPEditModeRequiresExplicitV2AndPrivateStore
+--- PASS: TestOrdinaryTCPEditModeRequiresExplicitV2AndPrivateStore (0.00s)
+=== RUN   TestOrdinaryTCPProfilePinsIndependentEndpoints
+--- PASS: TestOrdinaryTCPProfilePinsIndependentEndpoints (0.00s)
+=== RUN   TestOrdinaryTCPStopWaitsOnlyForExactOwnedGeneration
+--- PASS: TestOrdinaryTCPStopWaitsOnlyForExactOwnedGeneration (0.00s)
+=== RUN   TestOrdinaryTCPRendererKeepsExplicitUniqueNameAndDefault
+--- PASS: TestOrdinaryTCPRendererKeepsExplicitUniqueNameAndDefault (0.00s)
+PASS
+ok  	happy.local/happy/cmd/happy	4.804s
+exit 0

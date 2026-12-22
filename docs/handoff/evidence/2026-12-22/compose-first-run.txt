@@ -1,0 +1,5 @@
+first_run: setup claimed, service restarted into normal mode, owner signed in, file uploaded, read back and found on the host directory
+persistence: account, file library and the uploaded file survive down and up
+refusals: unrelated, application and missing directories are rejected before start
+compose_first_run_verified 39s docker.io/fooololo/happy:first-run-local
+exit 0
