@@ -497,14 +497,13 @@ script exit 0
 
 ## 7. 修复与验证
 
-改动（未提交到 `main`，未发布）：
+改动在分支 `handoff-execution` 的提交 `7ccdc774`（未合入 `main`，未发布）：
 
 ```
-packaging/native/openwrt-procd/README.md           |  6 ++-
- .../native/openwrt-procd/build-signed-ipk-feed.py  | 56 ++++++++++++++++---
+.../native/openwrt-procd/build-signed-ipk-feed.py  | 56 ++++++++++++++++---
  .../openwrt-procd/tests/test_package_init_pair.py  |  2 +-
  .../native/openwrt-procd/tests/test_signed_ipk.py  | 62 ++++++++++++++++++++--
- 4 files changed, 115 insertions(+), 11 deletions(-)
+ 3 files changed, 110 insertions(+), 10 deletions(-)
 ```
 
 - `build-signed-ipk-feed.py`：`make_ipk` 改用 `payload_bytes`，每个文件之前写入它的全部上级目录条目（`dir/`，0755，属主 0），

@@ -158,6 +158,10 @@ python3 -IBS check-apk-feed-candidate.py --query "$APK_QUERY" \
   APK 会保留 `happy=旧版本` 约束；以后按[绑定旧包的离线升级计划](#绑定旧包的离线升级计划)核对目标版本，不默认跟随 `stable`。
 - **24.10**：按上文逐项确认 Happy 源验签通过，确保没有同名包的其他源，再执行
   `opkg install happy`，并用 `opkg status happy` 核对已安装版本。不要改用本地 IPK 绕过签名索引。
+  安装输出里不应出现 `Collected errors` 或 `wfopen: ...: No such file or directory`；装完再确认
+  `/usr/libexec/happy/openwrt-split-uci.uc` 和 `/usr/share/doc/happy/manifest.json` 存在。
+  只核对版本号不够：v0.1.3 首次发布的两个 24.10 IPK 的 `data.tar.gz` 没有目录条目，opkg 会把安装
+  标成已完成却漏掉其中 53 个文件；在它们被替换之前不能安装。
 
 安装后保持 `happy.main.enabled=0`，按[首装步骤](#首装应用数据和用户文件使用两块独立挂载)继续核对，
 不要仅凭包名或安装成功就启动服务。
