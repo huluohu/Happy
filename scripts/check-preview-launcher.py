@@ -18,7 +18,7 @@ while [ "$#" -gt 0 ]; do
   if [ "$1" = -data ]; then shift; task_fixture_data=$1; fi
   shift
 done
-printf '%s' synthetic-launcher-fixture-only > "$task_fixture_data/access-token"
+printf '%s' '{"writeBlocked":false,"snapshots":[]}' > "$task_fixture_data/state.json"
 exec /bin/sleep 30
 """)
     fake.chmod(0o700)
@@ -41,7 +41,7 @@ exec /bin/sleep 30
                 output, _ = process.communicate(timeout=4)
             assert process.returncode == 0, "launcher did not shut down cleanly"
             assert "体验结束".encode() in output, "fixture never reached ready state"
-            assert not list(root.rglob("access-token")), "temporary token/data survived shutdown"
+            assert not list(root.rglob("state.json")), "temporary product data survived shutdown"
             assert list(base.iterdir()) == [sentinel], "data cleanup missed or removed unrelated file: " + repr([entry.name for entry in base.iterdir()])
             assert sentinel.read_text() == "preserve unrelated file"
         finally:

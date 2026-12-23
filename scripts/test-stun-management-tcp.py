@@ -80,7 +80,6 @@ def main(executable):
             else:
                 raise AssertionError("Happy readiness not observed")
             request("/api/auth/mode")
-            request("/api/login", {"token": (data / "access-token").read_text().strip()})
 
         def stop():
             if proc and proc.poll() is None:
@@ -93,6 +92,11 @@ def main(executable):
 
         try:
             start()
+            # A fresh deployment is in setup mode: the witness creates its own
+            # owner on the setup page's endpoint, which issues the session.
+            request("/api/setup", {"username": "stun-witness", "displayName": "STUN witness",
+                                   "password": "calm tcp witness stones",
+                                   "confirm": "calm tcp witness stones"})
             assert b"<html" in request("/")
             profile = {"kind": "stun", "name": "test-tcp", "enabled": True, "stun": {"server": "127.0.0.1:" + str(peer.server_address[1]), "transport": "tcp", "attempts": 1, "timeoutMs": 1500}}
             assert request("/api/preview", {**profile, "stun": {**profile["stun"], "attempts": 2}}, 400)
@@ -118,6 +122,7 @@ def main(executable):
             assert request("/api/stun/probe-execute", call)["id"] == result["id"]
             stop()
             start()
+            request("/api/login", {"username": "stun-witness", "password": "calm tcp witness stones"})
             assert request("/api/stun/probe-result", {"jobId": result["id"]})["stun"] == receipt
             assert request("/api/stun/probe-preview", {"name": profile["name"]})["after"]["stun"] == profile["stun"]
             assert observed.empty()
