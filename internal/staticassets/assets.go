@@ -11,6 +11,11 @@ import (
 )
 
 const privateDir = "happy-internal-gzip"
+
+// PrivateDir holds the build's pre-compressed copies of public assets. It is
+// never served.
+const PrivateDir = privateDir
+
 const generatedLocaleDir = privateDir + "/central-locales"
 
 var fingerprintLocale = regexp.MustCompile(`^/assets/central-locale-(en|eo|fr|lzh-Hant|zh-Hans|zh-Hant)-[A-Za-z0-9_-]{8}\.json$`)

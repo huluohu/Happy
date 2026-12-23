@@ -107,6 +107,9 @@ type Server struct {
 	attempts                int
 	window                  time.Time
 	static                  http.Handler
+	oldPage, oldETag        string
+	oldNames                map[string]bool
+	console                 *console
 	dockerControls          chan struct{}
 
 	mcpNativeOwnerOffAvailable bool
@@ -126,6 +129,8 @@ func newWithOrigin(g *core.Gateway, host, origin string, required bool, assets f
 	s := &Server{mcpControls: make(chan struct{}, 4), acmeControls: make(chan struct{}, 2), dockerControls: make(chan struct{}, 2), cloudflaredControls: make(chan struct{}, 2), deviceControls: make(chan struct{}, 2), terminalSockets: make(chan struct{}, 2), terminalControls: make(chan struct{}, 2), origin: origin, requireTLS: required, passkeyControls: make(chan struct{}, 2), webdavControls: make(chan struct{}, 8), rcloneControls: make(chan struct{}, 2), fileControls: make(chan struct{}, 8), stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, host: host, sessions: map[string]session{}, window: time.Now()}
 	if assets != nil {
 		s.static = staticassets.New(assets)
+		s.oldPage, s.oldETag = oldConsolePage(assets)
+		s.oldNames = oldTopLevel(assets)
 	}
 	if required && origin == dsmManagementOrigin {
 		s.dsm = installedDSMReadback(g)
@@ -302,11 +307,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if s.static == nil {
-			http.NotFound(w, r)
-			return
-		}
-		s.static.ServeHTTP(w, r)
+		s.serveStatic(w, r)
 		return
 	}
 	if r.Method != "GET" && r.Header.Get("Origin") != s.origin {

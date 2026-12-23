@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"flag"
 	"fmt"
+	"happy.local/happy/console"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/davsource"
 	"happy.local/happy/internal/dockermanager"
@@ -1411,6 +1412,13 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 		}
 	} else {
 		h = server.New(g, authority, assets)
+	}
+	consoleDist, e := console.Dist()
+	if e != nil {
+		return e
+	}
+	if e = h.MountConsole(consoleDist); e != nil {
+		return e
 	}
 	if *managementTLSReload && managementTLS != nil {
 		g.ConfigureManagedTLSReceiver(*data, managementTLS)

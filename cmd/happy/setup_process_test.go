@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"happy.local/happy/console"
+	"happy.local/happy/web"
 )
 
 const firstSetupPassword = "violet lantern river stone"
@@ -90,7 +93,7 @@ func TestFreshStartupSetsUpOverHTTPAndRemovesTheLegacyCredential(t *testing.T) {
 		if e != nil {
 			t.Fatal("fixture HTTP request failed")
 		}
-		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 		res.Body.Close()
 		return res.StatusCode, strings.TrimSpace(string(raw))
 	}
@@ -101,8 +104,20 @@ func TestFreshStartupSetsUpOverHTTPAndRemovesTheLegacyCredential(t *testing.T) {
 	if _, e := os.Lstat(legacy); !os.IsNotExist(e) {
 		t.Fatal("the legacy bootstrap credential survived startup")
 	}
+	// The real binary serves the new console at the root and the old one under /legacy.
+	consolePage, _ := console.Assets.ReadFile("dist/index.html")
+	oldPage, _ := web.Assets.ReadFile("dist/index.html")
+	if status, body := call(client, "GET", "/", nil); status != 200 || body != strings.TrimSpace(string(consolePage)) {
+		t.Fatal("the root does not serve the new console", status)
+	}
+	if status, body := call(client, "GET", "/overview", nil); status != 200 || body != strings.TrimSpace(string(consolePage)) {
+		t.Fatal("a console route does not serve the console page", status)
+	}
+	if status, body := call(client, "GET", "/legacy/", nil); status != 200 || body != strings.TrimSpace(string(oldPage)) {
+		t.Fatal("the old console is not served under /legacy", status)
+	}
 	if status, body := call(client, "GET", "/api/auth/mode", nil); status != 200 || body != `{"kind":"setup"}` {
-		t.Fatal("a fresh instance is not in setup mode", status, body)
+		t.Fatal("a fresh instance is not in setup mode", status)
 	}
 	if status, _ := call(client, "GET", "/api/state", nil); status != 401 {
 		t.Fatal("an unset instance served private state", status)

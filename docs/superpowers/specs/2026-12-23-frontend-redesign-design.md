@@ -42,13 +42,13 @@
 |---|---|
 | `/api/*` | 接口，不变 |
 | `/legacy`、`/legacy/*` | 旧控制台的 `index.html`（旧前端的接口与资源都是绝对路径，挂子路径不用改代码） |
-| `/app/*` | 新控制台的静态资源（`console/dist/app/`，与旧 `/assets/` 不冲突） |
+| `/app/*` | 新控制台的静态资源（`/app/<文件>` 对应构建产物里的同名文件，与旧 `/assets/` 不冲突） |
 | 旧 `web/dist` 里存在的文件（`/assets/*`、`/brand/*`、`/licenses/*` 等） | 旧静态文件，不变 |
 | 其余路径 | 新控制台的 `index.html`（history 模式回退） |
 
 `/` 由新控制台接管：已登录进总览，未登录去首设页或登录页（路由守卫判断）。尚未迁移的模块，在新侧栏里照常显示，点击进入 `/legacy/`（旧控制台没有地址，落在它的默认页，由用户在那里导航）。每迁完一个模块，就把它的侧栏项从「去旧版」改成新页面地址。
 
-**构建**：`console/dist` 与 `web/dist` 一样提交进仓库并由 Go 内嵌（`console/embed.go`），Go 构建不依赖 Node。Dockerfile 增加一个前端构建阶段。
+**构建**：与 `web/` 的做法一致——`console/dist` 不入库，镜像构建时由 Dockerfile 的构建阶段生成，本地由 `make build` 先构建两套前端；Go 通过 `console/embed.go` 内嵌产物。Dockerfile 相应增加一个控制台构建阶段。
 
 ## 4. 认证与首设
 
@@ -154,7 +154,7 @@ console/
       network/ …  第二期起逐组加入
     locales/     zh-Hans、zh-Hant、lzh-Hant、en、fr、eo
   tests/
-  dist/          提交进仓库，由 Go 内嵌
+  dist/          构建产物，不入库，由 Go 内嵌
 ```
 
 ### 5.3 设计系统

@@ -1,6 +1,8 @@
 /node_modules/
 /web/node_modules/
 /web/dist/
+/console/node_modules/
+/console/dist/
 /bin/
 /data/
 /.superpowers/

@@ -9,6 +9,15 @@ COPY internal/server/oidc_callback_page.go /build/internal/server/oidc_callback_
 COPY internal/server/regional_assets/workspace.js /build/internal/server/regional_assets/workspace.js
 RUN npm run lint && npm run typecheck && npm run test:product && npm run build
 
+# The new console is built the same way from the same clean tree; its build
+# output is embedded next to the old console's.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console
+WORKDIR /build/console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY console/ ./
+RUN npm run lint && npm run typecheck && npm run test && npm run build
+
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS toolchain
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /build
@@ -23,6 +32,8 @@ COPY packaging/native/linux-systemd/bootstrap/ packaging/native/linux-systemd/bo
 COPY packaging/native/linux-systemd/internal/native/ packaging/native/linux-systemd/internal/native/
 COPY web/embed.go web/embed.go
 COPY --from=frontend /build/web/dist web/dist
+COPY console/embed.go console/embed.go
+COPY --from=console /build/console/dist console/dist
 ARG TARGETOS
 ARG TARGETARCH
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/happy ./cmd/happy

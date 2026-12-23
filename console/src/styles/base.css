@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+/* The few colours the placeholder page needs, from the approved palette. The
+   full token set arrives with the design system. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f5, #15191a);
+  --text: light-dark(#1f2e29, #e9efeb);
+  --surface: light-dark(#ffffff, #1e2425);
+  --line: light-dark(#d2dcd7, #3b4743);
+  --muted: light-dark(#5e726a, #a3b2ac);
+  --accent-text: light-dark(#2e5747, #c9dcd1);
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans CJK SC",
+    "Microsoft YaHei", system-ui, sans-serif;
+}

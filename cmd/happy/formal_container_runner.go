@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"happy.local/happy/console"
 	"happy.local/happy/internal/server"
 	"io/fs"
 	"net"
@@ -53,6 +54,13 @@ func serveFormalContainer(ctx context.Context, p formalContainerProfile, bind fu
 	tlsListener := tls.NewListener(guarded, handle.tls.TLSConfig())
 	handler, e := server.NewWithOrigin(handle.gateway, p.origin, assets)
 	if e != nil {
+		return errors.New("formal_container_server_unavailable")
+	}
+	consoleDist, e := console.Dist()
+	if e != nil {
+		return errors.New("formal_container_server_unavailable")
+	}
+	if e = handler.MountConsole(consoleDist); e != nil {
 		return errors.New("formal_container_server_unavailable")
 	}
 	handler.ConfigureMCPNativeLocal(false)

@@ -23,21 +23,22 @@
 
 ---
 
-### Task 1: 挂载规则与 `console/embed.go`
+### Task 1: 挂载规则、`console/embed.go` 与最小应用
 
 **Files:**
-- Create: `console/embed.go`、`console/dist/index.html`（占位，等真实构建替换）、`console/dist/app/`（占位）
-- Modify: `internal/server/server.go`（静态分支）、`internal/server/static.go`（新建：分发逻辑）
-- Test: `internal/server/static_test.go`
+- Create: `console/embed.go`、`console/package.json`、`console/package-lock.json`、`console/index.html`、`console/vite.config.ts`（`base: "/app/"`，`publicDir: false`）、`console/vitest.config.ts`、`console/tsconfig.json`、`console/eslint.config.js`、`console/src/{main.ts,App.vue,styles/base.css}`、`console/tests/app.test.ts`
+- Modify: `internal/server/server.go`（静态分支改为 `serveStatic`）、`internal/staticassets/assets.go`（导出 `PrivateDir`）、`cmd/happy/main.go` 与 `cmd/happy/formal_container_runner.go`（挂载）、`Dockerfile`（`console` 构建阶段、拷入 `console/embed.go` 与产物）、`.dockerignore`、`.gitignore`、`Makefile`（`console` 目标）
+- Test: `internal/server/static_test.go`、`cmd/happy/setup_process_test.go`（真实二进制：`/` 与 `/overview` 返回内嵌的新控制台页面，`/legacy/` 返回旧页面）
 
 **Interfaces:**
-- Produces: `/legacy`、`/legacy/*` → 旧 `index.html`；`/app/*` → `console/dist/app`（带指纹的资源 `Cache-Control: public, max-age=31536000, immutable`）；旧 `web/dist` 里存在的路径 → 原有处理器，行为不变；其余 GET/HEAD → 新 `index.html`（200，`Cache-Control: no-cache`）；非 GET/HEAD → 404；`happy-internal-gzip` 命名空间一律 404。
+- Produces: `(*Server).MountConsole(files fs.FS) error`——`files` 是构建产物，`index.html` 是所有路由的页面，其余文件在 `/app/<文件>`。路由：`/legacy`、`/legacy/*` → 旧 `index.html`；`/app/<文件>` → 新控制台的文件（`assets/` 下带指纹的 `Cache-Control: public, max-age=31536000, immutable`，其余 `no-cache`；目录与缺失文件 404，不列目录）；旧 `web/dist` 顶层的其它条目（`assets`、`brand`、`licenses`）→ 原有处理器，行为不变；`happy-internal-gzip` 一律 404；其余 GET/HEAD → 新 `index.html`（`no-cache`，带 ETag）；非 GET/HEAD → 404。没有挂载新控制台时，旧控制台照旧占据 `/`。路径先规范化再匹配，`/app/../x` 这类写法只会落到别的路由，不会越过产物目录。
+- 构建产物不入库（与 `web/` 一致），所以挂载规则与一个最小可构建的应用一起提交：`npm ci && npm run build` 生成 `console/dist`，页面如实说明新控制台在建、并给出 `/legacy/` 的入口。
 
-- [ ] **Step 1: 写失败的测试**：`TestLegacyRouteServesOldConsole`；`TestConsoleRoutesServeNewIndex`（`/`、`/setup`、`/login`、`/overview`、任意深路径都返回新 `index.html`）；`TestOldAssetsStillResolve`（`/assets/…`、`/brand/…` 原样）；`TestAppAssetsAreImmutable`；`TestNonReadMethodsAndInternalNamespaceStayClosed`。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**
-- [ ] **Step 4: 跑测试确认通过**（主机）
-- [ ] **Step 5: 提交** `console: mount the new app next to the legacy console`
+- [x] **Step 1: 写失败的测试**：`TestLegacyRoutesServeTheOldConsolePage`、`TestConsoleRoutesServeTheNewConsolePage`、`TestOldConsoleFilesStayAtTheirOwnAddresses`、`TestConsoleFilesAreImmutableOnlyWhenFingerprinted`、`TestConsoleFilesDoNotListDirectoriesOrEscape`、`TestStaticRoutesRefuseWritesAndThePrivateNamespace`、`TestWithoutANewConsoleTheOldOneKeepsTheRoot`、`TestWithoutAnyFilesOnlyAMountedConsoleIsServed`、`TestMountConsoleNeedsARealPage`、`TestConsoleFilesNeedNotBeSeekable`。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**（含 Dockerfile、忽略规则、Makefile）
+- [x] **Step 4: 跑测试确认通过**（主机 `./internal/server`，容器 `./cmd/happy`；本地 `docker build` 通过）
+- [x] **Step 5: 提交** `console: mount the new app next to the legacy console`
 
 ### Task 2: `/api/settings` 与最短口令长度
 
@@ -46,16 +47,18 @@
 - Modify: `internal/identity/policy.go`（`(*PasswordPolicy).WithMinimum(n) (*PasswordPolicy, error)`，指纹随之变化）、`internal/core/gateway.go`（打开时读取设置并应用最短长度）、`internal/server/server.go`（路由）
 - Test: `internal/core/settings_test.go`、`internal/server/settings_test.go`、`internal/identity/policy_test.go`
 
+**实现说明**：设置保存在数据目录的 `settings.json`（版本 1，0600，原子写）；文件缺失或损坏时用默认值，下次保存覆盖。没有加载到口令策略时，最短长度只被记下，不清空现有的策略。`PUT /api/settings` 的正文按键逐个解析：Go 的解码器对键名不区分大小写，会让 `"Language"` 与 `"language"` 指向同一字段，所以要求拼写精确、每个字段恰好出现一次、全部必填。
+
 **Interfaces:**
 - Produces: `GET /api/settings/public`（无需登录）→ `{instanceName, passwordMinLength}`；`GET /api/settings`、`PUT /api/settings`（仅所有者）→ `{instanceName, appearance:{theme,brand}, language, passwordMinLength}`。`theme ∈ system|light|dark`，`brand ∈ jize|molin|cangqiu|yaolu`，`language` 为六种之一，`instanceName` 1–40 个码点，`passwordMinLength` 8–128。
 - 最短长度的优先级：设置里的值 > 策略文件的 `minLength` > 默认 12。没有设置文件时，默认值取当前策略的最短长度。
 - `GET /api/auth/mode` 的响应保持恰好 `{"kind":…}`（旧前端的解析器不接受多余的键）。
 
-- [ ] **Step 1: 写失败的测试**：核心侧 `TestSettingsRoundTripAndDefaults`、`TestSettingsMinimumAppliesToPasswordAdmission`（把最短长度改成 16 后，15 个码点的口令被拒；改回后重新接受；重开网关后仍是新值）；服务侧 `TestPublicSettingsNeedNoSession`、`TestSettingsWritesNeedAnOwner`、`TestSettingsRejectOutOfRangeValues`。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**
-- [ ] **Step 4: 跑测试确认通过**
-- [ ] **Step 5: 提交** `auth: instance settings with a configurable password minimum`
+- [x] **Step 1: 写失败的测试**：核心侧 `TestSettingsStartWithDefaultsAndRoundTrip`、`TestSettingsMinimumStartsFromThePolicyFile`、`TestSettingsRejectInvalidValuesAndChangeNothing`、`TestSettingsFallBackToDefaultsOverAnUnreadableFile`、`TestSettingsWithoutAPolicyKeepTheValueButAdmitNothing`，`identity` 侧 `TestPolicyWithMinimumKeepsEntriesAndChangesIdentity`；服务侧 `TestPublicSettingsNeedNoSession`、`TestSettingsAreReadableAndWritableByAnUnscopedOwnerOnly`、`TestSettingsRejectMalformedAndOutOfRangeInput`。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**
+- [x] **Step 4: 跑测试确认通过**
+- [x] **Step 5: 提交** `auth: instance settings with a configurable password minimum`
 
 ### Task 3: `/api/overview`
 
@@ -65,22 +68,24 @@
 - Test: `internal/server/overview_test.go`、`internal/core/overview_test.go`
 
 **Interfaces:**
-- Produces: `GET /api/overview`（需登录）→ `{publicAddress, services[], jobs[], attention[], counts{services, running, failedJobs, todayJobs}}`。`services[]` 每项 `{name, kind, enabled, runtime, needsAttention}`；`jobs[]` 为最近若干条 `{id, operation, status, at, serviceName}`；`attention[]` 每项 `{code, serviceName?, messageKey}`。第一期只汇总服务状态、DDNS 公网地址与作业；其余模块接入前不出现对应条目，不显示占位。只读成员看到的内容按现有授权裁剪。
+- Produces: `GET /api/overview`（需登录）→ `{observedAt, publicAddress, publicAddressAt, services[], jobs[], attention[], counts{services, running, failedJobs, todayJobs}}`。`services[]` 每项 `{name, kind, enabled, runtime, needsAttention}`；`jobs[]` 为最近 8 条（由新到旧）`{id, operation, status, at, serviceName}`；`attention[]` 每项 `{message, service?, job?}`，`message` 是 `service_failed`、`service_not_running`、`service_still_running`、`job_failed`、`job_unknown` 之一；`counts.running` 只数正好处于目标状态的服务。
+- 规则：服务不在其配置要求的状态即需要处理（正在启动或停止的不算）；状态为 `unknown` 的作业、以及 24 小时内失败的作业需要处理。`publicAddress` 是最近一次观测到的地址（STUN 探测去掉端口，或 DDNS 自动任务的观测记录），不是实时查询，没有观测记录时为空；`publicAddressAt` 是观测时间，没有时省略。空列表序列化为 `[]`。只读成员看到的内容按现有授权裁剪。第一期只汇总服务状态、公网地址与作业；其余模块接入前不出现对应条目。
 
-- [ ] **Step 1: 写失败的测试**：`TestOverviewSummarizesServicesAndJobs`、`TestOverviewNeedsASession`、`TestOverviewHidesWhatThePrincipalMayNotSee`。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**（公网地址取最近一次观测，没有就为空字符串，不触发网络请求）
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 1: 写失败的测试**：核心侧 `TestOverviewSummarizesServicesAndJobs`、`TestOverviewKeepsOnlyTheLatestJobs`、`TestOverviewServiceTroubleFollowsTheDesiredState`、`TestOverviewCountsTodayInTheServersTimeZone`、`TestOverviewPublicAddressIsTheLatestObservation`、`TestOverviewShowsOnlyWhatThePrincipalMaySee`；服务侧 `TestOverviewNeedsASessionAndIsReadOnly`、`TestOverviewSummarizesWhatTheOwnerSees`。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**（公网地址取最近一次观测，没有就为空字符串，不触发网络请求）
+- [x] **Step 4: 跑测试确认通过**
 - [ ] **Step 5: 提交** `console: overview endpoint`
 
 ### Task 4: 脚手架与设计系统
 
 **Files:**
-- Create: `console/package.json`、`console/vite.config.ts`（`base: "/app/"`，资源输出到 `dist/app/assets`）、`console/tsconfig*.json`（strict）、`console/eslint.config.js`、`console/.prettierrc`（与 `web/` 一致）、`console/vitest.config.ts`、`console/src/app/*`（入口、路由、Pinia、Query、i18n 装配）、`console/src/styles/tokens.css`、`console/src/styles/base.css`、`console/src/locales/{zh-Hans,zh-Hant,lzh-Hant,en,fr,eo}/*.json`、`console/src/components/ui/*`、`console/src/components/layout/*`、`console/src/assets/brand/*`（从 `web/public/brand` 复制）
+- Create: 构建链（`package.json`、`vite.config.ts`、`vitest.config.ts`、`tsconfig.json`、`eslint.config.js`）已随 Task 1 建立；本任务增加其余依赖与 `console/src/app/*`（入口、路由、Pinia、Query、i18n 装配）、`console/src/styles/tokens.css`、`console/src/styles/base.css`、`console/src/locales/{zh-Hans,zh-Hant,lzh-Hant,en,fr,eo}/*.json`、`console/src/components/ui/*`、`console/src/components/layout/*`、`console/src/assets/brand/*`（从 `web/public/brand` 复制）
 - Test: `console/tests/*`
 
 **Interfaces:**
-- 依赖固定版本：`vue ^3.5`、`vue-router`、`pinia`、`@tanstack/vue-query ^5`、`tailwindcss ^4` + `@tailwindcss/vite ^4`、`reka-ui ^2`、`vue-i18n ^11`、`lucide-vue-next`、`vitest`、`@vue/test-utils ^2`、`happy-dom`、`typescript ~5.9`、`vue-tsc ~3.1`、`vite ^7`、`@vitejs/plugin-vue ^6`。Vue Router 与 Pinia 的主版本在动工时核对：与其当前文档一致、与 Vue 3.5 兼容的最新稳定版；若其接口与 4 / 3 相比有破坏性变化且资料不足，则用 4 / 3 并在此记录原因。
+- 依赖（2026-12-23 核对）：`vue ^3.5`、`tailwindcss ^4.3` + `@tailwindcss/vite ^4.3`、`reka-ui ^2.12`、`@tanstack/vue-query ^5`、`vue-i18n ^11`、`lucide-vue-next ^1`；开发依赖 `vite ^7.3`、`@vitejs/plugin-vue ^6`、`typescript ~5.9`、`vue-tsc ~3.4`、`vitest ^3.2`、`@vue/test-utils ^2`、`happy-dom`、`eslint` + `typescript-eslint` + `eslint-plugin-vue` + `eslint-config-prettier`、`prettier`（版本与 `web/` 一致）。**路由与状态库用 `vue-router ^4.6`、`pinia ^3.0`**：最新的 `vue-router 5` 的接口变化我没有把握，而它声明的状态库伙伴正是 `pinia ^3.0.4`，所以取这两个成熟的版本并在此记录原因。
+- 锁文件必须指向官方源 `registry.npmjs.org`（与 `web/package-lock.json` 一致）。本机 npm 配的是国内镜像，新增依赖后要把 `package-lock.json` 里的 `resolved` 主机名换回官方源，并用 `npm ci --registry=https://registry.npmjs.org/` 校验。
 - 基础组件：Button、IconButton、Field、Input、Checkbox、Select、Dialog、Card、StatusDot、DataTable、Tabs、Toast、AttentionStrip、KpiTile、EmptyState。
 - 命令：`npm run build`、`npm test`、`npm run typecheck`、`npm run lint`、`npm run format`。
 
@@ -177,7 +182,7 @@
 - Modify: `Dockerfile`（增加前端构建阶段，产出 `console/dist`）、`.dockerignore`
 - Test: 按设计文档第 8 节的验收清单逐项实测
 
-- [ ] **Step 1: Dockerfile 增加控制台构建阶段**，镜像同时包含两套前端
+- [x] **Step 1: Dockerfile 增加控制台构建阶段**，镜像同时包含两套前端（随 Task 1 完成）
 - [ ] **Step 2: 重建本地容器 `happy-local`**（这一步之后新控制台才接管 `/`）
 - [ ] **Step 3: 按验收清单 1–8 逐项实测并记录结果**
 - [ ] **Step 4: 提交** `console: build the new app into the image`
@@ -186,6 +191,7 @@
 
 ## 之后的计划
 
+- **发布证据脚本纳入 `console/`**：`docker/source-evidence.cjs` 与 `scripts/docker-source-pair.cjs`（及其测试 `scripts/test-docker-source-evidence.cjs`）按目录清点构成产品的源码，目前只认 `web/`。新控制台已是产品的一部分，发布前要把 `console/` 加进清点范围并同样校验其锁文件与依赖树，否则发布证据会漏掉这部分源码。本地可运行其测试验证（不依赖 Go 与 Docker）。
 - **认证与安装收尾**：移除设置码首设流程（`internal/server/first_run.go`、`cmd/happy/first_run.go`、`internal/firstrun` 的票据、`compose.yaml`、`scripts/verify-compose-first-run.py`、README 与 Docker 安装文档、`docker/install-hub.py`）；原生安装助手的 `installed_initialization_required` 状态；五个仍用令牌登录的 Python 验收脚本；`DESIGN.md`、`UX-CONTRACT.md`、`docs/*.md` 里与新设计冲突的条目；全量测试。
 
 ## Self-Review

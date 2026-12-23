@@ -604,7 +604,8 @@ func testNativeEnrolledFoldersHTTPRestart(t *testing.T, provision func(*testing.
 		return
 	}
 	if script := os.Getenv("HAPPY_FOLDER_UI_WITNESS_SCRIPT"); script != "" {
-		html := call(next, "GET", "/", nil, 200)
+		// The witness runs against the old console's bundle, now under /legacy.
+		html := call(next, "GET", "/legacy/", nil, 200)
 		asset := regexp.MustCompile(`src="(/assets/[A-Za-z0-9_-]+\.js)"`).FindSubmatch(html)
 		if len(asset) != 2 {
 			t.Fatal("no embedded application script")

@@ -105,8 +105,9 @@ func TestFormalContainerRunnerOwnedHTTPSLoginLogoutCleanup(t *testing.T) {
 		t.Fatal("unauthenticated state admitted", status)
 	}
 	c.login(t, "profile-owner", "synthetic formal container private phrase")
-	if raw := c.ok(t, "/", nil); string(raw) != "owned-formal-ui" {
-		t.Fatal("static UI not served")
+	// The old console keeps its own address; the root belongs to the new one.
+	if raw := c.ok(t, "/legacy/", nil); string(raw) != "owned-formal-ui" {
+		t.Fatal("the legacy UI is not served under /legacy")
 	}
 	for _, path := range []string{"/api/assistant/local/descriptor", "/api/ddns/cloudflare/descriptor", "/api/mcp/grants"} {
 		var d struct{ Available bool }
