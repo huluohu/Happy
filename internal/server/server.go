@@ -337,6 +337,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.login(w, r)
 		return
 	}
+	if r.URL.Path == "/api/setup" {
+		s.setup(w, r)
+		return
+	}
 	p, ok := s.authenticate(r)
 	if !ok {
 		problem(w, 401, "unauthorized")

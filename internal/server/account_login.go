@@ -127,12 +127,7 @@ func (s *Server) sessionStamp(p core.Principal) string {
 func (s *Server) reserveLoginAttempt(input loginInput, remote string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
-	if now.Sub(s.window) > time.Minute {
-		s.window = now
-		s.attempts = 0
-		s.loginBuckets = map[string]int{}
-	}
+	s.rotateLoginWindowLocked(time.Now())
 	s.attempts++
 	if s.attempts > 10 {
 		return false
@@ -154,6 +149,15 @@ func (s *Server) reserveLoginAttempt(input loginInput, remote string) bool {
 	s.loginBuckets[userKey]++
 	s.loginBuckets[sourceKey]++
 	return s.loginBuckets[userKey] <= 5 && s.loginBuckets[sourceKey] <= 8
+}
+
+// rotateLoginWindowLocked starts a fresh one-minute window of attempt counts.
+func (s *Server) rotateLoginWindowLocked(now time.Time) {
+	if now.Sub(s.window) > time.Minute {
+		s.window = now
+		s.attempts = 0
+		s.loginBuckets = map[string]int{}
+	}
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
