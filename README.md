@@ -51,23 +51,18 @@ HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
 
 ### Linux 原生快速启动
 
-从同一 Release 选择对应 CPU 的便携包，解压前核对通过可信渠道取得的校验值。新装便携版时，把经过核准的 [`password-policy.json`](docs/password-policy.md#format-and-provenance) 放进应用数据目录；没有默认密码。
+从同一 Release 选择对应 CPU 的便携包，解压前核对通过可信渠道取得的校验值。新装便携版时，可选把经过核准的 [`password-policy.json`](docs/password-policy.md#format-and-provenance) 放进应用数据目录（没有就用内置规则）；没有默认密码。
 
 ```sh
 DATA="$HOME/.local/share/happy"
 mkdir -p -m 700 "$DATA"
-# 把 password-policy.json 放入 "$DATA" 后再继续。
+# 可选：把 password-policy.json 放入 "$DATA"。
 chmod 600 "$DATA/password-policy.json"
-./happy -data "$DATA" -identity-action initialize-interactive \
-  -password-policy "$DATA/password-policy.json"
-```
-
-按提示登记管理员；已有账号就跳过登记，继续用原数据目录。在同一终端启动：
-
-```sh
 ./happy -data "$DATA" -listen 127.0.0.1:16666 \
   -password-policy "$DATA/password-policy.json"
 ```
+
+打开 <http://127.0.0.1:16666>，在设置页创建第一位管理员后即可使用；已有账号就跳过创建，继续用原数据目录。
 
 用本机浏览器访问 <http://127.0.0.1:16666>，不要把管理端直接暴露到公网。需要系统服务的用户选择 [systemd 版](docs/native-linux-systemd.md)，先独立核对清单及安装工具的摘要；首发包只支持全新安装和同版重启，不用于升级、迁移或回滚。
 

@@ -736,11 +736,6 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 		}
 		return runACMEPrepare(acmeInput.value, os.Stdout)
 	}
-	if requested, count := localInteractiveArgv(os.Args[1:]); requested {
-		if e := admitLocalInteractive(flag.CommandLine, *identityAction, count); e != nil {
-			return e
-		}
-	}
 	passkeyRequested, identityRequested, tlsRequested, terminalRequested, deviceRequested, cloudflaredRequested := false, false, false, false, false, false
 	dockerRequested, dockerContainerRequested, davRequested, davFixedRequested := false, false, false, false
 	davCredentialRequested, davCredentialDirRequested, mcpExternalRequested, mcpExternalToolRequested, smbNativeRequested, acmeNativeRecoveryRequested, frpNativeRequested := false, false, false, false, false, false, false

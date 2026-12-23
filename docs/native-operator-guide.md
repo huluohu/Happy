@@ -13,25 +13,18 @@
 
 ## 2. 第一次登录
 
-在解压目录运行下列命令。先把有权使用的[密码策略](password-policy.md#format-and-provenance)保存到提示的路径；正在运行的实例先停止。
+**已有账号则跳过本节的创建步骤**，继续使用原数据目录。全新安装时，可选把有权使用的[密码策略](password-policy.md#format-and-provenance)放进数据目录（没有就用内置规则），然后启动：
 
 ```sh
 DATA="$HOME/.local/share/happy"
-mkdir -p -m 700 "$DATA"
-# 将 password-policy.json 保存到 $DATA，设为 0600 后继续
+mkdir -m 700 "$DATA"
+# 可选：将 password-policy.json 保存到 $DATA，设为 0600 后继续
 chmod 600 "$DATA/password-policy.json"
-./happy -data "$DATA" -identity-action initialize-interactive \
-  -password-policy "$DATA/password-policy.json"
-```
-
-按提示登记管理员并输入完整确认编号。**已有账号则跳过登记**，继续使用原数据目录。然后启动：
-
-```sh
 ./happy -data "$DATA" -listen 127.0.0.1:16666 \
   -password-policy "$DATA/password-policy.json"
 ```
 
-在本机打开 <http://127.0.0.1:16666>。没有默认密码；远程访问用已有的可信隧道，不要把管理端直接暴露到公网。
+在本机打开 <http://127.0.0.1:16666>，在设置页创建第一位管理员后即可登录——没有设置码，也不需要控制终端。没有默认密码；远程访问用已有的可信隧道，不要把管理端直接暴露到公网。
 
 ## 3. 使用与维护
 

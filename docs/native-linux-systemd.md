@@ -155,17 +155,18 @@ installations, keep the established executable and data paths.
 As the dedicated service user, while Happy remains stopped and boot disabled,
 [import the independently approved first password policy](password-policy.md#import-a-first-policy-from-an-offline-linux-package)
 into the empty private data directory `/var/lib/happy`. Set `EMPTY_DATA` in
-that procedure to `/var/lib/happy`. Then use the same service user and a real
-controlling terminal for this first enrollment:
+that procedure to `/var/lib/happy`. Then start the service under the same
+service user and finish the first initialization in a browser:
 
 ```sh
-"$ABSOLUTE_RELEASE/happy" -data /var/lib/happy -identity-action initialize-interactive \
+"$ABSOLUTE_RELEASE/happy" -data /var/lib/happy \
   -password-policy /var/lib/happy/password-policy.json
 ```
 
-Review and confirm the plan on that terminal. Do not add credentials to the
-command line or use this procedure on already enrolled data. See [local
-identity](local-identity.md) for existing-state and recovery boundaries.
+Open the printed management address and create the first administrator on the
+setup page — no setup code and no controlling-terminal procedure. Do not run
+this against already enrolled data. See [local identity](local-identity.md)
+for existing-state and recovery boundaries.
 
 If the command exits 3 with `account_source_not_exclusively_local`, this adapter cannot verify that the service account and its groups come only from local files. Do not change the host's account lookup configuration just to get past this check. Stop before installation and use a host that already satisfies the local-only account requirement, or select a supported distribution method for this system in the [platform installation matrix](platform-installation-matrix.md). An installed version of systemd alone does not make the host eligible. Ubuntu 24.04's default `passwd: files systemd` does not satisfy it. The same command also refuses a container (`/run/systemd/container`, `/.dockerenv` or `/run/.containerenv` present) and any global service drop-in directory such as `/run/systemd/system/service.d`; those refusals are reported only as `preflight_refused`.
 

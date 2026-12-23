@@ -38,20 +38,19 @@ printf '%s  %s\n' \
 
 ## 2. 先在真实控制终端登记正式账户
 
-停止同一数据目录的 Happy。首次初始化只适用于确实未登记、未损坏、无未决初始化记录的数据；已登记用户跳过此步，沿用已有账户。不要删除身份、日志或 pending 文件来重置资格。
+停止同一数据目录的 Happy。首次初始化只适用于确实未登记、未损坏的数据；已登记用户跳过此步，沿用已有账户。不要删除身份、日志或 pending 文件来重置资格。
 
-选择私有目录，父目录及文件也须符合[本地身份安全要求](../local-identity.md)。下面只用于一个全新的安装目录：
+选择私有目录，父目录及文件也须符合[本地身份安全要求](../local-identity.md)。启动服务（可选挂入一份[密码策略](password-policy.md#format-and-provenance)，没有就用内置规则）：
 ```sh
 umask 077
 mkdir -m 700 "$BASE/data"
 "$BASE/bin/happy" -data "$BASE/data" \
-  -identity-action initialize-interactive \
   -password-policy "$BASE/private/password-policy.json"
 ```
 
-必须在有控制终端的交互 shell 运行，不用管道、无终端后台任务或网页输入代替。逐项输入用户名、显示名、两次不回显密码，核对公开计划并输入本次完整 plan ID；不要一次粘贴多行。三分钟超时或取消就停止。此命令**不能同时带 AI 参数**，不会启动服务或创建 bootstrap 令牌。不要把密码放进 argv、环境变量、脚本或文档。
+用浏览器打开其管理地址，在设置页创建第一位管理员——没有设置码，也不需要控制终端；不要把密码放进 argv、环境变量、脚本或文档。
 
-只有明确初始化成功后继续。结果不明时保全目录，不自动重试或删除文件；参见[中断诊断](../local-identity.md#interrupted-outcome-and-diagnostics)。忘记密码恢复并未由此功能解决。
+创建成功后继续。忘记密码用管理套接字的重置命令，参见[本地身份](../local-identity.md)。
 
 ## 3. 显式启动，默认关闭
 

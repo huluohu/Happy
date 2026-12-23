@@ -17,18 +17,21 @@ docker compose --project-directory "$PWD" -f docker/compose/source.yml up -d --w
 
 ## 首次管理员初始化
 
-**仅用于全新安装**，没有默认密码。先在本机准备一份符合[格式要求](password-policy.md#format-and-provenance)的 `password-policy.json`，然后运行：
+**仅用于全新安装**，没有默认密码。可选准备一份符合[格式要求](password-policy.md#format-and-provenance)的 `password-policy.json`（没有就用内置规则），然后运行：
 
 ```sh
-docker compose --project-directory "$PWD" -f docker/compose/source.yml stop happy
-docker compose --project-directory "$PWD" -f docker/compose/source.yml run --rm --no-deps -T --entrypoint /bin/sh happy \
-  -c "$(cat docker/receive-private-file.sh)" -- password-policy.json < ./password-policy.json
-docker compose --project-directory "$PWD" -f docker/compose/source.yml run --rm --no-deps -it happy \
-  -data /var/lib/happy -identity-action initialize-interactive \
-  -password-policy /var/lib/happy/password-policy.json
+if [[ -f ./password-policy.json ]]; then
+  docker compose --project-directory "$PWD" -f docker/compose/source.yml stop happy
+  docker compose --project-directory "$PWD" -f docker/compose/source.yml run --rm --no-deps -T --entrypoint /bin/sh happy \
+    -c "$(cat docker/receive-private-file.sh)" -- password-policy.json < ./password-policy.json
+  policy=(-password-policy /var/lib/happy/password-policy.json)
+else
+  policy=()
+fi
+docker compose --project-directory "$PWD" -f docker/compose/source.yml up -d --wait "${policy[@]}"
 ```
 
-按提示输入用户名、显示名和密码，再输入屏幕上的完整确认编号。登记成功后，运行 `docker compose --project-directory "$PWD" -f docker/compose/source.yml up -d --wait`。
+服务启动后，用浏览器打开管理地址，在设置页创建第一位管理员——没有设置码，也不需要控制终端。
 
 ## 3. 打开管理台
 

@@ -141,7 +141,7 @@ Task 2 filesystem/NSS restrictions remain unchanged: exclusively local passwd/gr
 
 Mac evidence covers only pure parsing/state-machine tests, FakeHost and owned temporary trees, plus Linux cross-compilation. Linux ACL/fsync/mount/proc/cgroup semantics, descriptor execution and credential drop, unit parser/systemd behavior, real TTY initialization, actual start/stop/boot, dual-start locking, upgrades, retained uninstall/reuse, storage interruption and device resource limits are **NOT RUN**. They require separately authorized amd64 and arm64 target qualification and the later lifecycle tasks.
 
-Existing product initialization remains a separate controlling-TTY/private-input procedure described in the product local-identity and password-policy documentation. The adapter does not manufacture initialization authority or a production password policy.
+The product's first initialization happens on its own setup page in a browser: start the service and create the first administrator there. The adapter does not manufacture initialization authority or a production password policy.
 
 CLI exit codes are 0 success, 2 usage, 3 refusal/unsupported host, 4 known partial changes, and 5 uncertain effects or durability. Unavailable operations use refusal code 3; uncertainty is propagated by a typed error, never inferred from error text. Outcomes contain no product state, credentials, environment or raw manager stderr. The dedicated `backup-app` result includes the verified receipt checksum on success.
 
@@ -183,7 +183,7 @@ untrusted staging areas. The importer publishes the reviewed bytes as
 `first-policy-imported` and the policy digest confirm this file only.
 After any uncertainty inspect the directory before proceeding; a final
 file can exist after a late error. No owner enrollment, launch permission
-or service changes are made. Continue separately with first initialization.
+or service changes are made. Continue with the product's browser setup page to create the first administrator.
 
 ## Operator command reference
 
