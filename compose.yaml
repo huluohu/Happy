@@ -1,11 +1,11 @@
 # Default Docker deployment: this file, the published image and one file directory.
 #
 #   HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
-#   docker compose logs happy        # prints the one-time setup code
 #
-# Then open https://localhost:16666, enter the setup code and create the first
-# administrator. happy-init prepares the application volume and the file
-# directory once per start; happy restarts by itself into normal mode after setup.
+# Then open https://localhost:16666 and create the first administrator in the
+# browser — no setup code, no token, plain HTTP between you and the container's
+# TLS management address. happy-init prepares the application volume and the
+# file directory once per start.
 # docker-compose.yml is reserved for the reviewed-digest installers under docker/.
 services:
   happy-init:

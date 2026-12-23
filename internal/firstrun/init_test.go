@@ -116,7 +116,6 @@ func TestInitRejectsUnusableStorage(t *testing.T) {
 		{name: "unrelated file", file: "notes.txt", want: errInitStorageNotEmpty},
 		{name: "application state", file: "state.json", want: errInitStorageForeign},
 		{name: "certificate", file: "management-tls.json", want: errInitStorageForeign},
-		{name: "ticket", file: TicketName, want: errInitStorageForeign},
 		{name: "unrelated directory", directory: "media", want: errInitStorageNotEmpty},
 		{name: "library plus stray file", directory: privateLibraryName, file: "notes.txt", want: errInitStorageNotEmpty},
 	} {
@@ -226,8 +225,8 @@ func TestInitRepairsKnownFilesWithoutRewritingThem(t *testing.T) {
 			t.Fatalf("%s mode = %v", directory, mode)
 		}
 	}
-	if _, e := os.Lstat(filepath.Join(app, TicketName)); e != nil {
-		t.Fatalf("ticket lost: %v", e)
+	if _, e := os.Lstat(filepath.Join(app, "management-ca.pem")); e != nil {
+		t.Fatalf("management CA lost: %v", e)
 	}
 }
 

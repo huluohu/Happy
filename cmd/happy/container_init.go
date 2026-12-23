@@ -45,8 +45,7 @@ func runContainerInit(args []string, uid, gid int, stdout, stderr io.Writer) err
 	status := "preserved"
 	if result.FirstRun {
 		status = "initialized"
-		// The setup code itself belongs to the service log, next to the address.
-		if _, e = io.WriteString(stderr, "Happy: application directory initialized. Open the management address in a browser to finish the first-run setup; the setup code is in the happy service log (docker compose logs happy).\n"); e != nil {
+		if _, e = io.WriteString(stderr, "Happy: application directory initialized. Open the management address in a browser to create the first administrator.\n"); e != nil {
 			return e
 		}
 	}

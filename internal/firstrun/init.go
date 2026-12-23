@@ -16,7 +16,7 @@ import (
 const privateLibraryName = "private-files-v1"
 
 // firstRunFiles are the private files a fresh application directory starts with.
-var firstRunFiles = []string{"management-tls.json", "management-ca.pem", "password-policy.json", TicketName}
+var firstRunFiles = []string{"management-tls.json", "management-ca.pem", "password-policy.json"}
 
 var (
 	errInitPathsInvalid    = errors.New("container_init_paths_invalid")
@@ -78,7 +78,7 @@ func prepareStorage(o InitOptions) error {
 	for _, name := range names {
 		switch name {
 		case privateLibraryName:
-		case "state.json", "state.json.identity-required", "management-tls.json", "management-ca.pem", "password-policy.json", TicketName:
+		case "state.json", "state.json.identity-required", "management-tls.json", "management-ca.pem", "password-policy.json":
 			// The application disk was mounted where user files belong.
 			return errInitStorageForeign
 		default:
@@ -141,10 +141,6 @@ func createFirstRun(o InitOptions) (Result, error) {
 	if e != nil {
 		return Result{}, e
 	}
-	code, e := NewCode()
-	if e != nil {
-		return Result{}, e
-	}
 	root, e := os.OpenRoot(o.App)
 	if e != nil {
 		return Result{}, errInitPathsInvalid
@@ -154,7 +150,6 @@ func createFirstRun(o InitOptions) (Result, error) {
 		{"management-tls.json", string(bundle)},
 		{"management-ca.pem", string(authority)},
 		{"password-policy.json", string(policy)},
-		{TicketName, code + "\n"},
 	}
 	for _, f := range files {
 		if e = writeNewPrivateFile(root, f.name, f.content); e != nil {

@@ -41,10 +41,9 @@
 
 ```bash
 HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
-docker compose logs happy | grep "setup code"
 ```
 
-第一条会拉取镜像、完成初始化并启动服务；第二条输出一行设置码。打开 <https://localhost:16666>，输入设置码并创建管理员，服务自行重启后即可登录，文件目录同时登记为文件库。详见[单文件首装](docs/docker-hub-install.md#单文件首装)。
+拉取镜像、完成初始化并启动服务后，打开 <https://localhost:16666> 直接创建管理员即可登录，文件目录同时登记为文件库——没有设置码。详见[单文件首装](docs/docker-hub-install.md#单文件首装)。
 
 **v0.1.3：** 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录。按[按索引摘要首装](docs/docker-hub-install.md#按索引摘要首装高级用法)准备这些文件，再用[同版安装脚本](https://github.com/huluohu/Happy/tree/v0.1.3/docker)和根目录的 `docker-compose.yml` 启动。
 

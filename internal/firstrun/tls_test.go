@@ -14,6 +14,17 @@ import (
 	"happy.local/happy/internal/core"
 )
 
+// privateTempDir is a temp directory the product would accept as an
+// application directory: private to its owner, never world-readable.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if e := os.Chmod(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	return dir
+}
+
 func generatedPair(t *testing.T, bundle []byte) (leaf, authority *x509.Certificate) {
 	t.Helper()
 	var input struct {
