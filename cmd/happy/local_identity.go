@@ -75,5 +75,8 @@ func localIdentityWithTerminal(ctx context.Context, directory, action, input, po
 	})
 }
 func runLocalIdentity(ctx context.Context, directory, action, input, policy string, output io.Writer) error {
+	if action != "initialize" {
+		return errors.New("local_operation_unavailable")
+	}
 	return localIdentityWithTerminal(ctx, directory, action, input, policy, output, openLocalTerminal)
 }
