@@ -162,11 +162,11 @@
 - Consumes: 现有 `/api/account/*` 的 list、profile/credential/… preview、execute、cancel，`GET /api/account/sessions` 与下线接口，`/api/settings`。
 - 成员：列表、新建只读成员、改显示名称、启用或停用、重置密码（所有者输入自己的当前密码）；破坏性操作二次确认。个人资料：改自己的密码与显示名称。会话：查看与下线。设置：实例名称、外观、语言、最短口令长度。
 
-- [ ] **Step 1: 写失败的测试**（每页的关键流程）
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**
-- [ ] **Step 4: 跑测试确认通过**，并在多个宽度截图核对
-- [ ] **Step 5: 提交** `console: members, profile, sessions and settings pages`
+- [x] **Step 1: 写失败的测试**（每页的关键流程）：MembersPage 三例（建成员的完整请求体含 `disabled:false` 与调用者口令、服务拒绝时对话框保留并示错、改访问权必须先填当前口令），SessionsPage 两例（下线单个会话与「下线其它会话」都要当前口令、body 用 `operation:"sessions-selective"`），SettingsPage 两例（保存后 store 立即重读公开设置、外观即时生效、超长实例名不出网）。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**
+- [x] **Step 4: 跑测试确认通过**，并在多个宽度截图核对。**真实浏览器端到端**（127.0.0.1:16699，英文界面）：admin 建成员 reader 成功、reader 用初始口令登录成功且侧栏无「成员」入口、admin 在成员会话页与自己的会话页各撤销一个会话（口令步骤生效）、改名两次经 /api/account/list 证实、实例名与深浅色保存后侧栏/`data-mode` 立即跟随；900px 复检：成员表动作列换行不再压到状态列，设置页三个下拉与输入框同宽（`AppSelect` 增加 `fill` 属性，`LanguageSwitch` 的内联用法不受影响）。**对话框打开即显示三条字段错误**的缺陷已修（字段错误等首次提交才出现）。**过程中发现并修复的三个真服务契约缺口**（假服务器不校验、真服务才暴露）：credential-preview 的 create 必须带 `disabled`；`GET /api/account/sessions` 自己的会话必须是裸路径（`?accountId=` 空值是 400），他人会话才带 `accountId` 查询参数；sessions-selective-preview 的 operation 是 `"sessions-selective"` 而非 `"sessions"`。访问确认与会话撤销对话框补上了服务端一律要求的当前口令（step-up）；`password_busy` 映射到新的 `common.error.busy`；六个语言文件补齐 `confirm.yourPassword`、`sessions.confirmOthersBody`、`error.yourRequired`。
+- [x] **Step 5: 提交** `console: members, profile, sessions and settings pages`
 
 ### Task 9: 管理套接字与重置口令命令
 

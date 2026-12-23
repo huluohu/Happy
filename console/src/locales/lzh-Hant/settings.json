@@ -1,0 +1,25 @@
+{
+  "title": "介面之設",
+  "instanceName": "機之名",
+  "instanceHint": "見於側欄登入之頁，至多四十字。",
+  "appearance": "觀",
+  "theme": "明暗",
+  "brand": "風色",
+  "themes": {
+    "system": "隨系統",
+    "light": "明",
+    "dark": "晦"
+  },
+  "brands": {
+    "jize": "霽澤",
+    "molin": "墨麟",
+    "cangqiu": "蒼虯",
+    "yaolu": "瑤鹿"
+  },
+  "language": "言文",
+  "passwordMinLength": "密語至短",
+  "passwordHint": "八至一百二十八。",
+  "save": "存之",
+  "saved": "已存。",
+  "languageNote": "器自擇之言，先於此設。"
+}

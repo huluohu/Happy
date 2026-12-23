@@ -47,3 +47,20 @@ export async function chooseLanguage(language: Language): Promise<void> {
   savePreferences(storage(), { ...readPreferences(storage()), language });
   await setLanguage(language);
 }
+
+/**
+ * Applies the instance's defaults again, right now. The settings page calls
+ * it after a save, so the look and the language follow without a reload.
+ */
+export async function reapplyInstancePreferences(
+  session: ReturnType<typeof useSession>,
+): Promise<void> {
+  const local = readPreferences(storage());
+  const settings = session.settings;
+  if (!settings) return;
+  applyLook(
+    document.documentElement,
+    effectiveAppearance(settings.appearance, local),
+  );
+  await setLanguage(effectiveLanguage(settings.language, local));
+}

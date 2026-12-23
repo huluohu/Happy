@@ -6,12 +6,14 @@ defineProps<{
   name?: string;
   label: string;
   describedBy?: string;
+  /** true fills the form field around it, as a text input does. */
+  fill?: boolean;
 }>();
 const model = defineModel<string>({ required: true });
 </script>
 
 <template>
-  <span class="relative inline-flex">
+  <span class="relative inline-flex" :class="fill && 'flex'">
     <select
       :id="id"
       v-model="model"
@@ -19,6 +21,7 @@ const model = defineModel<string>({ required: true });
       :aria-label="label"
       :aria-describedby="describedBy"
       class="h-9 cursor-pointer appearance-none rounded-control border border-line bg-surface pl-3 pr-9 text-[13px] text-ink focus:border-accent focus:outline-none focus:ring-3 focus:ring-focus-ring"
+      :class="fill && 'w-full'"
     >
       <slot />
     </select>

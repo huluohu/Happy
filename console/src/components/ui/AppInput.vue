@@ -12,7 +12,8 @@ withDefaults(
   }>(),
   { type: "text" },
 );
-const model = defineModel<string>({ default: "" });
+// A number input hands its value back as a number, as a text input does as text.
+const model = defineModel<string | number>({ default: "" });
 </script>
 
 <template>

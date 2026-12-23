@@ -1,0 +1,25 @@
+{
+  "title": "Settings",
+  "instanceName": "Instance name",
+  "instanceHint": "Shown in the sidebar and on the sign-in page, at most 40 characters.",
+  "appearance": "Appearance",
+  "theme": "Light or dark",
+  "brand": "Brand",
+  "themes": {
+    "system": "Follow the system",
+    "light": "Light",
+    "dark": "Dark"
+  },
+  "brands": {
+    "jize": "Jìzé",
+    "molin": "Mòlín",
+    "cangqiu": "Cāngqiú",
+    "yaolu": "Yáolù"
+  },
+  "language": "Language",
+  "passwordMinLength": "Shortest password",
+  "passwordHint": "8–128 characters.",
+  "save": "Save settings",
+  "saved": "Saved.",
+  "languageNote": "A language a browser chose for itself wins over the default set here."
+}

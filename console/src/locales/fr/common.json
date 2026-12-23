@@ -12,6 +12,7 @@
     "network": "Happy est injoignable. Vérifiez la connexion et réessayez.",
     "generic": "Une erreur est survenue. Réessayez plus tard.",
     "rate_limited": "Trop de tentatives. Réessayez dans une minute.",
+    "busy": "Le serveur est occupé. Réessayez dans un instant.",
     "login_unavailable": "La connexion est indisponible pour le moment. Réessayez plus tard.",
     "unavailable": "Happy ne répond pas"
   },
@@ -20,5 +21,10 @@
     "body": "Elle n’a pas encore été reprise de la console actuelle, où tout continue de fonctionner comme avant.",
     "link": "Ouvrir la console actuelle"
   },
-  "loading": "Chargement…"
+  "loading": "Chargement…",
+  "profileMenu": {
+    "settings": "Réglages",
+    "profile": "Profil personnel",
+    "menu": "Menu du compte"
+  }
 }

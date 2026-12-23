@@ -1,0 +1,25 @@
+{
+  "title": "Réglages",
+  "instanceName": "Nom de l’instance",
+  "instanceHint": "Affiché dans la barre latérale et sur la page de connexion, 40 caractères au plus.",
+  "appearance": "Apparence",
+  "theme": "Clair ou sombre",
+  "brand": "Marque",
+  "themes": {
+    "system": "Suivre le système",
+    "light": "Clair",
+    "dark": "Sombre"
+  },
+  "brands": {
+    "jize": "Jìzé",
+    "molin": "Mòlín",
+    "cangqiu": "Cāngqiú",
+    "yaolu": "Yáolù"
+  },
+  "language": "Langue",
+  "passwordMinLength": "Longueur minimale du mot de passe",
+  "passwordHint": "8 à 128 caractères.",
+  "save": "Enregistrer",
+  "saved": "Enregistré.",
+  "languageNote": "Une langue choisie par le navigateur prime sur celle définie ici."
+}

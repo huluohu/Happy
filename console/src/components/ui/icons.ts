@@ -37,6 +37,7 @@ import {
   Sprout,
   Terminal,
   TriangleAlert,
+  Users,
   X,
   Zap,
 } from "@lucide/vue";
@@ -80,6 +81,7 @@ export const icons = {
   sprout: Sprout,
   terminal: Terminal,
   triangleAlert: TriangleAlert,
+  users: Users,
   x: X,
   zap: Zap,
 } satisfies Record<string, Component>;

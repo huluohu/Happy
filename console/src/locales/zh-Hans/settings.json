@@ -1,0 +1,25 @@
+{
+  "title": "设置",
+  "instanceName": "实例名称",
+  "instanceHint": "显示在侧栏与登录页，最多 40 个字符。",
+  "appearance": "外观",
+  "theme": "明暗",
+  "brand": "品牌主题",
+  "themes": {
+    "system": "跟随系统",
+    "light": "浅色",
+    "dark": "深色"
+  },
+  "brands": {
+    "jize": "霁泽",
+    "molin": "墨麟",
+    "cangqiu": "苍虬",
+    "yaolu": "瑶鹿"
+  },
+  "language": "语言",
+  "passwordMinLength": "最短口令长度",
+  "passwordHint": "8–128 个字符。",
+  "save": "保存设置",
+  "saved": "已保存。",
+  "languageNote": "浏览器自己选择的语言优先于这里的默认值。"
+}

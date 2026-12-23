@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from "reka-ui";
 import { useI18n } from "vue-i18n";
 import { navigation, type NavGroup } from "../../app/navigation";
 import { useSession } from "../../app/session";
@@ -14,6 +21,13 @@ const router = useRouter();
 const session = useSession();
 // The brand's own name, which an instance carries until it is given another.
 const brandName = "Happy";
+
+const menuOpen = ref(false);
+const canManage = computed(() => session.profile?.role === "owner");
+const choose = (step: () => Promise<void>) => {
+  menuOpen.value = false;
+  void step();
+};
 
 const storageKey = "happy.navigation.v1";
 // Groups a reader closed stay closed; one holding the current page opens itself.
@@ -162,13 +176,64 @@ async function signOut(): Promise<void> {
           t(`common.role.${session.profile?.role ?? "viewer"}`)
         }}</span>
       </span>
-      <AppIconButton
-        :label="t('common.signOut')"
-        class="ml-auto"
-        @click="signOut"
-      >
-        <AppIcon name="logOut" />
-      </AppIconButton>
+      <!-- The account menu: the member's pages, then sign-out. -->
+      <DropdownMenuRoot v-model:open="menuOpen">
+        <DropdownMenuTrigger as-child class="ml-auto">
+          <AppIconButton :label="t('common.profileMenu.menu')">
+            <AppIcon name="settings" />
+          </AppIconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            side="top"
+            align="end"
+            :side-offset="8"
+            class="z-50 min-w-[180px] rounded-card border border-hair bg-surface p-1.5 shadow-strong"
+          >
+            <DropdownMenuItem as-child>
+              <RouterLink
+                :to="{ name: 'profile' }"
+                class="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-[13px] hover:bg-raised hover:text-ink"
+                @click="menuOpen = false"
+              >
+                <AppIcon name="settings" class="text-faint" />
+                {{ t("common.profileMenu.profile") }}
+              </RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="canManage" as-child>
+              <RouterLink
+                :to="{ name: 'members' }"
+                class="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-[13px] hover:bg-raised hover:text-ink"
+                @click="menuOpen = false"
+              >
+                <AppIcon name="users" class="text-faint" />
+                {{ t("accounts.title") }}
+              </RouterLink>
+            </DropdownMenuItem>
+            <DropdownMenuItem as-child>
+              <RouterLink
+                :to="{ name: 'settings' }"
+                class="flex h-8 items-center gap-2.5 rounded-control px-2.5 text-[13px] hover:bg-raised hover:text-ink"
+                @click="menuOpen = false"
+              >
+                <AppIcon name="info" class="text-faint" />
+                {{ t("common.profileMenu.settings") }}
+              </RouterLink>
+            </DropdownMenuItem>
+            <div class="my-1 border-t border-hair" />
+            <DropdownMenuItem as-child>
+              <button
+                type="button"
+                class="flex h-8 w-full items-center gap-2.5 rounded-control px-2.5 text-[13px] hover:bg-raised hover:text-ink"
+                @click="choose(signOut)"
+              >
+                <AppIcon name="logOut" class="text-faint" />
+                {{ t("common.signOut") }}
+              </button>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
     </div>
   </div>
 </template>

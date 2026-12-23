@@ -1,0 +1,102 @@
+{
+  "title": "眾員",
+  "add": "增員",
+  "member": "員",
+  "role": "職分",
+  "status": "況",
+  "actions": "行",
+  "disabled": "已廢",
+  "active": "用中",
+  "you": "爾",
+  "enable": "復用",
+  "disable": "廢之",
+  "makeOwner": "升為司理",
+  "makeViewer": "降為惟讀",
+  "resetPassword": "復其密語",
+  "viewSessions": "會期",
+  "empty": "未有員。",
+  "create": {
+    "title": "增員",
+    "username": "帳戶名",
+    "displayName": "顯名（可缺）",
+    "password": "員之始密語",
+    "confirm": "覆核密語",
+    "yourPassword": "爾今之密語",
+    "submit": "立員",
+    "roleNote": "新員先惟讀；職分之改，立後行之。",
+    "error": {
+      "password": "員之始密語",
+      "confirm": "所覆不合。",
+      "your": "爾今之密語",
+      "required": "此項不可缺。"
+    },
+    "passwordHint": "至少 {min} 字"
+  },
+  "reset": {
+    "title": "復 {name} 之密語",
+    "newPassword": "新密語",
+    "confirm": "覆核新密語",
+    "yourPassword": "爾今之密語",
+    "submit": "復之",
+    "error": {
+      "confirm": "所覆不合。",
+      "your": "爾今之密語"
+    }
+  },
+  "confirm": {
+    "disableTitle": "廢 {name} 乎？",
+    "disableBody": "既廢，不得登入，會期亦終。其設如故，可復用。",
+    "enableTitle": "復用 {name} 乎？",
+    "enableBody": "既復，可登入矣。",
+    "ownerTitle": "升 {name} 為司理乎？",
+    "ownerBody": "司理可理眾員諸務，復任何人密語。",
+    "viewerTitle": "降 {name} 為惟讀乎？",
+    "viewerBody": "惟讀者不得改務，猶可觀之。",
+    "confirm": "然",
+    "cancel": "罷",
+    "yourPassword": "爾今密語"
+  },
+  "profile": {
+    "title": "己身之資",
+    "displayName": "顯名",
+    "currentPassword": "當前密語",
+    "newPassword": "新密語",
+    "confirm": "覆核新密語",
+    "saveName": "存顯名",
+    "savePassword": "易密語",
+    "member": "員",
+    "note": "密語既易，爾他會皆終。",
+    "error": {
+      "name": "顯名不可空，至多八十字。",
+      "confirm": "所覆不合。",
+      "same": "新密語同於當前。",
+      "your": "當前密語"
+    }
+  },
+  "sessions": {
+    "title": "會期",
+    "created": "立於",
+    "expires": "終於",
+    "current": "當前會期",
+    "revoke": "罷之",
+    "revokeOthers": "罷諸他會",
+    "empty": "無他會。",
+    "confirm": "罷",
+    "confirmBody": "此會須復登入。",
+    "cancel": "罷",
+    "confirmOthersBody": "諸會皆須復登入。"
+  },
+  "error": {
+    "reauth_failed": "爾今密語有誤。",
+    "identity_conflict": "此員適為他人所改，請復試。",
+    "username_exists": "此帳戶名已為人所佔。",
+    "identity_unchanged": "無可改者。",
+    "identity_invalid": "所填不合其式。",
+    "account_missing": "此員已不存在。",
+    "invalid_input": "請察所填。",
+    "password_invalid": "密語過短或不合其式。",
+    "password_blocked": "此密語過於尋常，或含帳戶名。",
+    "forbidden": "惟司理能為之。",
+    "yourRequired": "請填爾今密語。"
+  }
+}

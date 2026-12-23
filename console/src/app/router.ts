@@ -50,6 +50,36 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "shell.nav.overview" },
       },
       {
+        path: "system/members",
+        name: "members",
+        component: () => import("../features/accounts/MembersPage.vue"),
+        meta: { title: "accounts.title" },
+      },
+      {
+        path: "profile",
+        name: "profile",
+        component: () => import("../features/accounts/ProfilePage.vue"),
+        meta: { title: "accounts.profile.title" },
+      },
+      {
+        path: "system/sessions/:memberId",
+        name: "member-sessions",
+        component: () => import("../features/accounts/SessionsPage.vue"),
+        meta: { title: "accounts.sessions.title" },
+      },
+      {
+        path: "profile/sessions",
+        name: "own-sessions",
+        component: () => import("../features/accounts/SessionsPage.vue"),
+        meta: { title: "accounts.sessions.title" },
+      },
+      {
+        path: "system/settings",
+        name: "settings",
+        component: () => import("../features/settings/SettingsPage.vue"),
+        meta: { title: "settings.title" },
+      },
+      {
         path: ":pathMatch(.*)*",
         name: "not-found",
         component: () => import("../features/shared/NotFoundPage.vue"),

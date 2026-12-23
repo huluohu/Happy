@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { flushPromises } from "@vue/test-utils";
+import { flushPromises, DOMWrapper } from "@vue/test-utils";
 import { i18n } from "../../../src/app/i18n";
 import { navigation } from "../../../src/app/navigation";
 import { useSession } from "../../../src/app/session";
@@ -52,8 +52,9 @@ describe("the sidebar", () => {
   it("names the instance, and shows who is signed in with their role", async () => {
     const { wrapper } = await show();
     expect(wrapper.text()).toContain("管理员");
-    expect(wrapper.text()).toContain("管理员");
-    expect(wrapper.find('[aria-label="退出"]').exists()).toBe(true);
+    // Sign-out lives in the account menu now.
+    expect(wrapper.find('[aria-label="退出"]').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="账户菜单"]').exists()).toBe(true);
   });
 
   it("names the instance under the brand once it has a name of its own", async () => {
@@ -111,11 +112,18 @@ describe("the sidebar", () => {
     ).toEqual({ files: true });
   });
 
-  it("signs out on request and returns to sign-in", async () => {
+  it("signs out from the account menu and returns to sign-in", async () => {
     const { wrapper, router, fetchMock } = await show({
       "/api/logout": { ok: true },
     });
-    await wrapper.get('[aria-label="退出"]').trigger("click");
+    await wrapper.get('[aria-label="账户菜单"]').trigger("click");
+    await flushPromises();
+    // The menu renders through a portal, so its items live on the document.
+    const item = [...document.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("退出"),
+    );
+    expect(item, "the menu offers sign-out").toBeDefined();
+    await new DOMWrapper(item).trigger("click");
     await flushPromises();
     const logout = fetchMock.mock.calls.find((call) =>
       String(call[0]).includes("/api/logout"),

@@ -1,0 +1,102 @@
+{
+  "title": "Membroj",
+  "add": "Nova membro",
+  "member": "Membro",
+  "role": "Rolo",
+  "status": "Stato",
+  "actions": "Agoj",
+  "disabled": "Malŝaltita",
+  "active": "Ŝaltita",
+  "you": "vi",
+  "enable": "Ŝalti",
+  "disable": "Malŝalti",
+  "makeOwner": "Igi administranto",
+  "makeViewer": "Igi nurlega",
+  "resetPassword": "Reagordi pasvorton",
+  "viewSessions": "Sesioj",
+  "empty": "Neniu membro ankoraŭ.",
+  "create": {
+    "title": "Nova membro",
+    "username": "Uzantnomo",
+    "displayName": "Montrata nomo (nedeviga)",
+    "password": "Unua pasvorto de la membro",
+    "confirm": "Konfirmu la pasvorton",
+    "yourPassword": "Via nuna pasvorto",
+    "submit": "Krei membron",
+    "roleNote": "Nova membro komencas nurlega; la aliro ĝustigas post kreado.",
+    "error": {
+      "password": "La unua pasvorto de la membro",
+      "confirm": "La du pasvortoj ne kongruas.",
+      "your": "Via nuna pasvorto",
+      "required": "Plenigu ĉi tiun kampon."
+    },
+    "passwordHint": "Almenaŭ {min} signoj"
+  },
+  "reset": {
+    "title": "Reagordi la pasvorton de {name}",
+    "newPassword": "Nova pasvorto",
+    "confirm": "Konfirmu la novan pasvorton",
+    "yourPassword": "Via nuna pasvorto",
+    "submit": "Reagordi",
+    "error": {
+      "confirm": "La du pasvortoj ne kongruas.",
+      "your": "Via nuna pasvorto"
+    }
+  },
+  "confirm": {
+    "disableTitle": "Malŝalti {name}?",
+    "disableBody": "Malŝaltita membro ne povas ensaluti, kaj ĝiaj sesioj finiĝas. Ĝiaj agordoj restas; ŝaltu ĝin denove kiam vi volas.",
+    "enableTitle": "Ŝalti {name}?",
+    "enableBody": "Ŝaltita membro povas denove ensaluti.",
+    "ownerTitle": "Igi {name} administranto?",
+    "ownerBody": "Administranto mastrumas ĉiujn membrojn kaj servojn, kaj povas reagordi la pasvorton de iu ajn.",
+    "viewerTitle": "Igi {name} nurlega?",
+    "viewerBody": "Nurlega membro ne plu povas ŝanĝi ion, sed ankoraŭ povas rigardi.",
+    "confirm": "Konfirmi",
+    "cancel": "Nuligi",
+    "yourPassword": "Via nuna pasvorto"
+  },
+  "profile": {
+    "title": "Persona profilo",
+    "displayName": "Montrata nomo",
+    "currentPassword": "Nuna pasvorto",
+    "newPassword": "Nova pasvorto",
+    "confirm": "Konfirmu la novan pasvorton",
+    "saveName": "Konservi la montratan nomon",
+    "savePassword": "Ŝanĝi la pasvorton",
+    "member": "Membro",
+    "note": "Ŝanĝi la pasvorton finas viajn aliajn sesiojn.",
+    "error": {
+      "name": "La montrata nomo ne povas esti malplena kaj havas maksimume 80 signojn.",
+      "confirm": "La du pasvortoj ne kongruas.",
+      "same": "La nova pasvorto estas la sama kiel la nuna.",
+      "your": "Nuna pasvorto"
+    }
+  },
+  "sessions": {
+    "title": "Sesioj",
+    "created": "Ensalutis",
+    "expires": "Finiĝos",
+    "current": "Ĉi tiu sesio",
+    "revoke": "Elsaluti",
+    "revokeOthers": "Elsaluti la aliajn",
+    "empty": "Neniu alia sesio.",
+    "confirm": "Elsaluti",
+    "confirmBody": "Tiu sesio devos denove ensaluti.",
+    "cancel": "Nuligi",
+    "confirmOthersBody": "Ĉiuj tiuj sesioj devos denove ensaluti."
+  },
+  "error": {
+    "reauth_failed": "Via nuna pasvorto estas malĝusta.",
+    "identity_conflict": "Iu ĵus ŝanĝis ĉi tiun membron. Reprovu.",
+    "username_exists": "Tiu uzantnomo jam estas okupita.",
+    "identity_unchanged": "Nenio por ŝanĝi.",
+    "identity_invalid": "Kion vi enigis ne estas valida.",
+    "account_missing": "Ĉi tiu membro ne plu ekzistas.",
+    "invalid_input": "Kontrolu kion vi enigis.",
+    "password_invalid": "La pasvorto estas tro mallonga aŭ ne valida.",
+    "password_blocked": "Tiu pasvorto estas tro kutima aŭ enhavas la uzantnomon.",
+    "forbidden": "Nur administranto povas fari tion.",
+    "yourRequired": "Enigu vian nunan pasvorton."
+  }
+}

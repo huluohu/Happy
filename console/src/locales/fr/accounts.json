@@ -1,0 +1,102 @@
+{
+  "title": "Membres",
+  "add": "Nouveau membre",
+  "member": "Membre",
+  "role": "Rôle",
+  "status": "État",
+  "actions": "Actions",
+  "disabled": "Désactivé",
+  "active": "Actif",
+  "you": "vous",
+  "enable": "Activer",
+  "disable": "Désactiver",
+  "makeOwner": "Promouvoir administrateur",
+  "makeViewer": "Rendre lecture seule",
+  "resetPassword": "Réinitialiser le mot de passe",
+  "viewSessions": "Sessions",
+  "empty": "Aucun membre pour l’instant.",
+  "create": {
+    "title": "Nouveau membre",
+    "username": "Nom d’utilisateur",
+    "displayName": "Nom affiché (facultatif)",
+    "password": "Premier mot de passe du membre",
+    "confirm": "Confirmer le mot de passe",
+    "yourPassword": "Votre mot de passe actuel",
+    "submit": "Créer le membre",
+    "roleNote": "Un nouveau membre commence en lecture seule ; l’accert s’ajuste après la création.",
+    "error": {
+      "password": "Le premier mot de passe du membre",
+      "confirm": "Les deux mots de passe ne correspondent pas.",
+      "your": "Votre mot de passe actuel",
+      "required": "Remplissez ce champ."
+    },
+    "passwordHint": "Au moins {min} caractères"
+  },
+  "reset": {
+    "title": "Réinitialiser le mot de passe de {name}",
+    "newPassword": "Nouveau mot de passe",
+    "confirm": "Confirmer le nouveau mot de passe",
+    "yourPassword": "Votre mot de passe actuel",
+    "submit": "Réinitialiser",
+    "error": {
+      "confirm": "Les deux mots de passe ne correspondent pas.",
+      "your": "Votre mot de passe actuel"
+    }
+  },
+  "confirm": {
+    "disableTitle": "Désactiver {name} ?",
+    "disableBody": "Un membre désactivé ne peut plus se connecter et ses sessions prennent fin. Ses réglages restent en l’état ; réactivez-le quand vous voulez.",
+    "enableTitle": "Activer {name} ?",
+    "enableBody": "Le membre pourra se connecter à nouveau.",
+    "ownerTitle": "Promouvoir {name} administrateur ?",
+    "ownerBody": "Un administrateur gère tous les membres et tous les services, et peut réinitialiser le mot de passe de chacun.",
+    "viewerTitle": "Rendre {name} lecture seule ?",
+    "viewerBody": "Un membre en lecture seule ne peut plus rien modifier, mais peut toujours consulter.",
+    "confirm": "Confirmer",
+    "cancel": "Annuler",
+    "yourPassword": "Votre mot de passe actuel"
+  },
+  "profile": {
+    "title": "Profil personnel",
+    "displayName": "Nom affiché",
+    "currentPassword": "Mot de passe actuel",
+    "newPassword": "Nouveau mot de passe",
+    "confirm": "Confirmer le nouveau mot de passe",
+    "saveName": "Enregistrer le nom affiché",
+    "savePassword": "Changer le mot de passe",
+    "member": "Membre",
+    "note": "Changer le mot de passe met fin à vos autres sessions.",
+    "error": {
+      "name": "Le nom affiché ne peut être vide et compte au plus 80 caractères.",
+      "confirm": "Les deux mots de passe ne correspondent pas.",
+      "same": "Le nouveau mot de passe est identique à l’actuel.",
+      "your": "Mot de passe actuel"
+    }
+  },
+  "sessions": {
+    "title": "Sessions",
+    "created": "Connectée",
+    "expires": "Expire",
+    "current": "Cette session",
+    "revoke": "Déconnecter",
+    "revokeOthers": "Déconnecter les autres",
+    "empty": "Aucune autre session.",
+    "confirm": "Déconnecter",
+    "confirmBody": "Cette session devra se reconnecter.",
+    "cancel": "Annuler",
+    "confirmOthersBody": "Toutes ces sessions devront se reconnecter."
+  },
+  "error": {
+    "reauth_failed": "Votre mot de passe actuel est incorrect.",
+    "identity_conflict": "Ce membre vient d’être modifié par quelqu’un d’autre. Réessayez.",
+    "username_exists": "Ce nom d’utilisateur est déjà pris.",
+    "identity_unchanged": "Rien à modifier.",
+    "identity_invalid": "Ce que vous avez saisi n’est pas valide.",
+    "account_missing": "Ce membre n’existe plus.",
+    "invalid_input": "Vérifiez ce que vous avez saisi.",
+    "password_invalid": "Le mot de passe est trop court ou n’est pas valide.",
+    "password_blocked": "Ce mot de passe est trop courant ou contient le nom d’utilisateur.",
+    "forbidden": "Seul un administrateur peut faire cela.",
+    "yourRequired": "Saisissez votre mot de passe actuel."
+  }
+}

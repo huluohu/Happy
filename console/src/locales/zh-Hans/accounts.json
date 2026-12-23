@@ -1,0 +1,102 @@
+{
+  "title": "成员",
+  "add": "新建成员",
+  "member": "成员",
+  "role": "角色",
+  "status": "状态",
+  "actions": "操作",
+  "disabled": "已停用",
+  "active": "启用中",
+  "you": "你",
+  "enable": "启用",
+  "disable": "停用",
+  "makeOwner": "升为管理员",
+  "makeViewer": "降为只读",
+  "resetPassword": "重置口令",
+  "viewSessions": "会话",
+  "empty": "还没有成员。",
+  "create": {
+    "title": "新建成员",
+    "username": "用户名",
+    "displayName": "显示名称（选填）",
+    "password": "成员的初始口令",
+    "confirm": "确认口令",
+    "yourPassword": "你的当前口令",
+    "submit": "创建成员",
+    "roleNote": "新成员先是只读；权限的调整在创建之后进行。",
+    "error": {
+      "password": "成员的初始口令",
+      "confirm": "两次输入的口令不一致。",
+      "your": "你的当前口令",
+      "required": "请填写这一项。"
+    },
+    "passwordHint": "至少 {min} 个字符"
+  },
+  "reset": {
+    "title": "重置 {name} 的口令",
+    "newPassword": "新口令",
+    "confirm": "确认新口令",
+    "yourPassword": "你的当前口令",
+    "submit": "重置口令",
+    "error": {
+      "confirm": "两次输入的口令不一致。",
+      "your": "你的当前口令"
+    }
+  },
+  "confirm": {
+    "disableTitle": "停用 {name}？",
+    "disableBody": "停用后该成员无法登录，已有会话也会结束。配置保持不变，随时可以再启用。",
+    "enableTitle": "启用 {name}？",
+    "enableBody": "启用后该成员即可再次登录。",
+    "ownerTitle": "把 {name} 升为管理员？",
+    "ownerBody": "管理员可以管理所有成员与全部服务，并重置任何人的口令。",
+    "viewerTitle": "把 {name} 降为只读？",
+    "viewerBody": "只读成员不能再改动任何服务，但仍可查看。",
+    "confirm": "确认",
+    "cancel": "取消",
+    "yourPassword": "你的当前口令"
+  },
+  "profile": {
+    "title": "个人资料",
+    "displayName": "显示名称",
+    "currentPassword": "当前口令",
+    "newPassword": "新口令",
+    "confirm": "确认新口令",
+    "saveName": "保存显示名称",
+    "savePassword": "更改口令",
+    "member": "成员",
+    "note": "更改口令会结束你的其它会话。",
+    "error": {
+      "name": "显示名称不能为空，最多 80 个字符。",
+      "confirm": "两次输入的口令不一致。",
+      "same": "新口令与当前口令相同。",
+      "your": "当前口令"
+    }
+  },
+  "sessions": {
+    "title": "会话",
+    "created": "创建于",
+    "expires": "到期",
+    "current": "当前会话",
+    "revoke": "下线",
+    "revokeOthers": "下线其它会话",
+    "empty": "没有其它会话。",
+    "confirm": "下线",
+    "confirmBody": "该会话需要重新登录。",
+    "cancel": "取消",
+    "confirmOthersBody": "那些会话都要重新登录。"
+  },
+  "error": {
+    "reauth_failed": "你的当前口令不对。",
+    "identity_conflict": "这个成员刚被别人改过，请重试。",
+    "username_exists": "这个用户名已经被占用了。",
+    "identity_unchanged": "没有需要改动的地方。",
+    "identity_invalid": "填写的内容不符合要求。",
+    "account_missing": "这个成员已经不存在了。",
+    "invalid_input": "请检查填写的内容。",
+    "password_invalid": "口令太短或不符合要求。",
+    "password_blocked": "这个口令太常见，或包含了用户名。",
+    "forbidden": "只有管理员能做这件事。",
+    "yourRequired": "请输入你的当前口令。"
+  }
+}

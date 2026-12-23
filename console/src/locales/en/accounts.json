@@ -1,0 +1,102 @@
+{
+  "title": "Members",
+  "add": "New member",
+  "member": "Member",
+  "role": "Role",
+  "status": "Status",
+  "actions": "Actions",
+  "disabled": "Disabled",
+  "active": "Active",
+  "you": "you",
+  "enable": "Enable",
+  "disable": "Disable",
+  "makeOwner": "Make administrator",
+  "makeViewer": "Make read-only",
+  "resetPassword": "Reset password",
+  "viewSessions": "Sessions",
+  "empty": "No members yet.",
+  "create": {
+    "title": "New member",
+    "username": "Username",
+    "displayName": "Display name (optional)",
+    "password": "Member's first password",
+    "confirm": "Confirm password",
+    "yourPassword": "Your current password",
+    "submit": "Create member",
+    "roleNote": "A new member starts read-only; access is adjusted after creation.",
+    "error": {
+      "password": "The member's first password",
+      "confirm": "The two passwords do not match.",
+      "your": "Your current password",
+      "required": "Fill this in."
+    },
+    "passwordHint": "At least {min} characters"
+  },
+  "reset": {
+    "title": "Reset {name}'s password",
+    "newPassword": "New password",
+    "confirm": "Confirm new password",
+    "yourPassword": "Your current password",
+    "submit": "Reset password",
+    "error": {
+      "confirm": "The two passwords do not match.",
+      "your": "Your current password"
+    }
+  },
+  "confirm": {
+    "disableTitle": "Disable {name}?",
+    "disableBody": "A disabled member cannot sign in, and their sessions end. Their settings stay as they are; enable them again any time.",
+    "enableTitle": "Enable {name}?",
+    "enableBody": "An enabled member can sign in again.",
+    "ownerTitle": "Make {name} an administrator?",
+    "ownerBody": "Administrators manage every member and service, and can reset anyone's password.",
+    "viewerTitle": "Make {name} read-only?",
+    "viewerBody": "A read-only member can no longer change anything, but can still look.",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "yourPassword": "Your current password"
+  },
+  "profile": {
+    "title": "Personal profile",
+    "displayName": "Display name",
+    "currentPassword": "Current password",
+    "newPassword": "New password",
+    "confirm": "Confirm new password",
+    "saveName": "Save display name",
+    "savePassword": "Change password",
+    "member": "Member",
+    "note": "Changing the password ends your other sessions.",
+    "error": {
+      "name": "The display name cannot be empty and is at most 80 characters.",
+      "confirm": "The two passwords do not match.",
+      "same": "The new password is the same as the current one.",
+      "your": "Current password"
+    }
+  },
+  "sessions": {
+    "title": "Sessions",
+    "created": "Signed in",
+    "expires": "Expires",
+    "current": "This session",
+    "revoke": "Sign out",
+    "revokeOthers": "Sign out the others",
+    "empty": "No other sessions.",
+    "confirm": "Sign out",
+    "confirmBody": "That session will have to sign in again.",
+    "cancel": "Cancel",
+    "confirmOthersBody": "Those sessions will all have to sign in again."
+  },
+  "error": {
+    "reauth_failed": "Your current password is wrong.",
+    "identity_conflict": "This member was just changed by someone else. Try again.",
+    "username_exists": "That username is already taken.",
+    "identity_unchanged": "There is nothing to change.",
+    "identity_invalid": "What you entered is not valid.",
+    "account_missing": "This member no longer exists.",
+    "invalid_input": "Check what you entered.",
+    "password_invalid": "The password is too short or not valid.",
+    "password_blocked": "That password is too common, or contains the username.",
+    "forbidden": "Only an administrator can do that.",
+    "yourRequired": "Enter your current password."
+  }
+}

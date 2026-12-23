@@ -12,6 +12,7 @@
     "network": "Ne povis atingi Happy. Kontrolu la konekton kaj reprovu.",
     "generic": "Io misfunkciis. Reprovu poste.",
     "rate_limited": "Tro da provoj. Reprovu post minuto.",
+    "busy": "La servilo estas okupata. Reprovu post momento.",
     "login_unavailable": "Ensaluto ne disponeblas nun. Reprovu poste.",
     "unavailable": "Happy ne respondas"
   },
@@ -20,5 +21,10 @@
     "body": "Ĝi ankoraŭ ne transiris de la nuna konzolo, kie ĉio funkcias kiel antaŭe.",
     "link": "Malfermi la nunan konzolon"
   },
-  "loading": "Ŝargado…"
+  "loading": "Ŝargado…",
+  "profileMenu": {
+    "settings": "Agordoj",
+    "profile": "Persona profilo",
+    "menu": "Konto-menuo"
+  }
 }

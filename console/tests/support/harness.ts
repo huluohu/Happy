@@ -20,6 +20,13 @@ export async function routesAt(path: string): Promise<Router> {
       { path: "/setup", name: "setup", component: stub },
       { path: "/recovery", name: "recovery", component: stub },
       { path: "/system/members", name: "members", component: stub },
+      {
+        path: "/system/sessions/:memberId?",
+        name: "member-sessions",
+        component: stub,
+      },
+      { path: "/profile", name: "profile", component: stub },
+      { path: "/system/settings", name: "settings", component: stub },
     ],
   });
   await router.push(path);
@@ -129,8 +136,16 @@ export function serveRoutes(table: Server): ServerMock {
 export type ServerMock = ReturnType<typeof vi.fn> & { table: Server };
 
 /** The body a page sent to a path, or undefined when it sent nothing there. */
-export function sentTo(server: ServerMock, path: string): unknown {
-  const call = server.mock.calls.find(([url]) => String(url).includes(path));
+export function sentTo(
+  server: ServerMock,
+  path: string,
+  method?: string,
+): unknown {
+  const call = server.mock.calls.find(([url, init]) => {
+    if (!String(url).includes(path)) return false;
+    if (method === undefined) return true;
+    return ((init as RequestInit | undefined)?.method ?? "GET") === method;
+  });
   return call
     ? JSON.parse((call[1] as RequestInit | undefined)?.body as string)
     : undefined;

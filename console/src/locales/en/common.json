@@ -12,6 +12,7 @@
     "network": "Happy could not be reached. Check the connection and try again.",
     "generic": "Something went wrong. Try again later.",
     "rate_limited": "Too many attempts. Try again in a minute.",
+    "busy": "The server is busy. Try again in a moment.",
     "login_unavailable": "Sign-in is unavailable right now. Try again later.",
     "unavailable": "Happy did not answer"
   },
@@ -20,5 +21,10 @@
     "body": "It has not moved over from the current console yet, where everything keeps working as before.",
     "link": "Open the current console"
   },
-  "loading": "Loading…"
+  "loading": "Loading…",
+  "profileMenu": {
+    "settings": "Settings",
+    "profile": "Personal profile",
+    "menu": "Account menu"
+  }
 }

@@ -104,7 +104,8 @@ describe("an input", () => {
         h(AppInput, {
           name: "username",
           modelValue: value.value,
-          "onUpdate:modelValue": (next: string) => void (value.value = next),
+          "onUpdate:modelValue": (next: string | number) =>
+            void (value.value = String(next)),
         }),
     });
     await wrapper.get("input").setValue("admin");

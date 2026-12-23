@@ -1,0 +1,25 @@
+{
+  "title": "Agordoj",
+  "instanceName": "Nomo de la instanco",
+  "instanceHint": "Montrata en la flanka strio kaj la ensaluta paĝo, maksimume 40 signoj.",
+  "appearance": "Aspekto",
+  "theme": "Hela aŭ malhela",
+  "brand": "Marko",
+  "themes": {
+    "system": "Sekvi la sistemon",
+    "light": "Hela",
+    "dark": "Malhela"
+  },
+  "brands": {
+    "jize": "Jìzé",
+    "molin": "Mòlín",
+    "cangqiu": "Cāngqiú",
+    "yaolu": "Yáolù"
+  },
+  "language": "Lingvo",
+  "passwordMinLength": "Plej mallonga pasvorto",
+  "passwordHint": "8–128 signoj.",
+  "save": "Konservi",
+  "saved": "Konservita.",
+  "languageNote": "Lingvo elektita de la foliumilo venkas la defaulton ĉi tie."
+}

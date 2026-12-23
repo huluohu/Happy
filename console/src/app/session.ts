@@ -163,6 +163,12 @@ export const useSession = defineStore("session", () => {
     await refresh();
   }
 
+  /** Reads the public settings again, after the instance's own settings changed. */
+  async function reloadSettings(): Promise<void> {
+    const publicValue = await request("/api/settings/public").catch(() => null);
+    settings.value = publicValue === null ? null : parseOrNull(publicValue);
+  }
+
   async function currentProfile(): Promise<Profile | null> {
     try {
       return parseProfile(await request("/api/account/me"));
@@ -198,6 +204,7 @@ export const useSession = defineStore("session", () => {
     passwordMinLength,
     load,
     refresh,
+    reloadSettings,
     ensureIntent,
     opened,
     signOut,
