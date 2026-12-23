@@ -57,15 +57,47 @@ func TestPasswordRoundTripAndRedaction(t *testing.T) {
 
 func TestPasswordExactNormalizedLengthBoundaries(t *testing.T) {
 	p := NewPasswords(allowed)
-	for _, password := range []string{strings.Repeat("x", 15), strings.Repeat("x", 128), strings.Repeat("e\u0301", 15)} {
+	for _, password := range []string{strings.Repeat("x", PasswordMinLength), strings.Repeat("x", 128), strings.Repeat("e\u0301", PasswordMinLength)} {
 		if _, err := p.Hash(password); err != nil {
 			t.Fatal("valid normalized boundary rejected", err)
 		}
 	}
-	for _, password := range []string{strings.Repeat("x", 14), strings.Repeat("x", 129), strings.Repeat("e\u0301", 14), strings.Repeat("e\u0301", 129)} {
+	for _, password := range []string{strings.Repeat("x", PasswordMinLength-1), strings.Repeat("x", 129), strings.Repeat("e\u0301", PasswordMinLength-1), strings.Repeat("e\u0301", 129)} {
 		if _, err := p.Hash(password); err == nil {
 			t.Fatal("invalid normalized boundary accepted")
 		}
+	}
+}
+
+func TestPasswordAdmissionUsesConfiguredMinimum(t *testing.T) {
+	for _, tc := range []struct{ minimum, shortest int }{
+		{0, PasswordMinLength}, {8, 8}, {12, 12}, {16, 16}, {128, 128},
+		{7, PasswordMinLength}, {129, PasswordMinLength}, {-1, PasswordMinLength},
+	} {
+		p := NewPasswords(allowed).WithMinimum(tc.minimum)
+		if _, err := p.Hash(strings.Repeat("k", tc.shortest)); err != nil {
+			t.Fatalf("minimum %d: %d code points rejected: %v", tc.minimum, tc.shortest, err)
+		}
+		short := strings.Repeat("k", tc.shortest-1)
+		if _, err := p.Hash(short); err == nil || err.Error() != "password_invalid" {
+			t.Fatalf("minimum %d: %d code points admitted: %v", tc.minimum, tc.shortest-1, err)
+		}
+		if err := p.ValidateAdmission(short); err == nil || err.Error() != "password_invalid" {
+			t.Fatalf("minimum %d: admission check disagreed with Hash: %v", tc.minimum, err)
+		}
+	}
+	original := NewPasswords(allowed)
+	raised := original.WithMinimum(32)
+	if _, err := original.Hash(strings.Repeat("k", 12)); err != nil {
+		t.Fatal("WithMinimum changed the receiver", err)
+	}
+	v, err := raised.Hash(strings.Repeat("k", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A verifier that exists keeps working when the minimum is raised later.
+	if ok, err := NewPasswords(allowed).WithMinimum(64).Verify(strings.Repeat("k", 32), v); err != nil || !ok {
+		t.Fatal("a later minimum broke an existing verifier", err)
 	}
 }
 
@@ -186,7 +218,7 @@ func TestPasswordAdmissionMatchesHashPolicy(t *testing.T) {
 	}{
 		{"valid", "  cafe\u0301 synthetic password  ", "", allowed},
 		{"short", "short", "password_invalid", allowed},
-		{"normalized-short", strings.Repeat("e\u0301", 14), "password_invalid", allowed},
+		{"normalized-short", strings.Repeat("e\u0301", PasswordMinLength-1), "password_invalid", allowed},
 		{"normalized-max", strings.Repeat("e\u0301", 128), "", allowed},
 		{"too-long", strings.Repeat("x", 129), "password_invalid", allowed},
 		{"byte-bound", strings.Repeat("x", 1025), "password_invalid", allowed},

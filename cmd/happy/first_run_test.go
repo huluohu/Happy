@@ -21,6 +21,7 @@ import (
 
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/firstrun"
+	"happy.local/happy/internal/identity"
 	"happy.local/happy/internal/server"
 )
 
@@ -34,7 +35,7 @@ func firstRunFixture(t *testing.T) (data, policyPath, code string) {
 	if e := os.Mkdir(data, 0700); e != nil {
 		t.Fatal(e)
 	}
-	policy, e := firstrun.BaselinePolicy()
+	policy, e := identity.BuiltinPolicyDocument()
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -510,7 +511,7 @@ func TestFirstRunContainerProcessServesSetupThenExitsForRestart(t *testing.T) {
 	if e := os.Mkdir(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
-	policy, e := firstrun.BaselinePolicy()
+	policy, e := identity.BuiltinPolicyDocument()
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -582,7 +583,7 @@ func TestContainerStartWithoutASetupCodeNeverEntersSetup(t *testing.T) {
 	if e := os.Mkdir(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
-	policy, e := firstrun.BaselinePolicy()
+	policy, e := identity.BuiltinPolicyDocument()
 	if e != nil {
 		t.Fatal(e)
 	}

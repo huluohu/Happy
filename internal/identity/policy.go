@@ -22,6 +22,7 @@ type PasswordPolicy struct{ data *passwordPolicyData }
 type passwordPolicyData struct {
 	info    PasswordPolicyInfo
 	entries map[string]bool
+	minimum int
 }
 type PasswordPolicyInfo struct {
 	Fingerprint string `json:"fingerprint"`
@@ -43,6 +44,14 @@ func (p *PasswordPolicy) EntryCount() int {
 		return 0
 	}
 	return len(p.data.entries)
+}
+
+// MinimumLength reports the shortest password the policy admits.
+func (p *PasswordPolicy) MinimumLength() int {
+	if p == nil || p.data == nil || p.data.minimum == 0 {
+		return PasswordMinLength
+	}
+	return p.data.minimum
 }
 
 func policyLabel(value string) bool {
@@ -76,7 +85,7 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 		if !ok {
 			return invalid()
 		}
-		if key != "version" && key != "source" && key != "license" && key != "entries" {
+		if key != "version" && key != "source" && key != "license" && key != "entries" && key != "minLength" {
 			return invalid()
 		}
 		if _, found := fields[key]; found {
@@ -88,17 +97,20 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 		}
 		fields[key] = value
 	}
-	if token, e = d.Token(); e != nil || token != json.Delim('}') || len(fields) != 4 {
+	if token, e = d.Token(); e != nil || token != json.Delim('}') || len(fields) < 4 || len(fields) > 5 {
 		return invalid()
 	}
 	var extra any
 	if d.Decode(&extra) != io.EOF {
 		return invalid()
 	}
-	var version int
+	var version, minimum int
 	var source, license string
 	var values []string
 	if json.Unmarshal(fields["version"], &version) != nil || version != 1 || json.Unmarshal(fields["source"], &source) != nil || !policyLabel(source) || json.Unmarshal(fields["license"], &license) != nil || !policyLabel(license) || json.Unmarshal(fields["entries"], &values) != nil || len(values) == 0 || len(values) > 50000 {
+		return invalid()
+	}
+	if raw, found := fields["minLength"]; found && (json.Unmarshal(raw, &minimum) != nil || minimum < passwordMinLengthFloor || minimum > PasswordMaxLength) {
 		return invalid()
 	}
 	entries := make(map[string]bool, len(values))
@@ -107,7 +119,7 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 			return invalid()
 		}
 		normalized := norm.NFC.String(v)
-		if utf8.RuneCountInString(normalized) < 1 || utf8.RuneCountInString(normalized) > 128 || entries[normalized] {
+		if utf8.RuneCountInString(normalized) < 1 || utf8.RuneCountInString(normalized) > PasswordMaxLength || entries[normalized] {
 			return invalid()
 		}
 		entries[normalized] = true
@@ -118,9 +130,10 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 		Version         int
 		Source, License string
 		Entries         []string
-	}{1, source, license, values})
+		MinLength       int `json:",omitempty"`
+	}{1, source, license, values, minimum})
 	digest := sha256.Sum256(canonical)
-	return &PasswordPolicy{data: &passwordPolicyData{info: PasswordPolicyInfo{Fingerprint: hex.EncodeToString(digest[:]), Source: source, License: license}, entries: entries}}, nil
+	return &PasswordPolicy{data: &passwordPolicyData{info: PasswordPolicyInfo{Fingerprint: hex.EncodeToString(digest[:]), Source: source, License: license}, entries: entries, minimum: minimum}}, nil
 }
 func (p *PasswordPolicy) PasswordsFor(username, displayName string) *Passwords {
 	if p == nil || p.data == nil {
@@ -138,7 +151,7 @@ func (p *PasswordPolicy) PasswordsFor(username, displayName string) *Passwords {
 			}
 		}
 		return false, nil
-	})
+	}).WithMinimum(p.data.minimum)
 }
 
 // MarshalPrivate is ONLY for private persistence/short-lived sealed handoff.

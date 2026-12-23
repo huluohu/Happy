@@ -59,6 +59,46 @@ func TestLocalPolicyStrictBoundsAndCanonicalFingerprint(t *testing.T) {
 		t.Fatal("oversized policy admitted")
 	}
 }
+func TestPolicyOptionalMinimumLength(t *testing.T) {
+	base := `{"version":1,"source":"project synthetic fixtures only","license":"CC0 test data","entries":["synthetic blocked passphrase"]`
+	for _, tc := range []struct {
+		field string
+		want  int
+	}{
+		{``, PasswordMinLength}, {`,"minLength":8`, 8}, {`,"minLength":16`, 16}, {`,"minLength":128`, 128},
+	} {
+		policy, e := ParsePasswordPolicy([]byte(base + tc.field + `}`))
+		if e != nil || policy.MinimumLength() != tc.want {
+			t.Fatalf("%s: %v, %d", tc.field, e, policy.MinimumLength())
+		}
+		passwords := policy.PasswordsFor("synthetic-user", "Synthetic Name")
+		if e = passwords.ValidateAdmission(strings.Repeat("k", tc.want)); e != nil {
+			t.Fatalf("%s: %d code points rejected: %v", tc.field, tc.want, e)
+		}
+		if e = passwords.ValidateAdmission(strings.Repeat("k", tc.want-1)); e == nil || e.Error() != "password_invalid" {
+			t.Fatalf("%s: %d code points admitted: %v", tc.field, tc.want-1, e)
+		}
+		if tc.want <= 28 {
+			if _, e = passwords.Hash("synthetic blocked passphrase"); e == nil || e.Error() != "password_blocked" {
+				t.Fatalf("%s: listed password admitted: %v", tc.field, e)
+			}
+		}
+	}
+	raised, _ := ParsePasswordPolicy([]byte(base + `,"minLength":16}`))
+	reordered, e := ParsePasswordPolicy([]byte(`{"minLength":16,"version":1,"source":"project synthetic fixtures only","license":"CC0 test data","entries":["synthetic blocked passphrase"]}`))
+	if e != nil || raised.Info().Fingerprint != reordered.Info().Fingerprint {
+		t.Fatal("key order changed the policy identity", e)
+	}
+	defaults, _ := ParsePasswordPolicy([]byte(base + `}`))
+	if raised.Info().Fingerprint == defaults.Info().Fingerprint {
+		t.Fatal("a different minimum kept the policy identity")
+	}
+	for _, field := range []string{`,"minLength":7`, `,"minLength":129`, `,"minLength":0`, `,"minLength":-8`, `,"minLength":12.5`, `,"minLength":12.0`, `,"minLength":1.2e1`, `,"minLength":"12"`, `,"minLength":true`, `,"minLength":null`, `,"minLength":16,"minLength":16`, `,"MinimumLength":16`} {
+		if _, e = ParsePasswordPolicy([]byte(base + field + `}`)); e == nil || e.Error() != "password_policy_unavailable" {
+			t.Fatalf("%s admitted: %v", field, e)
+		}
+	}
+}
 func TestPrivateVerifierHandoffHasNoGenericEncoding(t *testing.T) {
 	v, e := NewPasswords(func(string) (bool, error) { return false, nil }).Hash("synthetic verifier handoff")
 	if e != nil {

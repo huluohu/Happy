@@ -1,27 +1,46 @@
-package firstrun
+package identity
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
 const (
-	BaselinePolicySource  = "Happy built-in first-run baseline: project-authored common weak passwords"
-	BaselinePolicyLicense = "Authored by the Happy project; no third-party dataset"
+	BuiltinPolicySource  = "Happy built-in baseline: project-authored common weak passwords"
+	BuiltinPolicyLicense = "Authored by the Happy project; no third-party dataset"
 
-	// Admission already refuses anything shorter than this, so the baseline
-	// only needs entries that could otherwise be chosen.
-	baselineMinimumLength = 15
-	baselineMaximumLength = 128
+	// The shortest minimum an operator can pick is passwordMinLengthFloor, so
+	// the baseline needs every entry that could otherwise be chosen.
+	baselineMinimumLength = passwordMinLengthFloor
+	baselineMaximumLength = PasswordMaxLength
 )
 
-// BaselinePolicy returns the password policy a fresh container starts with.
-// It is a small project-authored list, not a certified compromised-password
-// dataset. The policy file in the application directory can be replaced with
-// an approved one at any time.
-func BaselinePolicy() ([]byte, error) {
+// BuiltinPolicy is the weak-password baseline every installation has without
+// supplying a file. It is a small project-authored list, not a certified
+// compromised-password dataset; -password-policy replaces it with an
+// approved one.
+func BuiltinPolicy() (*PasswordPolicy, error) { return builtinPolicy() }
+
+var builtinPolicy = sync.OnceValues(func() (*PasswordPolicy, error) {
+	raw, err := builtinPolicyDocument()
+	if err != nil {
+		return nil, err
+	}
+	return ParsePasswordPolicy(raw)
+})
+
+// BuiltinPolicyDocument returns the baseline in policy-file form, for an
+// operator who wants to extend it with entries of their own.
+func BuiltinPolicyDocument() ([]byte, error) {
+	raw, err := builtinPolicyDocument()
+	return bytes.Clone(raw), err
+}
+
+var builtinPolicyDocument = sync.OnceValues(func() ([]byte, error) {
 	entries := map[string]bool{}
 	admit := func(values ...string) {
 		for _, value := range values {
@@ -55,6 +74,7 @@ func BaselinePolicy() ([]byte, error) {
 		}
 	}
 	for _, short := range baselineShortPasswords {
+		spelled(short)
 		for length := baselineMinimumLength; length <= 24; length++ {
 			spelled(repeatTo(short, length))
 			// PasswordPassword: every repeated word capitalized on its own.
@@ -71,7 +91,8 @@ func BaselinePolicy() ([]byte, error) {
 				spelled(short + repeatTo(run, length))
 			}
 		}
-		for _, suffix := range []string{"!!!!!!!!", "@gmail.com", "123456!@#", "@2024", "#2025", "!!!!"} {
+		// dragon12345678: a short password stretched to a minimum length.
+		for _, suffix := range baselineSuffixes {
 			spelled(short + suffix)
 		}
 	}
@@ -86,8 +107,8 @@ func BaselinePolicy() ([]byte, error) {
 		Source  string   `json:"source"`
 		License string   `json:"license"`
 		Entries []string `json:"entries"`
-	}{1, BaselinePolicySource, BaselinePolicyLicense, list})
-}
+	}{1, BuiltinPolicySource, BuiltinPolicyLicense, list})
+})
 
 // repeatTo types a pattern over and over until it reaches the wanted length.
 func repeatTo(pattern string, length int) string {

@@ -21,7 +21,18 @@ import (
 // Enrollment supplies common/compromised and account-specific context checks.
 type Blocklist func(normalizedPassword string) (blocked bool, err error)
 
-type Passwords struct{ blocklist Blocklist }
+// New passwords are up to PasswordMaxLength code points long. PasswordMinLength
+// is admitted unless a policy sets a longer minimum.
+const (
+	passwordMinLengthFloor = 8
+	PasswordMinLength      = 12
+	PasswordMaxLength      = 128
+)
+
+type Passwords struct {
+	blocklist Blocklist
+	minimum   int
+}
 
 // Verifier has no exported material accessor or JSON fields. Private identity
 // persistence will explicitly encode it; public projections must omit it.
@@ -50,13 +61,29 @@ var passwordBudget = make(chan struct{}, 2)
 
 func NewPasswords(blocklist Blocklist) *Passwords { return &Passwords{blocklist: blocklist} }
 
-func normalized(password string, admission bool) (string, error) {
+// WithMinimum returns a copy that admits passwords of at least minimum code
+// points. A value outside 8 to PasswordMaxLength keeps the default.
+func (p *Passwords) WithMinimum(minimum int) *Passwords {
+	if minimum < passwordMinLengthFloor || minimum > PasswordMaxLength {
+		minimum = PasswordMinLength
+	}
+	return &Passwords{blocklist: p.blocklist, minimum: minimum}
+}
+
+func (p *Passwords) shortest() int {
+	if p == nil || p.minimum == 0 {
+		return PasswordMinLength
+	}
+	return p.minimum
+}
+
+func normalized(password string, admission bool, minimum int) (string, error) {
 	if len(password) > 1024 || !utf8.ValidString(password) {
 		return "", errors.New("password_invalid")
 	}
 	value := norm.NFC.String(password)
 	length := utf8.RuneCountInString(value)
-	if length > 128 || length < 1 || (admission && length < 15) {
+	if length > PasswordMaxLength || length < 1 || (admission && length < minimum) {
 		return "", errors.New("password_invalid")
 	}
 	return value, nil
@@ -74,7 +101,7 @@ func acquire() error {
 // ValidateAdmission applies Hash's normalization and configured policy without
 // acquiring a derivation slot or creating verifier material.
 func (p *Passwords) ValidateAdmission(password string) error {
-	value, err := normalized(password, true)
+	value, err := normalized(password, true, p.shortest())
 	if err != nil {
 		return err
 	}
@@ -94,7 +121,7 @@ func (p *Passwords) validatePolicy(value string) error {
 	return nil
 }
 func (p *Passwords) Hash(password string) (Verifier, error) {
-	value, err := normalized(password, true)
+	value, err := normalized(password, true, p.shortest())
 	if err != nil {
 		return Verifier{}, err
 	}
@@ -127,7 +154,7 @@ func (*Passwords) Verify(password string, verifier Verifier) (bool, error) {
 		return false, err
 	}
 	defer clear(expected)
-	value, err := normalized(password, false)
+	value, err := normalized(password, false, PasswordMinLength)
 	if err != nil {
 		return false, err
 	}

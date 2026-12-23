@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"happy.local/happy/internal/identity"
 	"happy.local/happy/internal/managementorigin"
 )
 
@@ -136,7 +137,7 @@ func createFirstRun(o InitOptions) (Result, error) {
 	if e != nil {
 		return Result{}, e
 	}
-	policy, e := BaselinePolicy()
+	policy, e := identity.BuiltinPolicyDocument()
 	if e != nil {
 		return Result{}, e
 	}

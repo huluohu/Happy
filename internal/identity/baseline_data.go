@@ -1,7 +1,7 @@
-package firstrun
+package identity
 
-// baselineShortPasswords are widely published weak passwords. New passwords
-// need at least 15 code points, so they only matter once repeated or extended.
+// baselineShortPasswords are widely published weak passwords. Many are shorter
+// than any minimum, so they are also blocked once repeated or extended.
 var baselineShortPasswords = []string{
 	"123456", "password", "12345678", "qwerty", "123456789", "12345", "1234", "111111", "1234567",
 	"dragon", "123123", "baseball", "abc123", "football", "monkey", "letmein", "shadow", "master",
@@ -19,6 +19,7 @@ var baselineShortPasswords = []string{
 	"alice", "bob", "12345a", "a123456", "a123456789", "aa123456", "aa123456789", "qq123456",
 	"qq123456789", "abc123456", "abc123456789", "woaini1314", "woaini520", "520520", "1314520",
 	"1qaz2wsx", "qweasdzxc", "qwe123", "zxcvbnm123", "asdfghjkl", "147258369", "159357456",
+	"abcd1234", "asdf1234", "123456abc",
 }
 
 // baselineRepeats are patterns people extend by typing them over and over.
@@ -28,8 +29,8 @@ var baselineRepeats = []string{
 	"!@#$%^&*()", "qazwsx", "1qaz2wsx", "abcdef", "abcabc", "abcdefg", "asdfjkl;",
 }
 
-// baselineWalks are keyboard patterns; every prefix of 15 code points or more
-// is admitted in lower, capitalized and upper case.
+// baselineWalks are keyboard patterns; every prefix of baselineMinimumLength
+// code points or more is admitted in lower, capitalized and upper case.
 var baselineWalks = []string{
 	"qwertyuiopasdfghjklzxcvbnm", "asdfghjklqwertyuiopzxcvbnm", "zxcvbnmasdfghjklqwertyuiop",
 	"mnbvcxzasdfghjklpoiuytrewq", "poiuytrewqasdfghjklmnbvcxz", "lkjhgfdsapoiuytrewqmnbvcxz",
@@ -48,7 +49,7 @@ var baselineSuffixes = []string{
 // baselineLongPasswords are weak passwords that are already long enough.
 var baselineLongPasswords = []string{
 	"thisisapassword", "thisismypassword", "mypassword12345", "password1234567", "password1234567",
-	"password12345678", "password!@#$%^1", "passw0rd!@#$%^1", "changeme1234567", "temporarypassword",
+	"abcd123456", "abc123456", "password12345678", "password!@#$%^1", "passw0rd!@#$%^1", "changeme1234567", "temporarypassword",
 	"administrator12", "administrador12", "qwertyuiop12345", "qwertyuiop!@#$%", "asdfghjkl123456",
 	"ilovemywife1234", "ilovemyhusband1", "iloveyoubaby123", "iloveyousomuch1", "loveyouforever1",
 	"helloworld12345", "helloworld1234!", "helloworld!@#$%", "welcometoourhome", "welcomeback1234",
