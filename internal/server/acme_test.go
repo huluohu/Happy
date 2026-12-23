@@ -128,7 +128,7 @@ func acmeHTTPSFixture(t *testing.T, wraps ...func(http.Handler) http.Handler) *a
 	}
 	t.Cleanup(cap.Close)
 	ts := httptest.NewUnstartedServer(nil)
-	s, e := NewWithOriginAndACME(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil, []*core.ACMEInstallation{cap})
+	s, e := NewWithOriginAndACME(base.gateway, "https://"+ts.Listener.Addr().String(), nil, []*core.ACMEInstallation{cap})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -245,12 +245,12 @@ func TestACMEHTTPClosedInputTransportAndOtherIdentity(t *testing.T) {
 func TestACMEHTTPConstructorRejectsEmptyDuplicateClosedCapability(t *testing.T) {
 	f := acmeHTTPSFixture(t)
 	for _, caps := range [][]*core.ACMEInstallation{{nil}, {f.cap, f.cap}, {new(core.ACMEInstallation)}} {
-		if _, e := NewWithOriginAndACME(f.s.gateway, "unused", f.ts.URL, nil, caps); e == nil {
+		if _, e := NewWithOriginAndACME(f.s.gateway, f.ts.URL, nil, caps); e == nil {
 			t.Fatal("invalid native injection")
 		}
 	}
 	f.cap.Close()
-	if _, e := NewWithOriginAndACME(f.s.gateway, "unused", f.ts.URL, nil, []*core.ACMEInstallation{f.cap}); e == nil {
+	if _, e := NewWithOriginAndACME(f.s.gateway, f.ts.URL, nil, []*core.ACMEInstallation{f.cap}); e == nil {
 		t.Fatal("closed native capability")
 	}
 }

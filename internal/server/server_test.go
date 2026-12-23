@@ -10,15 +10,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
+// setup is an instance nobody has signed in to yet.
 func setup(t *testing.T) *Server {
 	g, e := core.Open(filepath.Join(t.TempDir(), "state.json"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "secret-local-token", "127.0.0.1:16666", nil)
+	return New(g, "127.0.0.1:16666", nil)
 }
 func request(s *Server, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://127.0.0.1:16666"+path, strings.NewReader(body))
@@ -31,24 +33,26 @@ func request(s *Server, method, path, body string, cookie *http.Cookie) *httptes
 	s.ServeHTTP(w, r)
 	return w
 }
+
+// login opens an owner session the way a browser holds one after signing in.
+// The HTTP login itself is exercised with an enrolled fixture in the login tests.
 func login(t *testing.T, s *Server) *http.Cookie {
 	t.Helper()
-	mode := request(s, "GET", "/api/auth/mode", "", nil)
-	if mode.Code != 200 || len(mode.Result().Cookies()) == 0 {
-		t.Fatal("missing login intent")
+	id, e := newSessionToken()
+	if e != nil {
+		t.Fatal(e)
 	}
-	w := request(s, "POST", "/api/login", `{"token":"secret-local-token"}`, mode.Result().Cookies()[0])
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	return w.Result().Cookies()[0]
+	s.mu.Lock()
+	s.sessions[id] = session{principal: core.Principal{Actor: "local-owner", Session: id, Role: "owner"}, expires: time.Now().Add(30 * time.Minute)}
+	s.mu.Unlock()
+	return &http.Cookie{Name: core.ManagementCookieName, Value: id}
 }
 func TestAuthOriginHostAndStrictInput(t *testing.T) {
 	s := setup(t)
 	if w := request(s, "GET", "/api/state", "", nil); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
-	if w := request(s, "POST", "/api/login", `{"token":"wrong"}`, nil); w.Code != 401 {
+	if w := request(s, "POST", "/api/login", `{"username":"owner","password":"wrong"}`, nil); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
 	cookie := login(t, s)

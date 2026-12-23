@@ -89,7 +89,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	host := &http.Server{Addr: "127.0.0.1:16677", Handler: server.New(g, "synthetic-guide-bootstrap-fixture-only-2026", "127.0.0.1:16677", assets), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second}
+	host := &http.Server{Addr: "127.0.0.1:16677", Handler: server.New(g, "127.0.0.1:16677", assets), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	go func() {

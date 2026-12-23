@@ -175,7 +175,7 @@ func (s *Server) servePasskey(w http.ResponseWriter, r *http.Request) {
 			problem(w, 401, "unauthorized")
 			return
 		}
-		if !s.reserveLoginAttempt(loginInput{kind: "local-account", username: "passkey:" + v.Username}, r.RemoteAddr) {
+		if !s.reserveLoginAttempt(loginInput{username: "passkey:" + v.Username}, r.RemoteAddr) {
 			problem(w, 429, "rate_limited")
 			return
 		}
@@ -269,7 +269,7 @@ func (s *Server) servePasskey(w http.ResponseWriter, r *http.Request) {
 		if !decodePasskey(w, r, &v) {
 			return
 		}
-		if !s.reserveLoginAttempt(loginInput{kind: "local-account", username: "passkey-reauth:" + s.ownerStamp(p)}, r.RemoteAddr) {
+		if !s.reserveLoginAttempt(loginInput{username: "passkey-reauth:" + s.ownerStamp(p)}, r.RemoteAddr) {
 			problem(w, 429, "rate_limited")
 			return
 		}
@@ -311,7 +311,7 @@ func (s *Server) servePasskey(w http.ResponseWriter, r *http.Request) {
 		if !decodePasskey(w, r, &v) {
 			return
 		}
-		if !s.reserveLoginAttempt(loginInput{kind: "local-account", username: "passkey-reauth:" + s.ownerStamp(p)}, r.RemoteAddr) {
+		if !s.reserveLoginAttempt(loginInput{username: "passkey-reauth:" + s.ownerStamp(p)}, r.RemoteAddr) {
 			problem(w, 429, "rate_limited")
 			return
 		}

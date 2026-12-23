@@ -113,7 +113,7 @@ func newSavedSMBWireOwner(t *testing.T) *savedSMBWireOwner {
 	ts := httptest.NewUnstartedServer(nil)
 	t.Cleanup(func() { ts.Close() })
 	origin := "https://" + ts.Listener.Addr().String()
-	h, err := server.NewWithOrigin(g, "unused", origin, nil)
+	h, err := server.NewWithOrigin(g, origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

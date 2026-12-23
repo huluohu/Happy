@@ -57,7 +57,7 @@ func (m *smbSetupHTTPFixture) SMBSetupMigrateDedicated(_ context.Context, p core
 func TestSMBSetupNonStartingOwnerHTTPS(t *testing.T) {
 	base := enrolledFixture(t, identity.Account{Username: "limited-owner", DisplayName: "Scoped", Role: "owner", Scoped: true, ServiceNames: []string{"demo"}})
 	ts := httptest.NewUnstartedServer(nil)
-	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,7 @@ import (
 func TestWAFHTTPSOwnerReloadAndRollbackLeavesSiblingLive(t *testing.T) {
 	base := enrolledFixture(t)
 	control := httptest.NewUnstartedServer(nil)
-	management, err := NewWithOrigin(base.gateway, "unused-test-token", "https://"+control.Listener.Addr().String(), nil)
+	management, err := NewWithOrigin(base.gateway, "https://"+control.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

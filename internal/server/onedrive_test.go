@@ -19,7 +19,7 @@ import (
 
 func TestOneDriveReadOnlyRouteRequiresRealTLSAndManagementLogin(t *testing.T) {
 	old := setup(t)
-	s, e := NewWithOrigin(old.gateway, "secret-local-token", "https://manage.test:16666", nil)
+	s, e := NewWithOrigin(old.gateway, "https://manage.test:16666", nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -146,7 +146,7 @@ func TestOneDriveEnrolledManagementJourney(t *testing.T) {
 		t.Fatal(e)
 	}
 	newServer := func() *Server {
-		s, e := NewWithOrigin(base.gateway, "", origin, nil)
+		s, e := NewWithOrigin(base.gateway, origin, nil)
 		if e != nil {
 			t.Fatal(e)
 		}

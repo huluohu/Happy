@@ -413,7 +413,7 @@ func testBaiduOwnedColdHTTPFreshGrant(t *testing.T, disconnect bool, library *ba
 		callback := "http://" + port.Addr().String() + "/baidu/callback"
 		t.Cleanup(func() { _ = port.Close() })
 		callbacks.Store(callback)
-		g, err := NewWithOrigin(gateway, "owned-unused-bootstrap", origin, nil)
+		g, err := NewWithOrigin(gateway, origin, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

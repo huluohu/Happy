@@ -85,7 +85,7 @@ func testManagedFRPDashboardOwnerBrowser(t *testing.T, frps, frpc string, digest
 		t.Fatal(err)
 	}
 	origin := "https://" + address
-	s, err := server.NewWithOrigin(g, "", origin, assets)
+	s, err := server.NewWithOrigin(g, origin, assets)
 	if err != nil {
 		t.Fatal(err)
 	}

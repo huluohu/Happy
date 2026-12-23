@@ -58,7 +58,7 @@ func TestOfficial115StoppedReceiptColdHTTPS(t *testing.T) {
 		}
 		h := httptest.NewUnstartedServer(nil)
 		origin := "https://" + h.Listener.Addr().String()
-		s, err := NewWithOrigin(g, "owned-unused-bootstrap", origin, nil)
+		s, err := NewWithOrigin(g, origin, nil)
 		if err != nil {
 			h.Close()
 			g.Close()

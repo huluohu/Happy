@@ -39,7 +39,7 @@ func fileManagementServerOptions(t *testing.T, wrap func(http.Handler) http.Hand
 	t.Helper()
 	base, _ := wolHTTPServer(t)
 	ts := httptest.NewUnstartedServer(nil)
-	s := New(base.gateway, "secret-local-token", ts.Listener.Addr().String(), nil)
+	s := New(base.gateway, ts.Listener.Addr().String(), nil)
 	var handler http.Handler = s
 	if wrap != nil {
 		handler = wrap(handler)

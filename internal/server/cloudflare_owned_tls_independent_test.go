@@ -60,7 +60,7 @@ func TestIndependentOwnedTLSCloudflareAuthorityAndReceipt(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			s := New(g, "synthetic-unused-bootstrap", listener.Addr().String(), nil)
+			s := New(g, listener.Addr().String(), nil)
 			hs := &http.Server{Handler: s, ReadHeaderTimeout: time.Second}
 			serveDone := make(chan struct{})
 			go func() { defer close(serveDone); _ = hs.Serve(listener) }()
@@ -312,7 +312,7 @@ func TestIndependentOwnedTLSCloudflareAuthorityAndReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 				fresh := httptest.NewUnstartedServer(nil)
-				fresh.Config.Handler = New(reopened, "synthetic-unused-bootstrap", fresh.Listener.Addr().String(), nil)
+				fresh.Config.Handler = New(reopened, fresh.Listener.Addr().String(), nil)
 				fresh.Start()
 				defer fresh.Close()
 				freshJar, _ := cookiejar.New(nil)

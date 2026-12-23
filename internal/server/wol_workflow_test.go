@@ -89,7 +89,7 @@ func wolHTTPServer(t *testing.T) (*Server, *wolHTTPFixture) {
 			}
 		})
 	})
-	return New(g, "secret-local-token", "127.0.0.1:16666", nil), f
+	return New(g, "127.0.0.1:16666", nil), f
 }
 
 const wolHTTPConfig = `{"kind":"wol","name":"sleeping-device","enabled":true,"wol":{"mac":"02:11:22:33:44:55","interfaceName":"fixture0","sourceIPv4":"192.168.44.2","subnetCIDR":"192.168.44.0/24","mode":"unicast","destinationIPv4":"192.168.44.3","port":9}}`

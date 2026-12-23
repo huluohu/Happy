@@ -127,7 +127,7 @@ func deviceHTTPSFixtureAccountsReview(t *testing.T, enabled []bool, accounts ...
 	}
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	origin := "https://localhost:" + port
-	s, e := NewWithOrigin(old.gateway, "unused-bootstrap", origin, nil)
+	s, e := NewWithOrigin(old.gateway, origin, nil)
 	if e != nil {
 		t.Fatal(e)
 	}

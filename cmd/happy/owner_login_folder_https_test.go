@@ -118,7 +118,7 @@ func TestOwnerLoginReadsExactOriginalFileOverOwnedHappyHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	origin := "https://localhost:" + port
-	handler, err := server.NewWithOrigin(gateway, "only fixture bootstrap unused", origin, nil)
+	handler, err := server.NewWithOrigin(gateway, origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -32,7 +32,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	actual := server.New(g, "happy-public-synthetic-browser-test-only-2026", "127.0.0.1:16668", assets)
+	actual := server.New(g, "127.0.0.1:16668", assets)
 	modeFile := filepath.Join(*data, "mode")
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		modeBytes, _ := os.ReadFile(modeFile)

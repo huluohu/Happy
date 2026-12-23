@@ -219,7 +219,7 @@ func TestWOLBrowserFixture(t *testing.T) {
 	if _, e = g.Execute(p, plan.ID, "fixture-passive-legacy"); e != nil {
 		t.Fatal(e)
 	}
-	actual := New(g, "unused-synthetic-bootstrap", management.Addr().String(), os.DirFS(assets))
+	actual := New(g, management.Addr().String(), os.DirFS(assets))
 	var mu sync.Mutex
 	events := []map[string]any{}
 	mode := ""

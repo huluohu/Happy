@@ -18,7 +18,7 @@ import (
 func TestSMBRetirementOwnerReviewAndLocalReceipt(t *testing.T) {
 	base := enrolledFixture(t, identity.Account{Username: "another-owner", DisplayName: "Other", Role: "owner"}, identity.Account{Username: "limited-owner", DisplayName: "Scoped", Role: "owner", Scoped: true, ServiceNames: []string{"demo"}})
 	ts := httptest.NewUnstartedServer(nil)
-	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestSMBDataFreezeOwnerAndOperationBinding(t *testing.T) {
 		t.Run(fmt.Sprintf("configured-%t", enabled), func(t *testing.T) {
 			base := enrolledFixture(t, identity.Account{Username: "second-owner", DisplayName: "Second", Role: "owner"}, identity.Account{Username: "limited-owner", DisplayName: "Scoped", Role: "owner", Scoped: true, ServiceNames: []string{"demo"}})
 			ts := httptest.NewUnstartedServer(nil)
-			s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+			s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +204,7 @@ func TestSMBDataFreezeOwnerAndOperationBinding(t *testing.T) {
 func TestSMBSharedTransportOnlyAllowsDataFreeze(t *testing.T) {
 	base := enrolledFixture(t)
 	ts := httptest.NewUnstartedServer(nil)
-	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestSMBSharedTransportOnlyAllowsDataFreeze(t *testing.T) {
 func TestSMBExplicitDedicatedDisconnectAfterPause(t *testing.T) {
 	base := enrolledFixture(t, identity.Account{Username: "second-owner", DisplayName: "Second", Role: "owner"})
 	ts := httptest.NewUnstartedServer(nil)
-	s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestSMBQueuedOwnerConfirmationRequiresLiveSession(t *testing.T) {
 		t.Run(operation.name, func(t *testing.T) {
 			base := enrolledFixture(t)
 			ts := httptest.NewUnstartedServer(nil)
-			s, err := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+			s, err := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

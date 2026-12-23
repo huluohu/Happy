@@ -196,7 +196,7 @@ func TestDockerQualifiedContainerPolicyOwnedTLSOwnerLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	ts.Listener = &managementListener{Listener: ts.Listener, allow: allow}
-	h, e := server.NewWithOrigin(g, "unused", origin, nil)
+	h, e := server.NewWithOrigin(g, origin, nil)
 	if e != nil {
 		t.Fatal(e)
 	}

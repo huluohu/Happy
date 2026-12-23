@@ -31,7 +31,7 @@ func newNamedHTTPAttestedServer(t *testing.T) *server.Server {
 func newNamedHTTPAttestedServerAt(t *testing.T, origin string) *server.Server {
 	t.Helper()
 	g := newOwnedFRPHTTPFixtureGateway(t)
-	s, e := server.NewWithOrigin(g, "unused", origin, nil)
+	s, e := server.NewWithOrigin(g, origin, nil)
 	if e != nil {
 		t.Fatal(e)
 	}

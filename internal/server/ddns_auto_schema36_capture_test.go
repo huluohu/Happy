@@ -20,7 +20,7 @@ func TestAutoDNSSchema36ActualStateWire(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer g.Close()
-	s := New(g, "", "127.0.0.1:16666", nil)
+	s := New(g, "127.0.0.1:16666", nil)
 	for _, tc := range []struct {
 		name, secret, file string
 		owner              bool

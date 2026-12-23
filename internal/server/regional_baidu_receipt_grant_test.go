@@ -103,7 +103,7 @@ func privateBaiduReceiptServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "unused owned bootstrap", "127.0.0.1:16666", nil)
+	return New(g, "127.0.0.1:16666", nil)
 }
 
 func TestBaiduPairReceiptRejectsGrantRetiredAfterVerification(t *testing.T) {

@@ -68,17 +68,9 @@ func enrolledFixtureOptions(t *testing.T, options core.OpenOptions, additional .
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "secret-local-token", "127.0.0.1:16666", nil)
+	return New(g, "127.0.0.1:16666", nil)
 }
-func TestEnrolledStateRejectsBootstrapTokenLogin(t *testing.T) {
-	s := enrolledFixture(t)
-	intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
-	w := request(s, "POST", "/api/login", `{"token":"secret-local-token"}`, intent)
-	if w.Code != 401 || len(w.Result().Cookies()) != 0 {
-		t.Fatal("bootstrap token activated enrolled identity", w.Code)
-	}
-}
-func TestEnrolledStateRejectsStaleBootstrapSession(t *testing.T) {
+func TestEnrolledStateRejectsASessionWithoutIdentity(t *testing.T) {
 	s := enrolledFixture(t)
 	s.sessions["synthetic-stale-session"] = session{core.Principal{Actor: "local-owner", Session: "synthetic-stale-session", Role: "owner"}, time.Now().Add(time.Minute)}
 	w := request(s, "GET", "/api/account/me", "", &http.Cookie{Name: core.ManagementCookieName, Value: "synthetic-stale-session"})

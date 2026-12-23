@@ -222,7 +222,7 @@ func manage(t *testing.T, g *core.Gateway) *manager {
 	t.Helper()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	must(t, e)
-	hs := &http.Server{Handler: server.New(g, "synthetic-unused-bootstrap", l.Addr().String(), nil), ReadHeaderTimeout: time.Second}
+	hs := &http.Server{Handler: server.New(g, l.Addr().String(), nil), ReadHeaderTimeout: time.Second}
 	done := make(chan struct{})
 	go func() { defer close(done); hs.Serve(l) }()
 	t.Cleanup(func() { hs.Close(); <-done })

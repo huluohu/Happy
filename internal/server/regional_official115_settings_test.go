@@ -46,7 +46,7 @@ func TestOfficial115OwnerCanConfigureDeviceWithoutEnvironmentHTTPS(t *testing.T)
 		!read.Available || !read.Official115Device || read.Connected || read.Awaiting || read.Folder != test115OfficialFolder {
 		t.Fatalf("save did not expose only the newly configured device path: %d %s", after.status, after.body)
 	}
-	reopened, err := NewWithOrigin(server.gateway, "unused-bootstrap", server.origin, nil)
+	reopened, err := NewWithOrigin(server.gateway, server.origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

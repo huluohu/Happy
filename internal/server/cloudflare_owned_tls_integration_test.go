@@ -97,7 +97,7 @@ func TestOwnedTLSCloudflarePublicCausalChain(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			s := New(g, "synthetic-unused-bootstrap", listener.Addr().String(), nil)
+			s := New(g, listener.Addr().String(), nil)
 			hs := &http.Server{Handler: s, ReadHeaderTimeout: time.Second}
 			serveDone := make(chan struct{})
 			go func() { defer close(serveDone); _ = hs.Serve(listener) }()

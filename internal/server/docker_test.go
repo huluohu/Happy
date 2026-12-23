@@ -150,7 +150,7 @@ func dockerHTTPManagementFixture(t *testing.T) (*fileServerFixture, *dockerHTTPP
 		t.Fatal(e)
 	}
 	ts := httptest.NewUnstartedServer(nil)
-	s, e := NewWithOrigin(base.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, e := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -25,7 +25,7 @@ func managementEarlyTLSFixture(t *testing.T) (*Server, string, *tls.Config) {
 		t.Fatal(e)
 	}
 	origin := "https://" + listener.Addr().String()
-	s, e := NewWithOrigin(old.gateway, "synthetic-native-https-token", origin, nil)
+	s, e := NewWithOrigin(old.gateway, origin, nil)
 	if e != nil {
 		listener.Close()
 		t.Fatal(e)

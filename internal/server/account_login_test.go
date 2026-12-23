@@ -153,6 +153,18 @@ func TestAccountLoginLimitsAccountAndSourceAttempts(t *testing.T) {
 	}
 }
 
+func TestLoginRejectsTokenInput(t *testing.T) {
+	for _, s := range []*Server{setup(t), enrolledFixture(t)} {
+		intent := request(s, "GET", "/api/auth/mode", "", nil).Result().Cookies()[0]
+		for _, raw := range []string{`{"token":"secret-local-token"}`, `{"token":"x"}`, `{"username":"fixture-owner","password":"synthetic enrolled server fixture","token":"x"}`} {
+			w := request(s, "POST", "/api/login", raw, intent)
+			if w.Code != 400 || strings.TrimSpace(w.Body.String()) != `{"code":"invalid_input"}` || len(w.Result().Cookies()) != 0 {
+				t.Fatal("token input reached the login", w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestFreshServerIsInSetupMode(t *testing.T) {
 	s := setup(t)
 	w := request(s, "GET", "/api/auth/mode", "", nil)

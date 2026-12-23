@@ -83,7 +83,7 @@ func TestFileBrowserJourneyFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	actual := New(g, "unused-synthetic-bootstrap", listener.Addr().String(), os.DirFS(assets))
+	actual := New(g, listener.Addr().String(), os.DirFS(assets))
 	srv := &http.Server{Handler: actual, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()

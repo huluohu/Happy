@@ -51,7 +51,7 @@ func serveFormalContainer(ctx context.Context, p formalContainerProfile, bind fu
 	}
 	guarded := &managementListener{Listener: listener, allow: allow}
 	tlsListener := tls.NewListener(guarded, handle.tls.TLSConfig())
-	handler, e := server.NewWithOrigin(handle.gateway, "", p.origin, assets)
+	handler, e := server.NewWithOrigin(handle.gateway, p.origin, assets)
 	if e != nil {
 		return errors.New("formal_container_server_unavailable")
 	}

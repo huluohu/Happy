@@ -9,6 +9,7 @@ import (
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/davsource"
 	"happy.local/happy/internal/dockermanager"
+	"happy.local/happy/internal/identity"
 	"happy.local/happy/internal/localai"
 	"happy.local/happy/internal/server"
 	"happy.local/happy/packaging/native/linux-systemd/bootstrap"
@@ -35,8 +36,9 @@ func validManagementAddress(s string) bool {
 	return e == nil && err == nil && h == "127.0.0.1" && n >= 1024 && n <= 65535 && strconv.Itoa(n) == p
 }
 
-// A broken admission policy disables new-secret writes, not authentication
-// against an already enrolled verifier. Never log file contents or raw errors.
+// Without a policy file the built-in baseline applies. A policy file that
+// cannot be loaded disables new-secret writes, not authentication against an
+// already enrolled verifier. Never log file contents or raw errors.
 func openGatewayWithPolicy(path, policyPath string) (*core.Gateway, error) {
 	return openGatewayWithPolicyCheck(path, policyPath, nil)
 }
@@ -57,43 +59,25 @@ func openGatewayWithPolicyCheck(path, policyPath string, check func(string) erro
 			options.OIDCCredentials = management[0].oidcCredentials
 		}
 	}
-	if policyPath != "" {
-		policy, e := core.LoadAccountPolicy(policyPath)
-		if e != nil {
-			log.Print("Local password policy unavailable; new credential writes disabled.")
-		} else {
-			options.PasswordPolicy = policy
-		}
+	var policy *identity.PasswordPolicy
+	if policyPath == "" {
+		policy, _ = identity.BuiltinPolicy()
+	} else if loaded, e := core.LoadAccountPolicy(policyPath); e == nil {
+		policy = loaded
+	} else {
+		log.Print("Local password policy unavailable; new credential writes disabled.")
 	}
+	options.PasswordPolicy = policy
 	return core.OpenWithOptions(path, options)
 }
 
-func bootstrapCredential(g *core.Gateway, directory string) (string, string, error) {
-	return bootstrapCredentialMode(g.AuthenticationMode(), directory)
-}
-func bootstrapCredentialMode(mode, directory string) (string, string, error) {
-	if mode != "setup" {
-		return "", "", nil
+// removeLegacyCredential drops the access-token file earlier releases wrote
+// into the data directory. It grants nothing any more, so a leftover that
+// cannot be removed is reported without its path and otherwise ignored.
+func removeLegacyCredential(directory string) {
+	if e := os.Remove(filepath.Join(directory, "access-token")); e != nil && !os.IsNotExist(e) {
+		log.Print("Legacy access-token could not be removed; it no longer grants access.")
 	}
-	credential := filepath.Join(directory, "access-token")
-	tokenBytes, e := os.ReadFile(credential)
-	if os.IsNotExist(e) {
-		tokenBytes = []byte(core.NewID())
-		e = os.WriteFile(credential, tokenBytes, 0600)
-	}
-	if e != nil {
-		// The filesystem error may include the private credential path.
-		return "", "", fmt.Errorf("local_bootstrap_credential_unavailable")
-	}
-	info, e := os.Lstat(credential)
-	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return "", "", fmt.Errorf("access-token must be a private regular file (0600)")
-	}
-	token := strings.TrimSpace(string(tokenBytes))
-	if len(token) < 32 {
-		return "", "", fmt.Errorf("invalid local credential")
-	}
-	return token, credential, nil
 }
 
 // Flag parsing normally accepts repeated options and stops at "--" or a
@@ -1291,7 +1275,6 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	if dns01RenewalRequested && !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 		return fmt.Errorf("dns01_renewal_requires_enrolled_https")
 	}
-	var token string
 	g, e := openGatewayWithPolicyCheck(filepath.Join(path, "state.json"), *policyPath, func(mode string) error {
 		if dns01RenewalRequested && mode != "local-account" {
 			return fmt.Errorf("dns01_renewal_requires_enrolled_https")
@@ -1308,17 +1291,13 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 		if dockerRequested && mode != "local-account" {
 			return fmt.Errorf("docker_owner_required")
 		}
-		var err error
-		if err = deviceAuthorizationAccountAdmission(*deviceAuthorization, mode); err != nil {
-			return err
-		}
-		token, _, err = bootstrapCredentialMode(mode, path)
-		return err
+		return deviceAuthorizationAccountAdmission(*deviceAuthorization, mode)
 	}, managementPolicy{localAI: aiRunner, dockerManager: dockerManager, oidcCredentials: oidcCredentials, address: *listen, network: *managementNetwork, privateBlocked: *containerBind != "" && admission == nil})
 	if e != nil {
 		return e
 	}
 	defer g.Close()
+	removeLegacyCredential(path)
 	var acmeWatch *core.NativeACMERenewalWatch
 	var acmeAuto *core.NativeAutoACMERenewal
 	if acmeNativeRecoveryRequested {
@@ -1426,12 +1405,12 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	effectiveOrigin := "http://" + authority
 	if managementTLS != nil {
 		effectiveOrigin = *managementOrigin
-		h, e = server.NewWithOrigin(g, token, effectiveOrigin, assets)
+		h, e = server.NewWithOrigin(g, effectiveOrigin, assets)
 		if e != nil {
 			return e
 		}
 	} else {
-		h = server.New(g, token, authority, assets)
+		h = server.New(g, authority, assets)
 	}
 	if *managementTLSReload && managementTLS != nil {
 		g.ConfigureManagedTLSReceiver(*data, managementTLS)
@@ -1723,10 +1702,10 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 		defer cancel()
 		httpServer.Shutdown(shutdown)
 	}()
-	if token != "" {
-		log.Printf("Happy / 大喜: %s — local bootstrap sign-in ready", effectiveOrigin)
+	if g.AuthenticationMode() == "setup" {
+		log.Printf("Happy / 大喜: %s — open this address to create the first administrator", effectiveOrigin)
 	} else {
-		log.Printf("Happy / 大喜: %s — local account sign-in", effectiveOrigin)
+		log.Printf("Happy / 大喜: %s — sign-in ready", effectiveOrigin)
 	}
 	e = httpServer.Serve(l)
 	drain, cancelDrain := context.WithTimeout(context.Background(), 3*time.Second)

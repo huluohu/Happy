@@ -313,7 +313,7 @@ func (s *Server) accountProfile(w http.ResponseWriter, r *http.Request, p core.P
 			problem(w, 400, "invalid_input")
 			return
 		}
-		if !s.reserveLoginAttempt(loginInput{kind: "local-account", username: p.Actor}, r.RemoteAddr) {
+		if !s.reserveLoginAttempt(loginInput{username: p.Actor}, r.RemoteAddr) {
 			problem(w, 429, "rate_limited")
 			return
 		}

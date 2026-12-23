@@ -123,7 +123,7 @@ func TestDDNSConsoleNativeBrowserOwnedReadOnly(t *testing.T) {
 	core.ConfigureOwnedDDNSConsoleWitnessForTest(g)
 	browser := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	origin := "https://" + browser.Listener.Addr().String()
-	app, e := NewWithOrigin(g, "synthetic-bootstrap-unused", origin, os.DirFS(assets))
+	app, e := NewWithOrigin(g, origin, os.DirFS(assets))
 	if e != nil {
 		t.Fatal(e)
 	}

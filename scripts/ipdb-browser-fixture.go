@@ -35,7 +35,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	actual := server.New(g, "happy-local-test-only-credential-2026", "127.0.0.1:16666", assets)
+	actual := server.New(g, "127.0.0.1:16666", assets)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ipdb/restore-preview" {
 			control := filepath.Join(base, "stale-restore-preview")

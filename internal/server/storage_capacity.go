@@ -43,8 +43,8 @@ func (s *Server) serveStorageCapacity(w http.ResponseWriter, r *http.Request, p 
 	write(w, http.StatusOK, report)
 }
 
-// Recheck the originating HTTP session, not merely core principal authority:
-// bootstrap-token sessions have no identity grant for the core to retire.
+// Recheck the originating HTTP session, not merely core principal authority,
+// so a session retired meanwhile cannot finish this request.
 // Neither body IO nor the capacity probe runs under this short session lock.
 func (s *Server) storageCapacitySessionMatches(r *http.Request, p core.Principal) bool {
 	s.mu.Lock()

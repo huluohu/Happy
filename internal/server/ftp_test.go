@@ -61,7 +61,7 @@ func ftpHTTPFixture(t *testing.T) (*fileServerFixture, []byte, []byte) {
 	}
 	t.Cleanup(g.Close)
 	ts := httptest.NewUnstartedServer(nil)
-	s := New(g, "unused", ts.Listener.Addr().String(), nil)
+	s := New(g, ts.Listener.Addr().String(), nil)
 	ts.Config.Handler = s
 	ts.Start()
 	t.Cleanup(ts.Close)

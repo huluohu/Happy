@@ -13,7 +13,7 @@ func TestReadinessIsBoundedReadOnlyAndReflectsClosedGateway(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer g.Close()
-	s := New(g, "unused-fixture", "127.0.0.1:16666", nil)
+	s := New(g, "127.0.0.1:16666", nil)
 	for _, test := range []struct {
 		method, host string
 		want         int

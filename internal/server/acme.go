@@ -23,7 +23,7 @@ type ACMEHTTPStatus struct {
 // Trusted server construction only: no management request can construct or
 // replace this catalog. Capabilities and their borrowed vaults remain owned by
 // the native caller; invalid construction does not close caller resources.
-func NewWithOriginAndACME(g *core.Gateway, token, origin string, assets fs.FS, caps []*core.ACMEInstallation) (*Server, error) {
+func NewWithOriginAndACME(g *core.Gateway, origin string, assets fs.FS, caps []*core.ACMEInstallation) (*Server, error) {
 	if len(caps) > 8 {
 		return nil, errors.New("acme_native_installation_invalid")
 	}
@@ -35,7 +35,7 @@ func NewWithOriginAndACME(g *core.Gateway, token, origin string, assets fs.FS, c
 		}
 		catalog[id] = cap
 	}
-	s, e := NewWithOrigin(g, token, origin, assets)
+	s, e := NewWithOrigin(g, origin, assets)
 	if e != nil {
 		return nil, e
 	}

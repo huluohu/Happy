@@ -163,7 +163,7 @@ func TestCloudflaredLiveHTTPSRoutesReachClosedCoreAdmission(t *testing.T) {
 	f := webdavManagementServer(t)
 	f.ts.Close()
 	ts := httptest.NewUnstartedServer(nil)
-	s, e := NewWithOrigin(f.s.gateway, "unused", "https://"+ts.Listener.Addr().String(), nil)
+	s, e := NewWithOrigin(f.s.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if e != nil {
 		t.Fatal(e)
 	}

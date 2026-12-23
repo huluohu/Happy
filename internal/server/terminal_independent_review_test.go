@@ -19,7 +19,7 @@ import (
 func TestIndependentTerminalHTTPSAdmissionNegatives(t *testing.T) {
 	base, _ := wolHTTPServer(t)
 	ts := httptest.NewUnstartedServer(nil)
-	s, e := NewWithOrigin(base.gateway, "secret-local-token", "https://"+ts.Listener.Addr().String(), nil)
+	s, e := NewWithOrigin(base.gateway, "https://"+ts.Listener.Addr().String(), nil)
 	if e != nil {
 		t.Fatal(e)
 	}

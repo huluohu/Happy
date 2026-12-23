@@ -47,7 +47,7 @@ func main() {
 		}
 		provider.ServeHTTP(w, r)
 	})
-	hosts := []*http.Server{{Addr: "127.0.0.1:16673", Handler: server.New(g, "happy-ddns-synthetic-browser-test-only-2026", "127.0.0.1:16673", assets)}, {Addr: "127.0.0.1:16674", Handler: fixture}}
+	hosts := []*http.Server{{Addr: "127.0.0.1:16673", Handler: server.New(g, "127.0.0.1:16673", assets)}, {Addr: "127.0.0.1:16674", Handler: fixture}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	var wg sync.WaitGroup

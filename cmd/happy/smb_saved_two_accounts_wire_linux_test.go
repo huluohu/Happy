@@ -76,7 +76,7 @@ func testSMBOwnerHardLogout(t *testing.T, writable bool) {
 	ts := httptest.NewUnstartedServer(nil)
 	defer ts.Close()
 	origin := "https://" + ts.Listener.Addr().String()
-	h, err := server.NewWithOrigin(g, "unused", origin, nil)
+	h, err := server.NewWithOrigin(g, origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

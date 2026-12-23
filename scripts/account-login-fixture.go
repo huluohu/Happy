@@ -119,7 +119,7 @@ func main() {
 	if _, err := fs.Stat(assets, "index.html"); err != nil {
 		log.Fatal("Web build incomplete; build frontend before starting the fixture.")
 	}
-	actual := server.New(g, "unused-synthetic-bootstrap-token", "127.0.0.1:16676", assets)
+	actual := server.New(g, "127.0.0.1:16676", assets)
 	var traceMu sync.Mutex
 	trace := func(phase, path string) {
 		traceMu.Lock()

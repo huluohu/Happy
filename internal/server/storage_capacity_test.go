@@ -25,7 +25,7 @@ func capacitySetup(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "secret-local-token", "127.0.0.1:16666", nil), directory
+	return New(g, "127.0.0.1:16666", nil), directory
 }
 
 func assertCapacityFixtureReport(t *testing.T, report core.StorageCapacityReport, directory string) {
@@ -296,7 +296,7 @@ func TestStorageCapacityStateCapability(t *testing.T) {
 					t.Fatal(e)
 				}
 				t.Cleanup(g.Close)
-				s = New(g, "secret-local-token", "127.0.0.1:16666", nil)
+				s = New(g, "127.0.0.1:16666", nil)
 				cookie = login(t, s)
 				if tc.blocked {
 					r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:16666/api/state", nil)

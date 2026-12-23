@@ -62,7 +62,7 @@ func TestOfficialAlipanScheduledInboundColdHTTPS(t *testing.T) {
 		}
 		h := httptest.NewUnstartedServer(nil)
 		origin := "https://" + h.Listener.Addr().String()
-		s, e := NewWithOrigin(gate, "owned-unused-bootstrap", origin, nil)
+		s, e := NewWithOrigin(gate, origin, nil)
 		if e != nil {
 			h.Close()
 			gate.Close()

@@ -480,7 +480,7 @@ func httpUsersAssertPersistence(t *testing.T, s *Server, c *http.Cookie, path st
 		t.Fatal("strict schema17 reopen", e)
 	}
 	defer reopened.Close()
-	fresh := New(reopened, "synthetic-unused-token", "127.0.0.1:16666", nil)
+	fresh := New(reopened, "127.0.0.1:16666", nil)
 	cookie := namedProfileLogin(t, fresh, "fixture-owner")
 	if w := request(fresh, "GET", "/api/state", "", cookie); w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":17`) || strings.Contains(w.Body.String(), "businessAuthUserCount") {
 		t.Fatal("reopened public state", w.Code)

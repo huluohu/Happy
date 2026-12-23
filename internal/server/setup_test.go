@@ -30,7 +30,7 @@ func freshSetupServer(t *testing.T) *Server {
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "unused-synthetic-bootstrap-token", "127.0.0.1:16666", nil)
+	return New(g, "127.0.0.1:16666", nil)
 }
 
 func setupIntent(t *testing.T, s *Server) *http.Cookie {

@@ -786,7 +786,7 @@ func run() (result error) {
 	if _, err = fs.Stat(assets, "index.html"); err != nil {
 		return errors.New("new frontend build required")
 	}
-	httpServer = &http.Server{ErrorLog: log.New(io.Discard, "", 0), Handler: server.New(g, "unused-synthetic-bootstrap-token", management.Addr().String(), assets), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second}
+	httpServer = &http.Server{ErrorLog: log.New(io.Discard, "", 0), Handler: server.New(g, management.Addr().String(), assets), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second}
 	served = make(chan error, 1)
 	go serveHTTP(httpServer, management, served)
 	originalReserve, err = reserve()
@@ -885,7 +885,7 @@ func run() (result error) {
 	if err != nil {
 		return fmt.Errorf("same-run persisted gateway reopen failed: %w", err)
 	}
-	httpServer = &http.Server{ErrorLog: log.New(io.Discard, "", 0), Handler: server.New(g, "unused-synthetic-bootstrap-token", management.Addr().String(), assets), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second}
+	httpServer = &http.Server{ErrorLog: log.New(io.Discard, "", 0), Handler: server.New(g, management.Addr().String(), assets), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second}
 	served = make(chan error, 1)
 	go serveHTTP(httpServer, management, served)
 	reopenedBase := "http://" + management.Addr().String()

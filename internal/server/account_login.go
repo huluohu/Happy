@@ -18,17 +18,19 @@ import (
 	"unicode/utf8"
 )
 
-type loginSecrets struct{ token, password string }
+type loginSecrets struct{ password string }
 
 func (loginSecrets) Format(s fmt.State, _ rune) { io.WriteString(s, "[redacted login secrets]") }
 
 type loginInput struct {
-	kind, username string
-	secrets        *loginSecrets
+	username string
+	secrets  *loginSecrets
 }
 
 func (loginInput) Format(s fmt.State, _ rune) { io.WriteString(s, "[redacted login input]") }
 
+// decodeLogin reads exactly {username, password}. Anything else, including the
+// token earlier releases accepted, is rejected without being echoed.
 func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
 		problem(w, 415, "content_type")
@@ -42,8 +44,7 @@ func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 	defer clear(raw)
 	invalid := func() (loginInput, bool) { problem(w, 400, "invalid_input"); return loginInput{}, false }
 	d := json.NewDecoder(bytes.NewReader(raw))
-	token, e := d.Token()
-	if e != nil || token != json.Delim('{') {
+	if token, e := d.Token(); e != nil || token != json.Delim('{') {
 		return invalid()
 	}
 	input := loginInput{secrets: &loginSecrets{}}
@@ -67,11 +68,6 @@ func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 			return invalid()
 		}
 		switch key {
-		case "token":
-			if len(value) > 256 {
-				return invalid()
-			}
-			input.secrets.token = value
 		case "username":
 			if len(value) > 48 {
 				return invalid()
@@ -86,22 +82,17 @@ func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 			return invalid()
 		}
 	}
-	if token, e = d.Token(); e != nil || token != json.Delim('}') {
+	if token, e := d.Token(); e != nil || token != json.Delim('}') {
 		return invalid()
 	}
 	var extra any
 	if d.Decode(&extra) != io.EOF {
 		return invalid()
 	}
-	if seen["token"] && len(seen) == 1 {
-		input.kind = "bootstrap-token"
-		return input, true
+	if len(seen) != 2 {
+		return invalid()
 	}
-	if !seen["token"] && seen["username"] && seen["password"] && len(seen) == 2 {
-		input.kind = "local-account"
-		return input, true
-	}
-	return invalid()
+	return input, true
 }
 
 func newStampKey() [32]byte {
@@ -131,9 +122,6 @@ func (s *Server) reserveLoginAttempt(input loginInput, remote string) bool {
 	s.attempts++
 	if s.attempts > 10 {
 		return false
-	}
-	if input.kind != "local-account" {
-		return true
 	}
 	host, _, e := net.SplitHostPort(remote)
 	if e != nil || len(host) > 256 {
@@ -179,23 +167,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, "session_unavailable")
 		return
 	}
-	var principal core.Principal
-	if input.kind == "bootstrap-token" {
-		if subtle.ConstantTimeCompare([]byte(input.secrets.token), []byte(s.token)) != 1 {
+	principal, e := s.gateway.AuthenticateIdentity(input.username, input.secrets.password, id)
+	if e != nil {
+		if e.Error() == "password_busy" || e.Error() == "session_capacity" {
+			problem(w, 429, "rate_limited")
+		} else {
 			problem(w, 401, "unauthorized")
-			return
 		}
-		principal = core.Principal{Actor: "local-owner", Session: id, Role: "owner"}
-	} else {
-		principal, e = s.gateway.AuthenticateIdentity(input.username, input.secrets.password, id)
-		if e != nil {
-			if e.Error() == "password_busy" || e.Error() == "session_capacity" {
-				problem(w, 429, "rate_limited")
-			} else {
-				problem(w, 401, "unauthorized")
-			}
-			return
-		}
+		return
 	}
 	s.issueSession(w, r, principal, lease)
 }

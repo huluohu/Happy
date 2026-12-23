@@ -4199,7 +4199,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						t.Fatal(e)
 					}
 					defer g.Close()
-					r := New(g, "owned-fixture-token", "127.0.0.1:16666", nil)
+					r := New(g, "127.0.0.1:16666", nil)
 					app := startHTTPS(r)
 					defer app.Close()
 					r.host, r.origin, r.requireTLS = app.Listener.Addr().String(), app.URL, true
@@ -4279,7 +4279,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer readOnlyStore.Close()
-				safe := New(readOnlyStore, "owned-fixture-token", "127.0.0.1:16666", nil)
+				safe := New(readOnlyStore, "127.0.0.1:16666", nil)
 				view := startHTTPS(safe)
 				defer view.Close()
 				safe.host, safe.origin, safe.requireTLS = view.Listener.Addr().String(), view.URL, true
@@ -4551,7 +4551,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer again.Close()
-		fresh := New(again, "owned-fixture-token", "127.0.0.1:16666", nil)
+		fresh := New(again, "127.0.0.1:16666", nil)
 		replacement := startHTTPS(fresh)
 		defer replacement.Close()
 		fresh.host, fresh.origin, fresh.requireTLS = replacement.Listener.Addr().String(), replacement.URL, true
@@ -5596,7 +5596,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer copyGateway.Close()
-					copyHandler := New(copyGateway, "owned-fixture-token", "127.0.0.1:16666", nil)
+					copyHandler := New(copyGateway, "127.0.0.1:16666", nil)
 					copyApp := startHTTPS(copyHandler)
 					defer copyApp.Close()
 					copyHandler.host, copyHandler.origin, copyHandler.requireTLS = copyApp.Listener.Addr().String(), copyApp.URL, true
@@ -5732,7 +5732,7 @@ func TestRegionalOwnedChromiumConsentListDownloadDisconnect(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer copyGateway.Close()
-					copyHandler := New(copyGateway, "owned-fixture-token", "127.0.0.1:16666", nil)
+					copyHandler := New(copyGateway, "127.0.0.1:16666", nil)
 					copyApp := startHTTPS(copyHandler)
 					defer copyApp.Close()
 					copyHandler.host, copyHandler.origin, copyHandler.requireTLS = copyApp.Listener.Addr().String(), copyApp.URL, true
@@ -6522,7 +6522,7 @@ func regionalEnrolledFiles(t *testing.T) (*Server, string) {
 		t.Fatal(e)
 	}
 	t.Cleanup(g.Close)
-	return New(g, "owned-fixture-token", "127.0.0.1:16666", nil), path
+	return New(g, "127.0.0.1:16666", nil), path
 }
 
 func verifyRegionalBrowserZIP(t *testing.T, pathname string, expected map[string]string) {

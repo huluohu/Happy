@@ -121,7 +121,7 @@ func TestOwnedOneDriveBrowserServerProcess(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s, e := server.NewWithOrigin(g, "", spec.Management, assets)
+	s, e := server.NewWithOrigin(g, spec.Management, assets)
 	if e != nil {
 		t.Fatal(e)
 	}

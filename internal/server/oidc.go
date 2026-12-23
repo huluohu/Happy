@@ -42,7 +42,7 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 			problem(w, 401, "oidc_authentication_failed")
 			return
 		}
-		if !s.reserveLoginAttempt(loginInput{kind: "local-account", username: "oidc:" + v.ProviderID}, r.RemoteAddr) {
+		if !s.reserveLoginAttempt(loginInput{username: "oidc:" + v.ProviderID}, r.RemoteAddr) {
 			problem(w, 429, "rate_limited")
 			return
 		}

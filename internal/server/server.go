@@ -99,7 +99,7 @@ type Server struct {
 	certificateBudget       chan struct{}
 	importBudget            chan struct{}
 	gateway                 *core.Gateway
-	token, host             string
+	host                    string
 	origin                  string
 	requireTLS              bool
 	mu                      sync.Mutex
@@ -112,18 +112,18 @@ type Server struct {
 	mcpNativeOwnerOffAvailable bool
 }
 
-func New(g *core.Gateway, token, host string, assets fs.FS) *Server {
-	return newWithOrigin(g, token, host, "http://"+host, false, assets)
+func New(g *core.Gateway, host string, assets fs.FS) *Server {
+	return newWithOrigin(g, host, "http://"+host, false, assets)
 }
-func NewWithOrigin(g *core.Gateway, token, origin string, assets fs.FS) (*Server, error) {
+func NewWithOrigin(g *core.Gateway, origin string, assets fs.FS) (*Server, error) {
 	u, e := managementorigin.Parse(origin)
 	if e != nil {
 		return nil, e
 	}
-	return newWithOrigin(g, token, u.Host, origin, true, assets), nil
+	return newWithOrigin(g, u.Host, origin, true, assets), nil
 }
-func newWithOrigin(g *core.Gateway, token, host, origin string, required bool, assets fs.FS) *Server {
-	s := &Server{mcpControls: make(chan struct{}, 4), acmeControls: make(chan struct{}, 2), dockerControls: make(chan struct{}, 2), cloudflaredControls: make(chan struct{}, 2), deviceControls: make(chan struct{}, 2), terminalSockets: make(chan struct{}, 2), terminalControls: make(chan struct{}, 2), origin: origin, requireTLS: required, passkeyControls: make(chan struct{}, 2), webdavControls: make(chan struct{}, 8), rcloneControls: make(chan struct{}, 2), fileControls: make(chan struct{}, 8), stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, token: token, host: host, sessions: map[string]session{}, window: time.Now()}
+func newWithOrigin(g *core.Gateway, host, origin string, required bool, assets fs.FS) *Server {
+	s := &Server{mcpControls: make(chan struct{}, 4), acmeControls: make(chan struct{}, 2), dockerControls: make(chan struct{}, 2), cloudflaredControls: make(chan struct{}, 2), deviceControls: make(chan struct{}, 2), terminalSockets: make(chan struct{}, 2), terminalControls: make(chan struct{}, 2), origin: origin, requireTLS: required, passkeyControls: make(chan struct{}, 2), webdavControls: make(chan struct{}, 8), rcloneControls: make(chan struct{}, 2), fileControls: make(chan struct{}, 8), stampKey: newStampKey(), loginIntents: map[string]loginIntent{}, sessionIntents: map[string]string{}, loginBuckets: map[string]int{}, certificateBudget: make(chan struct{}, 1), importBudget: make(chan struct{}, 1), gateway: g, host: host, sessions: map[string]session{}, window: time.Now()}
 	if assets != nil {
 		s.static = staticassets.New(assets)
 	}

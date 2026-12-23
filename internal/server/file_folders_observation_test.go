@@ -52,7 +52,7 @@ func enrolledObservationFixture(t *testing.T) *fileServerFixture {
 	t.Cleanup(gateway.Close)
 	h := httptest.NewUnstartedServer(nil)
 	t.Cleanup(h.Close)
-	s, err := NewWithOrigin(gateway, "owned-unused-bootstrap", "https://"+h.Listener.Addr().String(), nil)
+	s, err := NewWithOrigin(gateway, "https://"+h.Listener.Addr().String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

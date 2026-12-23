@@ -153,7 +153,7 @@ func TestBusinessAuthUsersBrowserFixture(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	actual := New(g, "unused-bootstrap-fixture", management.Addr().String(), os.DirFS(assets))
+	actual := New(g, management.Addr().String(), os.DirFS(assets))
 	mode := ""
 	holdState := false
 	heldStateRequests := 0

@@ -108,7 +108,7 @@ func runOrdinaryManagedSTCPOwnedHost(t *testing.T, cold bool) {
 		origin := "https://" + addr.String()
 		adminPort := addr.Port
 
-		router, e := server.NewWithOrigin(gateway, "unused", origin, nil)
+		router, e := server.NewWithOrigin(gateway, origin, nil)
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -68,7 +68,7 @@ func TestOfficialAlipanReviewedImportHTTPS(t *testing.T) {
 	h := httptest.NewUnstartedServer(nil)
 	t.Cleanup(h.Close)
 	origin := "https://" + h.Listener.Addr().String()
-	s, err := NewWithOrigin(gateway, "owned-unused-bootstrap", origin, nil)
+	s, err := NewWithOrigin(gateway, origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

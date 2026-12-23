@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"happy.local/happy/internal/core"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,35 +59,29 @@ func TestLocalCommandUnavailableTerminalStopsBeforeInputAndCustody(t *testing.T)
 	}
 }
 
-func TestEnrolledStartupDoesNotReadOrCreateBootstrapCredential(t *testing.T) {
+func TestStartupRemovesTheLegacyCredentialAndCreatesNone(t *testing.T) {
 	dir := t.TempDir()
 	os.Chmod(dir, 0700)
-	policy := filepath.Join(dir, "policy.json")
-	input := filepath.Join(dir, "input.json")
-	os.WriteFile(policy, []byte(`{"version":1,"source":"synthetic CLI fixture","license":"CC0 test","entries":["known rejected synthetic phrase"]}`), 0600)
-	password := "synthetic local command isolated phrase"
-	os.WriteFile(input, []byte(`{"username":"command-owner","displayName":"Command fixture","newPassword":"`+password+`","confirmPassword":"`+password+`"}`), 0600)
-	if e := executeLocalIdentity(context.Background(), dir, "initialize", input, policy, io.Discard, func(context.Context, core.LocalIdentityPlan) bool { return true }); e != nil {
+	legacy := filepath.Join(dir, "access-token")
+	os.WriteFile(legacy, []byte("invalid old bootstrap placeholder"), 0644)
+	removeLegacyCredential(dir)
+	if _, e := os.Stat(legacy); !os.IsNotExist(e) {
+		t.Fatal("startup kept the legacy bootstrap credential", e)
+	}
+	// A missing file is fine; a leftover that cannot be removed is left alone.
+	removeLegacyCredential(dir)
+	os.Mkdir(legacy, 0700)
+	os.WriteFile(filepath.Join(legacy, "occupant"), []byte("not a credential"), 0600)
+	removeLegacyCredential(dir)
+	if info, e := os.Stat(legacy); e != nil || !info.IsDir() {
+		t.Fatal("a stubborn leftover was not tolerated", e)
+	}
+	if e := os.RemoveAll(legacy); e != nil {
 		t.Fatal(e)
 	}
-	g, e := core.Open(filepath.Join(dir, "state.json"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer g.Close()
-	for _, existing := range []bool{false, true} {
-		if existing {
-			os.WriteFile(filepath.Join(dir, "access-token"), []byte("invalid old bootstrap placeholder"), 0644)
-		}
-		token, path, e := bootstrapCredential(g, dir)
-		if e != nil || token != "" || path != "" {
-			t.Fatal("enrolled startup depends on bootstrap secret", e)
-		}
-		if !existing {
-			if _, e = os.Stat(filepath.Join(dir, "access-token")); !os.IsNotExist(e) {
-				t.Fatal("enrolled startup created unused secret", e)
-			}
-		}
+	removeLegacyCredential(dir)
+	if _, e := os.Stat(legacy); !os.IsNotExist(e) {
+		t.Fatal("startup created a bootstrap credential", e)
 	}
 }
 

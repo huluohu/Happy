@@ -36,7 +36,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	actual := server.New(g, "happy-account-entry-browser-fixture-only-2026", "127.0.0.1:16675", assets)
+	actual := server.New(g, "127.0.0.1:16675", assets)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := os.ReadFile(filepath.Join(*data, "mode"))
 		mode := strings.TrimSpace(string(raw))
