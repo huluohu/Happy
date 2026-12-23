@@ -98,10 +98,17 @@ class FakeWitness:
             response.__enter__.return_value = SimpleNamespace(status=200, read=lambda: b'<div id="app">')
             return response
         if path == "/api/auth/mode":
-            body = {"kind": "local-account" if self.enrolled else "token"}
+            body = {"kind": "local-account" if self.enrolled else "setup"}
+        elif path == "/api/setup":
+            if self.enrolled:
+                raise HTTPError(request.full_url, 404, "fake setup closed", None, io.BytesIO(b""))
+            self.enrolled = True
+            self.logged_in = True
         elif path == "/api/login":
-            if self.enrolled and "token" in json.loads(request.data):
-                raise HTTPError(request.full_url, 401, "fake forbidden", None, io.BytesIO(b""))
+            if "token" in json.loads(request.data):
+                raise HTTPError(request.full_url, 400, "fake token refused", None, io.BytesIO(b""))
+            if not self.enrolled:
+                raise HTTPError(request.full_url, 401, "fake unauthorized", None, io.BytesIO(b""))
             self.logged_in = True
         elif path == "/api/state":
             if not self.logged_in:

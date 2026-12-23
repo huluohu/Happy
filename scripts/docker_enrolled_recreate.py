@@ -88,7 +88,7 @@ ENROLLED_MARKER = {'name': 'docker-enrolled-fixture', 'listen': '127.0.0.1:21083
 
 
 def check_enrolled_recreate(dc, execute, request, login, project, owner_client,
-                            owner_login, bootstrap, fresh_client, *,
+                            owner_login, fresh_client, *,
                             expected_images=None, select_upgrade=None, operator_recreate=None, same_image=None):
     assert re.fullmatch(r'happy-docker-test-[a-f0-9]{12}', project), 'not an owned fixture project'
 
@@ -162,7 +162,7 @@ def check_enrolled_recreate(dc, execute, request, login, project, owner_client,
     assert_marker(fresh)
     denied = fresh_client()
     assert request('/api/auth/mode', opener=denied)[0] == 200
-    assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'old bootstrap regained authority'
+    assert request('/api/login', {'token': 'system-removed'}, denied)[0] in (400, 401), 'a token body must never regain authority'
     if same_image is not None:
         assert endpoint() == (current, current_volume), 'final owner witness container changed'
     return fresh

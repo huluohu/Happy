@@ -231,6 +231,12 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         assert request('/api/auth/mode', opener=client)[0] == 200
         assert request('/api/login', payload, client)[0] == 200, 'synthetic sign-in failed'
         return client
+    def enroll(payload):
+        client = fresh_cookie_client()
+        assert request('/api/auth/mode', opener=client)[0] == 200
+        status, raw = request('/api/setup', payload, client)
+        assert status == 200, 'setup-page enrollment failed: %s %s' % (status, raw.decode(errors='replace'))
+        return client
     resources_possible = False
     ingress_image_possible = False
     try:
@@ -249,6 +255,12 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             validate_runtime(execute(['docker','version','--format','{{.Server.Version}}']).decode().strip(),execute(['docker','compose','version','--short']).decode().strip())
             ingress_image_possible = True
             dc('build', 'ingress')
+        # The imported policy must exist before the first start: the server
+        # loads it once at boot and refuses setup while it is unavailable.
+        dc('run', '--rm', '--no-deps', '-T', '--entrypoint', '/bin/sh', 'happy', '-c',
+           (root / 'docker/receive-private-file.sh').read_text(), '--', 'password-policy.json',
+           data=json.dumps({'version': 1, 'source': 'project synthetic Docker test only',
+                            'license': 'CC0 fixture', 'entries': ['synthetic Docker rejected fixture']}).encode())
         resources_possible = True
         dc('up', '-d', '--build' if args.exact_default_compose else '--no-build', '--wait', '--wait-timeout', '45',
            timeout=900 if args.exact_default_compose else 120)
@@ -277,9 +289,11 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         assert dc('exec', '-T', 'happy', '/usr/bin/stat', '-c', '%u:%g:%a', '/var/lib/happy').strip() == b'10001:10001:700'
         assert request('/health/ready')[0] == 200 and request('/api/state')[0] == 401
         assert b'<div id="app">' in request('/')[1]
-        bootstrap = dc('exec', '-T', 'happy', '/bin/cat', '/var/lib/happy/access-token').decode().strip()
-        assert len(bootstrap) >= 32
-        client = login({'token': bootstrap})
+        dc('exec', '-T', 'happy', '/bin/sh', '-c', 'test ! -e /var/lib/happy/access-token')
+        assert json.loads(request('/api/auth/mode')[1])['kind'] == 'setup'
+        owner_login = {'username': 'docker-owner', 'password': secret}
+        client = enroll({'username': owner_login['username'], 'displayName': 'Synthetic Docker owner',
+                         'password': secret, 'confirm': secret})
         status, raw = request('/api/preview', {'name': 'docker-disabled-fixture', 'listen': '127.0.0.1:21081', 'target': '127.0.0.1:21082', 'enabled': False}, client)
         assert status == 200
         plan = json.loads(raw)
@@ -289,25 +303,21 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             recreated = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
             inspect_container(execute, recreated, tested_image_id, previous=first_container_id)
         assert request('/api/state', opener=client)[0] == 401, 'restart retained RAM session'
-        client = login({'token': bootstrap})
+        client = login(owner_login)
         status, raw = request('/api/state', opener=client)
         assert status == 200 and any(value['name'] == 'docker-disabled-fixture' and not value['enabled'] for value in json.loads(raw)['services'])
         print('PASS: real container healthy/nonroot/private volume/loopback/readonly; actual approved disabled config persists across recreate; old session rejected')
         dc('stop', 'happy')
-        for filename, value in [('owner-input.json', {'username': 'docker-owner', 'displayName': 'Synthetic Docker owner', 'newPassword': secret, 'confirmPassword': secret}), ('password-policy.json', {'version': 1, 'source': 'project synthetic Docker test only', 'license': 'CC0 fixture', 'entries': ['synthetic Docker rejected fixture']})]:
-            dc('run', '--rm', '--no-deps', '-T', '--entrypoint', '/bin/sh', 'happy', '-c', (root / 'docker/receive-private-file.sh').read_text(), '--', filename, data=json.dumps(value).encode())
-        ceremony(compose + ['run', '--rm', '--no-deps', '-it', 'happy', '-data', '/var/lib/happy', '-identity-action', 'initialize', '-identity-input', '/var/lib/happy/owner-input.json', '-password-policy', '/var/lib/happy/password-policy.json'])
-        dc('run', '--rm', '--no-deps', '-T', '--entrypoint', '/bin/rm', 'happy', '-f', '/var/lib/happy/owner-input.json')
         dc('up', '-d', '--no-build', '--wait', '--wait-timeout', '45')
         if tested_image_id is not None:
             enrolled_container = dc('ps', '-q', '--no-trunc', 'happy').decode().strip()
             inspect_container(execute, enrolled_container, tested_image_id)
         assert json.loads(request('/api/auth/mode')[1])['kind'] == 'local-account'
-        client = login({'username': 'docker-owner', 'password': secret})
+        client = login(owner_login)
         assert request('/api/state', opener=client)[0] == 200
         denied = fresh_cookie_client()
         request('/api/auth/mode', opener=denied)
-        assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'old bootstrap gained enrolled authority'
+        assert request('/api/login', {'token': 'system-removed'}, denied)[0] in (400, 401), 'a token body must never regain authority'
         dc('stop', 'happy')
         if tested_image_id is not None:
             stopped_ref = dc('ps', '-aq', '--no-trunc', 'happy').decode().strip()
@@ -321,7 +331,7 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         owner_login = {'username': 'docker-owner', 'password': secret}
         client = login(owner_login)
         from docker_enrolled_recreate import check_enrolled_recreate, check_fixture_log_segment
-        sentinels = (secret.encode(), bootstrap.encode())
+        sentinels = (secret.encode(),)
         check_fixture_log_segment(
             compose + ['logs', '--no-color', 'happy'], environment, sentinels, 32 * 1024 * 1024,
         )
@@ -335,7 +345,7 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             else:
                 upgrade_options['select_upgrade'] = select_upgrade
         client = check_enrolled_recreate(
-            dc, execute, request, login, project, client, owner_login, bootstrap,
+            dc, execute, request, login, project, client, owner_login,
             fresh_cookie_client,
             **upgrade_options,
         )
@@ -357,9 +367,9 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
         )
         if args.exact_default_compose:
             print('PASS: exact default Compose built and started fresh; one private data volume, loopback-only, first enrolled administrator signed in and the built image identity survived recreate')
-        print('PASS: Linux container controlling-TTY first initialization, owner sign-in, bootstrap rejection and graceful stop/start')
-        print('PASS: fixture password and bootstrap token absent from retained pre-recreate logs and bounded replacement log tail')
-        print('PASS: enrolled owner force-recreate changed the healthy container, kept the named volume and disabled marker, rejected the old cookie and bootstrap, and allowed fresh owner login')
+        print('PASS: Linux container setup-page first initialization, owner sign-in, token-body refusal and graceful stop/start')
+        print('PASS: fixture password absent from retained pre-recreate logs and bounded replacement log tail')
+        print('PASS: enrolled owner force-recreate changed the healthy container, kept the named volume and disabled marker, rejected the old cookie, and allowed fresh owner login')
         if args.operator_upgrade:
             assert operator_replacement == [replacement['Id']], 'operator receipt differs from authenticated instance'
             print('PASS: shipped operator entrypoint preview and backup-gated apply verified this replacement and owner sign-in')
@@ -376,7 +386,7 @@ with tempfile.TemporaryDirectory(prefix='happy-docker-test-') as temporary:
             verify_cold_restore(
                 execute, root, Path(temporary), cold_archive[0], upgrade[1][0], project,
                 replacement['Id'], restore_port, partial(request, destination_port=restore_port),
-                fresh_cookie_client, client, owner_login, bootstrap, ENROLLED_MARKER,
+                fresh_cookie_client, client, owner_login, ENROLLED_MARKER,
             )
             assert request('/api/state', opener=client)[0] == 200, 'restore disrupted the source instance'
             print('PASS: production cold backup restored to a fresh named volume and distinct Compose project; enrolled owner signed in and read pre-upgrade state')

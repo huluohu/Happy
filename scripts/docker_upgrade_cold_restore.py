@@ -7,7 +7,7 @@ import shutil
 import sys
 
 
-def verify_restored_owner(request, new_client, old_owner, owner, bootstrap, marker):
+def verify_restored_owner(request, new_client, old_owner, owner, marker):
     import json
     assert request('/api/state', opener=old_owner)[0] == 401, 'source session unexpectedly valid on restored instance'
     fresh, denied = new_client(), new_client()
@@ -20,7 +20,7 @@ def verify_restored_owner(request, new_client, old_owner, owner, bootstrap, mark
     assert (len(rows) == 1 and rows[0].get('enabled') is False
             and all(rows[0].get(k) == marker[k] for k in ('listen', 'target'))), 'restored marker differs'
     assert request('/api/auth/mode', opener=denied)[0] == 200
-    assert request('/api/login', {'token': bootstrap}, denied)[0] == 401, 'bootstrap regained authority on restored instance'
+    assert request('/api/login', {'token': 'system-removed'}, denied)[0] in (400, 401), 'a token body must never regain authority on the restored instance'
 
 
 def capture_upgrade_backup(execute, root, scratch, compose_files, project):
@@ -78,7 +78,7 @@ def apply_operator_upgrade(execute, root, scratch, project, port, source, previo
 
 
 def verify_cold_restore(execute, root, scratch, cold_archive, image, source_project, source_id,
-                        restore_port, request, new_client, old_owner, owner, bootstrap, marker):
+                        restore_port, request, new_client, old_owner, owner, marker):
     assert re.fullmatch(r'happy-docker-test-[a-f0-9]{12}', source_project)
     assert re.fullmatch(r'[a-f0-9]{64}', source_id)
     assert re.fullmatch(r'sha256:[a-f0-9]{64}', image)
@@ -130,7 +130,7 @@ def verify_cold_restore(execute, root, scratch, cold_archive, image, source_proj
     assert ready and ready[1] != source_id, 'operator did not verify restored container; preserve it for inspection'
     try:
         check_mount(ready[1], 'healthy')
-        verify_restored_owner(request, new_client, old_owner, owner, bootstrap, marker)
+        verify_restored_owner(request, new_client, old_owner, owner, marker)
     finally:
         # Only a tool-confirmed fresh volume from this synthetic run may be removed.
         # Unknown results are never accepted or mounted, and the source volume is never used in cleanup.
