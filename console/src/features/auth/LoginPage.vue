@@ -133,7 +133,7 @@ async function submit(): Promise<void> {
           </AppIconButton>
         </span>
       </AppField>
-      <div class="row flex items-center justify-between gap-3">
+      <div class="row flex flex-wrap items-center justify-between gap-3">
         <AppCheckbox v-model="form.remember" name="remember">{{
           t("auth.login.remember")
         }}</AppCheckbox>
@@ -147,7 +147,7 @@ async function submit(): Promise<void> {
             />
           </summary>
           <div
-            class="body mt-2.5 grid gap-2 rounded-[10px] bg-raised p-3 text-xs text-muted"
+            class="body mt-2.5 grid gap-2 rounded-[10px] border border-hair bg-raised p-3 text-xs text-muted"
           >
             <span>{{ t("auth.login.forgot.dockerHint") }}</span>
             <span class="font-mono text-xs break-all text-ink">{{
@@ -179,9 +179,16 @@ async function submit(): Promise<void> {
 </template>
 
 <style scoped>
-/* The reveal of the reset commands: no native marker, the chevron turns. */
+/*
+ * The reveal of the reset commands: no native marker, the chevron turns.
+ * Open, it takes the whole row below the checkbox instead of squeezing it or
+ * covering the button under it.
+ */
 .forgot {
   text-align: right;
+}
+.forgot[open] {
+  flex-basis: 100%;
 }
 .forgot summary {
   display: inline-flex;
@@ -205,17 +212,7 @@ async function submit(): Promise<void> {
   transform: rotate(180deg);
 }
 .forgot .body {
-  width: min(330px, 74vw);
   text-align: left;
   line-height: 1.6;
-}
-/* One row while there is room; on a phone the help drops under the checkbox. */
-@container page (max-width: 560px) {
-  .row {
-    flex-wrap: wrap;
-  }
-  .forgot .body {
-    width: auto;
-  }
 }
 </style>

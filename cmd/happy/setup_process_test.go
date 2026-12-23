@@ -50,7 +50,7 @@ func startHappyProcess(t *testing.T, ctx context.Context, dir, addr string) (*ha
 	until := time.Now().Add(8 * time.Second)
 	for checkManagementHealth(addr) != nil {
 		if time.Now().After(until) {
-			t.Fatal("real service did not start")
+			t.Fatalf("real service did not start:\n%s", p.output.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
