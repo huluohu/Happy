@@ -15,14 +15,14 @@ import (
 var errSettingsShape = errors.New("invalid_input")
 
 // publicSettings is what the sign-in and setup pages show before anyone has
-// signed in: the instance's name and how long a new password must be.
+// signed in: the instance's name, its default language and look, and how long
+// a new password must be. None of it is private.
 func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		problem(w, 405, "method")
 		return
 	}
-	current := s.gateway.Settings()
-	write(w, 200, map[string]any{"instanceName": current.InstanceName, "passwordMinLength": current.PasswordMinLength})
+	write(w, 200, s.gateway.Settings())
 }
 
 // settings reads and replaces the whole settings object. Only an unscoped

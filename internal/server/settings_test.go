@@ -13,7 +13,8 @@ const settingsBody = `{"instanceName":"Home","appearance":{"theme":"dark","brand
 func TestPublicSettingsNeedNoSession(t *testing.T) {
 	s := freshSetupServer(t)
 	w := request(s, "GET", "/api/settings/public", "", nil)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"instanceName":"Happy","passwordMinLength":12}` || w.Header().Get("Cache-Control") != "no-store" {
+	// What the setup and sign-in pages need before anyone has signed in.
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"instanceName":"Happy","appearance":{"theme":"system","brand":"jize"},"language":"zh-Hans","passwordMinLength":12}` || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("a fresh instance did not publish its public settings", w.Code, w.Body.String())
 	}
 	if w = request(s, "POST", "/api/settings/public", `{}`, nil); w.Code != 405 {
@@ -38,7 +39,7 @@ func TestSettingsAreReadableAndWritableByAnUnscopedOwnerOnly(t *testing.T) {
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"instanceName":"Home","appearance":{"theme":"dark","brand":"molin"},"language":"en","passwordMinLength":20}` {
 		t.Fatal("settings were not stored", w.Code, w.Body.String())
 	}
-	if public := request(s, "GET", "/api/settings/public", "", nil); public.Code != 200 || strings.TrimSpace(public.Body.String()) != `{"instanceName":"Home","passwordMinLength":20}` {
+	if public := request(s, "GET", "/api/settings/public", "", nil); public.Code != 200 || strings.TrimSpace(public.Body.String()) != `{"instanceName":"Home","appearance":{"theme":"dark","brand":"molin"},"language":"en","passwordMinLength":20}` {
 		t.Fatal("public settings did not follow", public.Body.String())
 	}
 	// The new minimum applies to the next password, not to the one already set.
