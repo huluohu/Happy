@@ -213,7 +213,7 @@
 - **账户菜单**：侧栏底部的齿轮按钮与个人资料 / 设置入口随 Task 8；在那里的位置现在是一个「退出」按钮。
 
 - **发布证据脚本纳入 `console/`**：✅ 已完成（ec3efe93）——`docker/source-evidence.cjs` 的报告同时携带 web 与 console 两段前端锁与依赖树（console 段来自 console 阶段的挂载树）；清点范围加入 `console/`（排除 node_modules/dist），清单必须含 console 三件套；配对计划的候选与 npm 归档校验覆盖双锁（同一条目双锁声明时须都匹配，报告标注归属树）；`inBundle` 嵌套依赖无独立 registry 地址，由父包的固定 tarball 佐证。其测试（不依赖 Go 与 Docker）全绿；注意 macOS 上跑该测试需 `TMPDIR=<repo>/.cache/tmp`（默认 /var 下有符号链接祖先，会被 evidence 的目录校验拒绝）。
-- **认证与安装收尾**：移除设置码首设流程（`internal/server/first_run.go`、`cmd/happy/first_run.go`、`internal/firstrun` 的票据、`compose.yaml`、`scripts/verify-compose-first-run.py`、README 与 Docker 安装文档、`docker/install-hub.py`）；原生安装助手的 `installed_initialization_required` 状态；五个仍用令牌登录的 Python 验收脚本；`DESIGN.md`、`UX-CONTRACT.md`、`docs/*.md` 里与新设计冲突的条目；全量测试。
+- **认证与安装收尾**：移除设置码首设流程——✅ 已完成（fb671b43，删 8 个 Go 文件与 2 个验收脚本共 −2196 行：`internal/server/first_run.go`、`cmd/happy/first_run.go`、`internal/firstrun` 票据×4 及其测试；`firstrun.Init` 保留 TLS/策略/属主职责但不再生成票据；`container-init` 文案与 compose/README/docker-hub-install.md 改为「打开地址建管理员」；主机冒烟：全新目录 → setup → `/api/setup` 建号成功，数据目录无票据文件。容器内 uid 1000：cmd/happy、firstrun、server 全绿）。**剩余**：`docker/install-hub.py` 的交互式首设段与原生助手 `installed_initialization_required` 状态一并改造（两者同属原生安装流程）；五个仍用令牌登录的 Python 验收脚本；`DESIGN.md`、`UX-CONTRACT.md`、`docs/*.md` 里与新设计冲突的条目；全量测试。
 
 ## Self-Review
 
