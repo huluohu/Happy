@@ -1,0 +1,50 @@
+{
+  "nav": {
+    "main": "Navigation principale",
+    "open": "Ouvrir la navigation",
+    "close": "Fermer la navigation",
+    "overview": "Vue d’ensemble",
+    "group": {
+      "network": "Réseau",
+      "sites": "Sites",
+      "files": "Fichiers",
+      "devices": "Services et appareils",
+      "automation": "Automatisation",
+      "system": "Système"
+    },
+    "legacyHint": "S’ouvre dans la console actuelle",
+    "ddns": "DDNS",
+    "forwarding": "Redirection de ports",
+    "stun": "STUN",
+    "cloudflare": "Cloudflare Tunnel",
+    "frp": "FRP",
+    "web": "Services Web",
+    "certificates": "Certificats publics",
+    "waf": "Coraza WAF",
+    "grpc": "Proxy inverse gRPC",
+    "files": "Gestionnaire de fichiers",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "smb": "SMB",
+    "rclone": "Rclone",
+    "storage": "Gestion du stockage",
+    "docker": "Docker",
+    "terminal": "Terminal Web",
+    "wol": "Réveil réseau",
+    "dlna": "DLNA",
+    "schedule": "Tâches planifiées",
+    "ai": "Assistant IA",
+    "mcp": "Autorisations MCP",
+    "passkey": "Passkey",
+    "thirdParty": "Authentification tierce",
+    "deviceIdentity": "Identité multiappareil",
+    "history": "Tâches et audit",
+    "ipdb": "Bases IP",
+    "icons": "Bibliothèque d’icônes"
+  },
+  "notFound": {
+    "title": "Page introuvable",
+    "body": "L’adresse est peut-être incorrecte, ou la page a été déplacée.",
+    "link": "Retour à la vue d’ensemble"
+  }
+}

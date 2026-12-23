@@ -1,0 +1,172 @@
+import type { Component, Plugin } from "vue";
+import { vi } from "vitest";
+import { createPinia, setActivePinia, type Pinia } from "pinia";
+import { createMemoryHistory, createRouter, type Router } from "vue-router";
+import { mount, type VueWrapper } from "@vue/test-utils";
+import { i18n, setLanguage, baseLanguage } from "../../src/app/i18n";
+
+// What a page needs around it: messages, a store and routes. Tests then find
+// elements by role and text, as a reader does.
+
+const stub = { render: () => null };
+
+export async function routesAt(path: string): Promise<Router> {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/", name: "root", component: stub },
+      { path: "/overview", name: "overview", component: stub },
+      { path: "/login", name: "login", component: stub },
+      { path: "/setup", name: "setup", component: stub },
+      { path: "/recovery", name: "recovery", component: stub },
+      { path: "/system/members", name: "members", component: stub },
+    ],
+  });
+  await router.push(path);
+  await router.isReady();
+  return router;
+}
+
+export async function render(
+  component: Component,
+  path = "/overview",
+  plugins: Plugin[] = [],
+): Promise<{ wrapper: VueWrapper; pinia: Pinia; router: Router }> {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  await setLanguage(baseLanguage);
+  const router = await routesAt(path);
+  const wrapper = mount(component, {
+    global: { plugins: [pinia, router, i18n, ...plugins] },
+    attachTo: document.body,
+  });
+  return { wrapper, pinia, router };
+}
+
+/** What the stubbed server answers: a body with status 200, or a status with a body. */
+export type Reply =
+  | { status: number; body?: unknown }
+  | object
+  | string
+  | number
+  | boolean
+  | null;
+export type Server = Record<string, Reply>;
+
+const refused = () =>
+  new Response(JSON.stringify({ code: "unauthorized" }), {
+    status: 401,
+    headers: { "Content-Type": "application/json" },
+  });
+
+/**
+ * A fetch that answers each path from a table; anything else is a 404.
+ *
+ * It also keeps to the rules the real server ties to cookies, since a page
+ * depends on them: who is signed in is asked with the session cookie, a
+ * sign-in or setup post needs the login intent the browser was handed with
+ * the mode, and signing out takes both away.
+ */
+export function serveRoutes(table: Server): ServerMock {
+  const jar = new Map<string, { value: string; path: string }>();
+  let issued = 0;
+  const carried = (path: string, name: string) => {
+    const cookie = jar.get(name);
+    return !!cookie && (cookie.path === "/" || path.startsWith(cookie.path));
+  };
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const path = new URL(String(input), "http://127.0.0.1:16666").pathname;
+      const signingIn =
+        method === "POST" && (path === "/api/login" || path === "/api/setup");
+      if (signingIn && !carried(path, "happy-login-intent")) return refused();
+      const reply = table[`${method} ${path}`] ?? table[path];
+      // A table entry for the profile stands in for whatever the cookie would say.
+      if (
+        reply === undefined &&
+        method === "GET" &&
+        path === "/api/account/me" &&
+        !carried(path, "happy_session")
+      ) {
+        return refused();
+      }
+      if (reply === undefined)
+        return new Response("404 page not found\n", { status: 404 });
+      const response =
+        reply && typeof reply === "object" && "status" in reply
+          ? new Response(
+              JSON.stringify(
+                "body" in reply ? reply.body : { code: "unauthorized" },
+              ),
+              {
+                status: reply.status,
+                headers: { "Content-Type": "application/json" },
+              },
+            )
+          : new Response(JSON.stringify(reply ?? {}), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+      if (response.ok && path === "/api/auth/mode") {
+        jar.set("happy-login-intent", {
+          value: `intent-${++issued}`,
+          path: "/api",
+        });
+      }
+      if (response.ok && signingIn)
+        jar.set("happy_session", { value: `session-${++issued}`, path: "/" });
+      if (path === "/api/logout") jar.clear();
+      return response;
+    },
+  );
+  // The table stays reachable, so a test can change what the server says later.
+  Object.assign(fetchMock, { table });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock as ServerMock;
+}
+
+export type ServerMock = ReturnType<typeof vi.fn> & { table: Server };
+
+/** The body a page sent to a path, or undefined when it sent nothing there. */
+export function sentTo(server: ServerMock, path: string): unknown {
+  const call = server.mock.calls.find(([url]) => String(url).includes(path));
+  return call
+    ? JSON.parse((call[1] as RequestInit | undefined)?.body as string)
+    : undefined;
+}
+
+export const profile = {
+  identity: {
+    label: "管理员",
+    username: "admin",
+    role: "owner",
+    kind: "local-account",
+    scoped: false,
+  },
+  session: {
+    expiresAt: "2026-12-23T11:00:00Z",
+    stamp: "a".repeat(64),
+    ownerStamp: "b".repeat(64),
+  },
+  capabilities: {
+    profileEdit: true,
+    accountsManage: true,
+    sessionsManage: true,
+  },
+};
+
+export const publicSettings = {
+  instanceName: "Happy",
+  appearance: { theme: "system", brand: "jize" },
+  language: "zh-Hans",
+  passwordMinLength: 12,
+};
+
+export function signedInFetch(): ServerMock {
+  return serveRoutes({
+    "/api/auth/mode": { kind: "local-account" },
+    "/api/settings/public": publicSettings,
+    "/api/account/me": profile,
+  });
+}

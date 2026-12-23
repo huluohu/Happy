@@ -1,0 +1,86 @@
+import type { IconName } from "../components/ui/icons";
+
+export interface NavEntry {
+  /** Also the message key under `shell.nav`. */
+  key: string;
+  icon: IconName;
+  /** A page of this console. Without it the entry opens the current console. */
+  to?: { name: string };
+}
+
+export interface NavGroup {
+  key: string;
+  icon: IconName;
+  entries: NavEntry[];
+}
+
+/**
+ * The information architecture. A module appears here once it has a place to
+ * go: its own page, or the current console until it moves over.
+ */
+export const navigation: NavGroup[] = [
+  {
+    key: "network",
+    icon: "network",
+    entries: [
+      { key: "ddns", icon: "globe" },
+      { key: "forwarding", icon: "arrowLeftRight" },
+      { key: "stun", icon: "radio" },
+      { key: "cloudflare", icon: "cloud" },
+      { key: "frp", icon: "route" },
+    ],
+  },
+  {
+    key: "sites",
+    icon: "appWindow",
+    entries: [
+      { key: "web", icon: "globe" },
+      { key: "certificates", icon: "shieldCheck" },
+      { key: "waf", icon: "blocks" },
+      { key: "grpc", icon: "arrowLeftRight" },
+    ],
+  },
+  {
+    key: "files",
+    icon: "folder",
+    entries: [
+      { key: "files", icon: "folder" },
+      { key: "webdav", icon: "folder" },
+      { key: "ftp", icon: "folder" },
+      { key: "smb", icon: "folder" },
+      { key: "rclone", icon: "folder" },
+      { key: "storage", icon: "database" },
+    ],
+  },
+  {
+    key: "devices",
+    icon: "server",
+    entries: [
+      { key: "docker", icon: "blocks" },
+      { key: "terminal", icon: "terminal" },
+      { key: "wol", icon: "power" },
+      { key: "dlna", icon: "monitorSmartphone" },
+    ],
+  },
+  {
+    key: "automation",
+    icon: "zap",
+    entries: [
+      { key: "schedule", icon: "calendarClock" },
+      { key: "ai", icon: "sprout" },
+      { key: "mcp", icon: "keyRound" },
+    ],
+  },
+  {
+    key: "system",
+    icon: "settings",
+    entries: [
+      { key: "passkey", icon: "fingerprint" },
+      { key: "thirdParty", icon: "scanFace" },
+      { key: "deviceIdentity", icon: "monitorSmartphone" },
+      { key: "history", icon: "history" },
+      { key: "ipdb", icon: "database" },
+      { key: "icons", icon: "image" },
+    ],
+  },
+];

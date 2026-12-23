@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "Langue"
+  },
+  "signOut": "Se déconnecter",
+  "role": {
+    "owner": "Administrateur",
+    "viewer": "Lecture seule"
+  },
+  "retry": "Réessayer",
+  "error": {
+    "network": "Happy est injoignable. Vérifiez la connexion et réessayez.",
+    "generic": "Une erreur est survenue. Réessayez plus tard.",
+    "rate_limited": "Trop de tentatives. Réessayez dans une minute.",
+    "login_unavailable": "La connexion est indisponible pour le moment. Réessayez plus tard.",
+    "unavailable": "Happy ne répond pas"
+  },
+  "pending": {
+    "title": "Cette page est encore en construction",
+    "body": "Elle n’a pas encore été reprise de la console actuelle, où tout continue de fonctionner comme avant.",
+    "link": "Ouvrir la console actuelle"
+  },
+  "loading": "Chargement…"
+}

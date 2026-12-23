@@ -1,0 +1,50 @@
+{
+  "nav": {
+    "main": "主導覽",
+    "open": "展導覽",
+    "close": "收導覽",
+    "overview": "總覽",
+    "group": {
+      "network": "網路",
+      "sites": "網站",
+      "files": "檔案",
+      "devices": "器用",
+      "automation": "自動",
+      "system": "系統"
+    },
+    "legacyHint": "於舊控制臺開啟",
+    "ddns": "DDNS",
+    "forwarding": "埠轉送",
+    "stun": "STUN",
+    "cloudflare": "Cloudflare Tunnel",
+    "frp": "FRP",
+    "web": "Web 服務",
+    "certificates": "公證",
+    "waf": "Coraza WAF",
+    "grpc": "gRPC 反向代理",
+    "files": "檔案之治",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "smb": "SMB",
+    "rclone": "Rclone",
+    "storage": "儲存之治",
+    "docker": "Docker",
+    "terminal": "Web 終端",
+    "wol": "網路喚醒",
+    "dlna": "DLNA",
+    "schedule": "定時之務",
+    "ai": "AI 佐理",
+    "mcp": "MCP 授權",
+    "passkey": "Passkey",
+    "thirdParty": "外部驗證",
+    "deviceIdentity": "跨器身分",
+    "history": "作業與稽察",
+    "ipdb": "IP 位址庫",
+    "icons": "圖符庫"
+  },
+  "notFound": {
+    "title": "尋不得此頁",
+    "body": "址或有誤，或此頁已徙。",
+    "link": "返總覽"
+  }
+}

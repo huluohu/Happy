@@ -1,0 +1,50 @@
+{
+  "nav": {
+    "main": "主导航",
+    "open": "打开导航",
+    "close": "关闭导航",
+    "overview": "总览",
+    "group": {
+      "network": "网络",
+      "sites": "网站",
+      "files": "文件",
+      "devices": "服务与设备",
+      "automation": "自动化",
+      "system": "系统"
+    },
+    "legacyHint": "在旧版控制台中打开",
+    "ddns": "DDNS",
+    "forwarding": "端口转发",
+    "stun": "STUN",
+    "cloudflare": "Cloudflare Tunnel",
+    "frp": "FRP",
+    "web": "Web 服务",
+    "certificates": "公开证书",
+    "waf": "Coraza WAF",
+    "grpc": "gRPC 反向代理",
+    "files": "文件管理",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "smb": "SMB",
+    "rclone": "Rclone",
+    "storage": "存储管理",
+    "docker": "Docker",
+    "terminal": "Web 终端",
+    "wol": "网络唤醒",
+    "dlna": "DLNA",
+    "schedule": "计划任务",
+    "ai": "AI 助手",
+    "mcp": "MCP 授权",
+    "passkey": "Passkey",
+    "thirdParty": "第三方认证",
+    "deviceIdentity": "跨设备身份",
+    "history": "作业与审计",
+    "ipdb": "IP 地址库",
+    "icons": "图标库"
+  },
+  "notFound": {
+    "title": "找不到这个页面",
+    "body": "地址可能不对，或者这个页面已经移动了。",
+    "link": "回到总览"
+  }
+}

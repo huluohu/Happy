@@ -12,7 +12,12 @@ export default tseslint.config(
   {
     files: ["**/*.vue"],
     languageOptions: { parserOptions: { parser: tseslint.parser } },
-    rules: { "no-undef": "off" },
+    rules: {
+      "no-undef": "off",
+      // Props are declared with TypeScript: `?:` already says a prop may be
+      // left out, so no default has to be spelled for it.
+      "vue/require-default-prop": "off",
+    },
   },
   { ignores: ["dist/**", "node_modules/**"] },
 );

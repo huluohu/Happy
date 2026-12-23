@@ -1,0 +1,133 @@
+import {
+  createRouter,
+  createWebHistory,
+  type RouteLocationRaw,
+  type RouteRecordRaw,
+  type Router,
+  type RouterHistory,
+} from "vue-router";
+import { whenSessionEnded } from "./api";
+import { applyInstancePreferences } from "./boot";
+import { useSession } from "./session";
+
+declare module "vue-router" {
+  interface RouteMeta {
+    /** The one authentication page a route is, when it is one. */
+    auth?: "setup" | "login" | "recovery";
+    /** Message key of the page title. */
+    title?: string;
+  }
+}
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: "/setup",
+    name: "setup",
+    component: () => import("../features/auth/SetupPage.vue"),
+    meta: { auth: "setup", title: "auth.setup.title" },
+  },
+  {
+    path: "/login",
+    name: "login",
+    component: () => import("../features/auth/LoginPage.vue"),
+    meta: { auth: "login", title: "auth.login.title" },
+  },
+  {
+    path: "/recovery",
+    name: "recovery",
+    component: () => import("../features/auth/RecoveryPage.vue"),
+    meta: { auth: "recovery", title: "auth.recovery.title" },
+  },
+  {
+    path: "/",
+    component: () => import("../components/layout/AppShell.vue"),
+    children: [
+      { path: "", redirect: { name: "overview" } },
+      {
+        path: "overview",
+        name: "overview",
+        component: () => import("../features/overview/OverviewPage.vue"),
+        meta: { title: "shell.nav.overview" },
+      },
+      {
+        path: ":pathMatch(.*)*",
+        name: "not-found",
+        component: () => import("../features/shared/NotFoundPage.vue"),
+        meta: { title: "shell.notFound.title" },
+      },
+    ],
+  },
+];
+
+/** Where a sign-in leads: back to the page that asked for it, or the overview. */
+export function afterSignIn(redirect: unknown): RouteLocationRaw {
+  if (
+    typeof redirect === "string" &&
+    redirect.startsWith("/") &&
+    !redirect.startsWith("//")
+  )
+    return redirect;
+  return { name: "overview" };
+}
+
+export function createAppRouter(history: RouterHistory): Router {
+  const router = createRouter({
+    history,
+    routes,
+    scrollBehavior: () => ({ top: 0 }),
+  });
+
+  // Called once a Pinia exists: it reads the store, so it cannot be set up at import.
+  const session = () => useSession();
+  // True while navigation is on its way to setup, sign-in or recovery.
+  let headingToAuth = false;
+
+  router.beforeEach(async (to) => {
+    const store = session();
+    headingToAuth = to.meta.auth !== undefined;
+    // Without the mode nothing can be decided, so a failure here stops navigation.
+    // On the way to an authentication page the instance is asked afresh: that
+    // is where the browser is handed the login intent a sign-in is posted with.
+    await (headingToAuth ? store.refresh() : store.load());
+    await applyInstancePreferences(store);
+    const mode = store.mode;
+    if (mode === null) throw new Error("auth_mode_unknown");
+
+    if (to.meta.auth) {
+      // Until an owner exists, setup is the only page; in recovery, the guide is.
+      if (mode !== "local-account")
+        return to.name === mode ? true : { name: mode };
+      if (store.signedIn) return { name: "overview" };
+      return to.name === "login" ? true : { name: "login" };
+    }
+    if (mode !== "local-account") return { name: mode };
+    if (!store.signedIn) {
+      return {
+        name: "login",
+        query: to.name === "overview" ? {} : { redirect: to.fullPath },
+      };
+    }
+    return true;
+  });
+
+  whenSessionEnded(() => {
+    session().profile = null;
+    const current = router.currentRoute.value;
+    // A session that ends while a page is open sends back to sign-in, with a
+    // way back. Not when that is where the reader is already heading: asking
+    // the instance on the way there finds the same session gone.
+    if (current.name && !current.meta.auth && !headingToAuth) {
+      void router.replace({
+        name: "login",
+        query: { redirect: current.fullPath, reason: "session-ended" },
+      });
+    }
+  });
+
+  router.afterEach(() => void (headingToAuth = false));
+  router.onError(() => void (headingToAuth = false));
+
+  return router;
+}
+
+export const router = createAppRouter(createWebHistory());

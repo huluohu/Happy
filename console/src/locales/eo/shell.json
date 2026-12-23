@@ -1,0 +1,50 @@
+{
+  "nav": {
+    "main": "Ĉefa navigado",
+    "open": "Malfermi navigadon",
+    "close": "Fermi navigadon",
+    "overview": "Superrigardo",
+    "group": {
+      "network": "Reto",
+      "sites": "Retejoj",
+      "files": "Dosieroj",
+      "devices": "Servoj kaj aparatoj",
+      "automation": "Aŭtomatigo",
+      "system": "Sistemo"
+    },
+    "legacyHint": "Malfermiĝas en la nuna konzolo",
+    "ddns": "DDNS",
+    "forwarding": "Porda plusendo",
+    "stun": "STUN",
+    "cloudflare": "Cloudflare Tunnel",
+    "frp": "FRP",
+    "web": "Retaj servoj",
+    "certificates": "Publikaj atestiloj",
+    "waf": "Coraza WAF",
+    "grpc": "gRPC inversa prokurilo",
+    "files": "Dosieradministrilo",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "smb": "SMB",
+    "rclone": "Rclone",
+    "storage": "Stokada administrado",
+    "docker": "Docker",
+    "terminal": "Reta terminalo",
+    "wol": "Reta vekado",
+    "dlna": "DLNA",
+    "schedule": "Planitaj taskoj",
+    "ai": "AI asistanto",
+    "mcp": "MCP-permesoj",
+    "passkey": "Passkey",
+    "thirdParty": "Triaparta ensaluto",
+    "deviceIdentity": "Pluraparata identeco",
+    "history": "Taskoj kaj revizio",
+    "ipdb": "IP-datumbazoj",
+    "icons": "Bildsimbola biblioteko"
+  },
+  "notFound": {
+    "title": "Paĝo ne trovita",
+    "body": "La adreso eble estas erara, aŭ la paĝo moviĝis.",
+    "link": "Reen al superrigardo"
+  }
+}

@@ -89,11 +89,13 @@
 - 基础组件：Button、IconButton、Field、Input、Checkbox、Select、Dialog、Card、StatusDot、DataTable、Tabs、Toast、AttentionStrip、KpiTile、EmptyState。
 - 命令：`npm run build`、`npm test`、`npm run typecheck`、`npm run lint`、`npm run format`。
 
-- [ ] **Step 1: 写失败的测试**：每个基础组件一条渲染与可访问名测试；i18n 六种语言的键集合一致。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**（动工前加载 design 技能；令牌、字号、间距以样稿为准）
-- [ ] **Step 4: 跑测试、类型检查、lint 全部通过**
-- [ ] **Step 5: 提交** `console: scaffold, design tokens and base components`
+**实现说明（2026-12-23）**：令牌在 `console/src/styles/tokens.css`——默认族霁泽/墨麟随 `color-scheme` 切换，苍虬、瑶鹿各为整套配色；文档元素上 `data-palette` 选配色、`data-mode` 选明暗（`src/app/theme.ts`）。**根字号保持浏览器默认的 16px**，正文的 14px 设在 `body` 上：Tailwind 的间距与字号工具都按 rem 计，把根字号改成 14px 会把整套间距和标题字号缩小 12.5%（在真实浏览器里量出来才发现）。页面容器 `.page` 是具名容器查询（`container: page / inline-size`）。`eslint-config-prettier` 关掉与格式化重叠的规则，格式只归 Prettier；`vue/require-default-prop` 对用 TypeScript 声明的可选 props 关闭。文案由 `@intlify/unplugin-vue-i18n` 在构建时编译成语法树，运行时解释求值，不需要 eval——服务端的内容安全策略是 `script-src 'self'`，已在真实浏览器下验证六种语言都能渲染；简体中文随主包，其余五种按需加载。
+
+- [x] **Step 1: 写失败的测试**：每个基础组件一条渲染与可访问名测试；i18n 六种语言的键集合一致。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**（动工前加载 design 技能；令牌、字号、间距以样稿为准）
+- [x] **Step 4: 跑测试、类型检查、lint 全部通过**
+- [x] **Step 5: 提交** `console: scaffold, design tokens and base components`
 
 ### Task 5: 外壳、路由与会话
 
@@ -106,11 +108,13 @@
 - 侧栏按信息架构分组（总览、网络、网站、文件、服务与设备、自动化、系统）；尚未迁移的条目指向 `/legacy/`。
 - 主题：跟随系统 / 浅色 / 深色，品牌主题四种；语言六种；浏览器本地的选择优先于实例默认值。
 
-- [ ] **Step 1: 写失败的测试**：守卫的四种去向；退出后回到 `/login`；外壳在三种内容区宽度下的结构（用容器查询的断点类名不作为断言依据，只断言渲染顺序与可访问名）。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**
-- [ ] **Step 4: 跑测试确认通过**，并在 1500 / 1180 / 760 / 390 像素截图核对
-- [ ] **Step 5: 提交** `console: app shell, routing and session state`
+**实现说明**：`src/app/router.ts` 的守卫先读模式：普通页面用 `session.load()`（整个页面生命周期只问一次，失败才重试），进入认证页时用 `session.refresh()` 重新读取——服务端在给出模式时签发登录意图 cookie（5 分钟有效），退出登录会注销它，所以退出后或会话过期后回到登录页必须重新取，否则登录会被拒；单测里的假服务端（`tests/support/harness.ts`）内置了这条 cookie 规则，这个问题就是在真实浏览器里退出后再登录时暴露的。会话中途失效时守卫回到登录页并带上返回地址，且不会在途中反复触发（`headingToAuth`）。窄于 900 像素时侧栏移入抽屉（Reka UI 的 Dialog，带遮罩、关闭按钮、Escape 关闭与焦点管理）。顶栏的全局搜索推迟到总览页有内容可跳转时再做。外壳与抽屉在 1500 / 1180 / 1000 / 760 / 390 宽度下截图核对过，均无横向溢出。
+
+- [x] **Step 1: 写失败的测试**：守卫的四种去向；退出后回到 `/login`；外壳在三种内容区宽度下的结构（用容器查询的断点类名不作为断言依据，只断言渲染顺序与可访问名）。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**
+- [x] **Step 4: 跑测试确认通过**，并在 1500 / 1180 / 760 / 390 像素截图核对
+- [x] **Step 5: 提交** `console: app shell, routing and session state`
 
 ### Task 6: 首设页与登录页
 
@@ -122,11 +126,13 @@
 - 首设页：用户名、显示名称（选填）、密码、确认密码，主按钮「完成设置并进入」；卡片下方一句初始化前的说明；成功后进入 `/overview`。用户名规则与服务端一致：`^[a-z0-9][a-z0-9_-]{2,47}$`。错误码映射：`password_invalid`（太短，显示当前最短长度）、`password_blocked`（太常见或包含用户名）、`identity_invalid`（用户名或显示名称不合法）、`rate_limited`（稍后再试）。
 - 登录页：用户名、密码（可显示）、「保持登录 30 天」、「忘记密码？」（展开后给出 `docker exec -it <容器名> happy account reset-password` 与原生安装的命令）、主按钮「登录」。`unauthorized` 统一显示同一句话。
 
-- [ ] **Step 1: 写失败的测试**：首设提交成功后的跳转；各错误码的文案；确认密码不一致不发请求；登录勾选保持登录时请求体带 `remember:true`；登录失败统一文案。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**（版式按设计文档 5.5：品牌左上、语言右上、居中卡片、右下角极淡的麒麟水印）
-- [ ] **Step 4: 跑测试确认通过**，并在 1500 / 1180 / 760 / 390 像素截图核对
-- [ ] **Step 5: 提交** `console: setup and sign-in pages`
+**实现说明**：版式 `components/layout/AuthLayout.vue`。容器用 `overflow: clip` 而不是 `hidden`——水印故意伸出容器，`hidden` 会让容器变成可滚动区域，输入框获得焦点时整页被滚向水印（在真实浏览器里量到横向 48 像素、纵向 72 像素的偏移）。用户名下方无常驻规则提示，与样稿一致；规则在出错时给出。校验失败后焦点移到第一个出错的输入框。`<html lang>` 随语言切换更新。**「忘记密码？」一段随 Task 9 一起提交**：它给出的是重置命令，命令存在之前不能印在页面上。
+
+- [x] **Step 1: 写失败的测试**：首设提交成功后的跳转；各错误码的文案；确认密码不一致不发请求；登录勾选保持登录时请求体带 `remember:true`；登录失败统一文案。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**（版式按设计文档 5.5：品牌左上、语言右上、居中卡片、右下角极淡的麒麟水印）
+- [x] **Step 4: 跑测试确认通过**，并在 1500 / 1180 / 760 / 390 像素截图核对
+- [x] **Step 5: 提交** `console: setup and sign-in pages`
 
 ### Task 7: 总览页
 
@@ -190,6 +196,9 @@
 ---
 
 ## 之后的计划
+
+- **顶栏的全局搜索与提醒**：等总览页接入数据后再做（搜索要有可跳转的页面，提醒要有 `attention` 列表）。
+- **账户菜单**：侧栏底部的齿轮按钮与个人资料 / 设置入口随 Task 8；在那里的位置现在是一个「退出」按钮。
 
 - **发布证据脚本纳入 `console/`**：`docker/source-evidence.cjs` 与 `scripts/docker-source-pair.cjs`（及其测试 `scripts/test-docker-source-evidence.cjs`）按目录清点构成产品的源码，目前只认 `web/`。新控制台已是产品的一部分，发布前要把 `console/` 加进清点范围并同样校验其锁文件与依赖树，否则发布证据会漏掉这部分源码。本地可运行其测试验证（不依赖 Go 与 Docker）。
 - **认证与安装收尾**：移除设置码首设流程（`internal/server/first_run.go`、`cmd/happy/first_run.go`、`internal/firstrun` 的票据、`compose.yaml`、`scripts/verify-compose-first-run.py`、README 与 Docker 安装文档、`docker/install-hub.py`）；原生安装助手的 `installed_initialization_required` 状态；五个仍用令牌登录的 Python 验收脚本；`DESIGN.md`、`UX-CONTRACT.md`、`docs/*.md` 里与新设计冲突的条目；全量测试。

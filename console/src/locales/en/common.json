@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "Language"
+  },
+  "signOut": "Sign out",
+  "role": {
+    "owner": "Administrator",
+    "viewer": "Read only"
+  },
+  "retry": "Try again",
+  "error": {
+    "network": "Happy could not be reached. Check the connection and try again.",
+    "generic": "Something went wrong. Try again later.",
+    "rate_limited": "Too many attempts. Try again in a minute.",
+    "login_unavailable": "Sign-in is unavailable right now. Try again later.",
+    "unavailable": "Happy did not answer"
+  },
+  "pending": {
+    "title": "This page is still being built",
+    "body": "It has not moved over from the current console yet, where everything keeps working as before.",
+    "link": "Open the current console"
+  },
+  "loading": "Loading…"
+}

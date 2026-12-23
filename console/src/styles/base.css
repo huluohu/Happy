@@ -1,21 +1,74 @@
 @import "tailwindcss";
-
-/* The few colours the placeholder page needs, from the approved palette. The
-   full token set arrives with the design system. */
-:root {
-  color-scheme: light dark;
-  --bg: light-dark(#f4f6f5, #15191a);
-  --text: light-dark(#1f2e29, #e9efeb);
-  --surface: light-dark(#ffffff, #1e2425);
-  --line: light-dark(#d2dcd7, #3b4743);
-  --muted: light-dark(#5e726a, #a3b2ac);
-  --accent-text: light-dark(#2e5747, #c9dcd1);
-}
+@import "./tokens.css";
 
 html {
-  background: var(--bg);
-  color: var(--text);
-  font-family:
-    -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans CJK SC",
-    "Microsoft YaHei", system-ui, sans-serif;
+  background: var(--canvas);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/*
+ * Body text is 14px. The root keeps the browser's 16px on purpose: every
+ * spacing and type utility is in rem, so a smaller root would shrink them all.
+ */
+body {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Keyboard focus is always visible, in the accent. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/*
+ * A page. Layouts switch on the width of this container, not of the window, so
+ * they hold whether or not the sidebar is shown.
+ */
+.page {
+  container: page / inline-size;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1240px;
+  padding: 28px 32px 40px;
+}
+.page > * + * {
+  margin-top: 16px;
+}
+@media (max-width: 520px) {
+  .page {
+    padding: 20px 16px 32px;
+  }
+}
+
+/* Figures that must line up: counts, measures, times. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+.fade-in {
+  animation: fade-in 160ms ease-out;
+}
+.slide-in {
+  animation: slide-in 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

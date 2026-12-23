@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "Lingvo"
+  },
+  "signOut": "Elsaluti",
+  "role": {
+    "owner": "Administranto",
+    "viewer": "Nurlega"
+  },
+  "retry": "Reprovi",
+  "error": {
+    "network": "Ne povis atingi Happy. Kontrolu la konekton kaj reprovu.",
+    "generic": "Io misfunkciis. Reprovu poste.",
+    "rate_limited": "Tro da provoj. Reprovu post minuto.",
+    "login_unavailable": "Ensaluto ne disponeblas nun. Reprovu poste.",
+    "unavailable": "Happy ne respondas"
+  },
+  "pending": {
+    "title": "Ĉi tiu paĝo ankoraŭ konstruiĝas",
+    "body": "Ĝi ankoraŭ ne transiris de la nuna konzolo, kie ĉio funkcias kiel antaŭe.",
+    "link": "Malfermi la nunan konzolon"
+  },
+  "loading": "Ŝargado…"
+}

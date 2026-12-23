@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "语言"
+  },
+  "signOut": "退出",
+  "role": {
+    "owner": "管理员",
+    "viewer": "只读"
+  },
+  "retry": "重试",
+  "error": {
+    "network": "无法连接到大喜，请检查网络后重试。",
+    "generic": "出了点问题，请稍后重试。",
+    "rate_limited": "尝试次数太多，请一分钟后再试。",
+    "login_unavailable": "暂时无法登录，请稍后重试。",
+    "unavailable": "大喜没有应答"
+  },
+  "pending": {
+    "title": "这一页正在建设中",
+    "body": "它还没有从旧版控制台迁过来，现有功能在那里照常可用。",
+    "link": "打开旧版控制台"
+  },
+  "loading": "正在加载…"
+}

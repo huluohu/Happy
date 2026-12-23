@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "言文"
+  },
+  "signOut": "登出",
+  "role": {
+    "owner": "司理",
+    "viewer": "惟讀"
+  },
+  "retry": "再試",
+  "error": {
+    "network": "不能通於大喜，請察網路而復試之。",
+    "generic": "事有未諧，請稍後再試。",
+    "rate_limited": "試之過頻，請俟一分再試。",
+    "login_unavailable": "暫未能登入，請稍後再試。",
+    "unavailable": "大喜未應"
+  },
+  "pending": {
+    "title": "此頁方在營造",
+    "body": "尚未自舊控制臺遷來；舊有之功，於彼如常。",
+    "link": "開舊控制臺"
+  },
+  "loading": "載入中…"
+}

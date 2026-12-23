@@ -1,0 +1,133 @@
+/*
+ * Design tokens. Three palettes: the default family, 苍虬 and 瑶鹿.
+ * `data-palette` on the document element picks one; `data-mode` picks the half.
+ *
+ * The accent is spent in one place at a time: the primary button, the current
+ * navigation item, the focus ring and one text link.
+ */
+
+/*
+ * The default family, 霁泽 in the light and 墨麟 in the dark. Which half applies
+ * follows the reader's system, unless `data-mode` pins one.
+ */
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f4f6f5, #15191a);
+  --surface: light-dark(#ffffff, #1e2425);
+  --raised: light-dark(#ebf0ed, #283031);
+  --ink: light-dark(#1f2e29, #e9efeb);
+  --muted: light-dark(#5e726a, #a3b2ac);
+  --faint: light-dark(#8c9c95, #7e8f88);
+  --line: light-dark(#d2dcd7, #3b4743);
+  --hair: light-dark(#e5ebe8, #2c3633);
+  --accent: light-dark(#3d6a5a, #a7c4b6);
+  --accent-hover: light-dark(#325547, #bed4c8);
+  --on-accent: light-dark(#ffffff, #13261d);
+  --selected: light-dark(#e3eee8, #2b3e35);
+  --accent-text: light-dark(#2e5747, #c9dcd1);
+  --ok: light-dark(#286348, #a4d1b3);
+  --warn: light-dark(#845b16, #d8bf88);
+  --bad: light-dark(#a83232, #eeaca8);
+  --count: light-dark(#4e6259, #bcc8c2);
+  --mark: light-dark(#346453, #a7c4b6);
+  --focus: color-mix(in srgb, var(--accent) 26%, transparent);
+  --button-highlight: light-dark(
+    rgba(255, 255, 255, 0.18),
+    rgba(255, 255, 255, 0.08)
+  );
+  --shadow-card: 0 1px 2px
+    light-dark(rgba(23, 43, 35, 0.06), rgba(0, 0, 0, 0.45));
+  --shadow-strong: light-dark(rgba(23, 43, 35, 0.16), rgba(0, 0, 0, 0.6));
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+}
+
+:root[data-mode="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-palette="cangqiu"] {
+  color-scheme: dark;
+  --canvas: #142c39;
+  --surface: #1c3a49;
+  --raised: #294b5b;
+  --ink: #e1eff2;
+  --muted: #aec8d2;
+  --faint: #8dabb8;
+  --line: #486775;
+  --hair: #385361;
+  --accent: #8bcbd2;
+  --accent-hover: #a7dbe0;
+  --on-accent: #15333d;
+  --selected: #2c5160;
+  --accent-text: #a7dbe0;
+  --ok: #a2d6b9;
+  --warn: #e4c58b;
+  --bad: #f3b1a8;
+  --count: #9fb9c4;
+  --mark: #8bcbd2;
+}
+
+:root[data-palette="yaolu"] {
+  color-scheme: light;
+  --canvas: #f4f6ed;
+  --surface: #fcfdf8;
+  --raised: #e7edde;
+  --ink: #354230;
+  --muted: #606e55;
+  --faint: #7a8b6e;
+  --line: #d4ddc9;
+  --hair: #dfe5d6;
+  --accent: #536d42;
+  --accent-hover: #415a31;
+  --on-accent: #ffffff;
+  --selected: #e4edd9;
+  --accent-text: #415a31;
+  --ok: #3d6638;
+  --warn: #815c1b;
+  --bad: #a23936;
+  --count: #56654a;
+  --mark: #536d42;
+}
+
+/* The tokens as Tailwind utilities: bg-canvas, text-ink, border-line, … */
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-hair: var(--hair);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-selected: var(--selected);
+  --color-accent-text: var(--accent-text);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-count: var(--count);
+  --color-mark: var(--mark);
+  --color-focus-ring: var(--focus);
+
+  --radius-control: 8px;
+  --radius-card: 14px;
+
+  /* The system stack, in the order each platform serves Chinese best. */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
+    "Noto Sans CJK SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  /* The wordmark and nothing else. */
+  --font-serif:
+    "Noto Serif", "Songti SC", "STSong", "Source Han Serif SC", Georgia, serif;
+  /* Addresses, ports, hashes, commands. */
+  --font-mono:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --shadow-card: var(--shadow-card);
+  --shadow-strong: var(--shadow-strong);
+}

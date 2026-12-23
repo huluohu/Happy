@@ -1,0 +1,24 @@
+{
+  "language": {
+    "label": "語言"
+  },
+  "signOut": "登出",
+  "role": {
+    "owner": "管理員",
+    "viewer": "唯讀"
+  },
+  "retry": "重試",
+  "error": {
+    "network": "無法連線到大喜，請檢查網路後重試。",
+    "generic": "發生問題，請稍後再試。",
+    "rate_limited": "嘗試次數過多，請一分鐘後再試。",
+    "login_unavailable": "暫時無法登入，請稍後再試。",
+    "unavailable": "大喜沒有回應"
+  },
+  "pending": {
+    "title": "這一頁正在建置中",
+    "body": "它還沒有從舊版控制台遷移過來，現有功能在舊版控制台照常可用。",
+    "link": "開啟舊版控制台"
+  },
+  "loading": "載入中…"
+}

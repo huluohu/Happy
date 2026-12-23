@@ -1,0 +1,50 @@
+{
+  "nav": {
+    "main": "Main navigation",
+    "open": "Open navigation",
+    "close": "Close navigation",
+    "overview": "Overview",
+    "group": {
+      "network": "Network",
+      "sites": "Sites",
+      "files": "Files",
+      "devices": "Services & devices",
+      "automation": "Automation",
+      "system": "System"
+    },
+    "legacyHint": "Opens in the current console",
+    "ddns": "DDNS",
+    "forwarding": "Port forwarding",
+    "stun": "STUN",
+    "cloudflare": "Cloudflare Tunnel",
+    "frp": "FRP",
+    "web": "Web services",
+    "certificates": "Public certificates",
+    "waf": "Coraza WAF",
+    "grpc": "gRPC reverse proxy",
+    "files": "File manager",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "smb": "SMB",
+    "rclone": "Rclone",
+    "storage": "Storage management",
+    "docker": "Docker",
+    "terminal": "Web terminal",
+    "wol": "Wake on LAN",
+    "dlna": "DLNA",
+    "schedule": "Scheduled tasks",
+    "ai": "AI assistant",
+    "mcp": "MCP grants",
+    "passkey": "Passkey",
+    "thirdParty": "Third-party sign-in",
+    "deviceIdentity": "Cross-device identity",
+    "history": "Jobs & audit",
+    "ipdb": "IP databases",
+    "icons": "Icon library"
+  },
+  "notFound": {
+    "title": "Page not found",
+    "body": "The address may be wrong, or the page has moved.",
+    "link": "Back to overview"
+  }
+}

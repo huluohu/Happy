@@ -1,0 +1,75 @@
+/** A request the server answered with an error, or could not answer at all. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    /** The server's error code, `unauthorized`, or `network_error`. */
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = "ApiError";
+  }
+}
+
+interface Options {
+  method?: "GET" | "POST" | "PUT";
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+let sessionEnded: (() => void) | undefined;
+
+/** Registers what happens when a request finds the session gone; called once at startup. */
+export function whenSessionEnded(handler: () => void): void {
+  sessionEnded = handler;
+}
+
+async function errorCode(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "code" in body &&
+      typeof body.code === "string" &&
+      body.code
+    ) {
+      return body.code;
+    }
+  } catch {
+    // Not JSON: the status says enough.
+  }
+  return `http_${response.status}`;
+}
+
+/** Calls the management API. Same-origin, never cached, JSON in and out. */
+export async function request<T>(
+  path: string,
+  options: Options = {},
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers:
+        options.body === undefined
+          ? undefined
+          : { "Content-Type": "application/json" },
+      body:
+        options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    });
+  } catch (error) {
+    throw error instanceof DOMException && error.name === "AbortError"
+      ? error
+      : new ApiError(0, "network_error");
+  }
+  if (response.status === 401) {
+    sessionEnded?.();
+    throw new ApiError(401, "unauthorized");
+  }
+  if (!response.ok)
+    throw new ApiError(response.status, await errorCode(response));
+  return (await response.json()) as T;
+}

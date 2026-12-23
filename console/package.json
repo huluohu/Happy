@@ -12,10 +12,17 @@
     "format:write": "prettier --write src tests index.html vite.config.ts vitest.config.ts eslint.config.js"
   },
   "dependencies": {
-    "vue": "^3.5.48"
+    "@tanstack/vue-query": "^5.108.9",
+    "lucide-vue-next": "^1.0.0",
+    "pinia": "^3.0.4",
+    "reka-ui": "^2.12.0",
+    "vue": "^3.5.48",
+    "vue-i18n": "^11.5.3",
+    "vue-router": "^4.6.5"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@intlify/unplugin-vue-i18n": "^11.2.10",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-vue": "^6.1.2",
     "@vue/test-utils": "^2.6.0",
