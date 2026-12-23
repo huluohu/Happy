@@ -9,6 +9,9 @@ const read = p => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const lock = JSON.parse(read("web/package-lock.json"));
 const installed = {...lock.packages};
 delete installed[""];
+const consoleLock = JSON.parse(read("console/package-lock.json"));
+const consoleInstalled = {...consoleLock.packages};
+delete consoleInstalled[""];
 const mod = read("go.mod"), sum = read("go.sum");
 const native = read("scripts/frp-native-supplement.py");
 function fixture(arch) {
@@ -26,11 +29,15 @@ function fixture(arch) {
   };
   const data = {
     "package-lock.json":lock, "node_modules/.package-lock.json":{packages:structuredClone(installed)},
+    "/console/package-lock.json":consoleLock,
+    "/console/node_modules/.package-lock.json":{packages:structuredClone(consoleInstalled)},
     "/inputs/go.mod":mod, "/inputs/go.sum":sum, "/inputs/happy.modules":info,
     "/inputs/install-pinned-frp.sh":read("docker/install-pinned-frp.sh"),
   };
   for (const [name, pkg] of Object.entries(installed))
     data[name + "/package.json"] = {name:name.split("node_modules/").at(-1),version:pkg.version};
+  for (const [name, pkg] of Object.entries(consoleInstalled))
+    data["/console/" + name + "/package.json"] = {name:name.split("node_modules/").at(-1),version:pkg.version};
   const digests = {
     "/products/happy":"a".repeat(64),
     "/products/frp/usr/local/libexec/happy/frpc":frpc,
@@ -49,6 +56,8 @@ for (const arch of ["amd64","arm64"]) {
     assert.equal(result.target, "linux/" + arch);
     assert.equal(result.frp.archivePinSHA256, f.archive);
     assert.equal(result.frontend.installed.length, Object.keys(installed).length);
+    assert.equal(result.console.installed.length, Object.keys(consoleInstalled).length);
+    assert.equal(result.frontend.node, result.console.node);
     assert.equal(result.go.linked.filter(d=>d.localTreeSHA256).length, 2);
     assert.ok(!JSON.stringify(result).includes("not-for-export"));
   });
@@ -60,6 +69,8 @@ for (const arch of ["amd64","arm64"]) {
       f=>f.data["node_modules/.package-lock.json"].packages["node_modules/vue"].integrity="changed",
       f=>delete f.data["node_modules/.package-lock.json"].packages["node_modules/vue"],
       f=>f.data["node_modules/vue/package.json"].version="0.0.0",
+      f=>delete f.data["/console/node_modules/.package-lock.json"].packages["node_modules/vite"],
+      f=>f.data["/console/node_modules/vite/package.json"].version="0.0.0",
       f=>f.data["/inputs/install-pinned-frp.sh"]=f.data["/inputs/install-pinned-frp.sh"].replace(f.archive,"changed"),
       f=>f.digests["/products/frp/usr/local/libexec/happy/frpc"]="a".repeat(64),
     ]) {
@@ -103,9 +114,10 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     fs.chmodSync(p,0o644);
   }
   try {
-    for (const f of ["Dockerfile",".dockerignore","web/package-lock.json","go.mod","go.sum",
+    for (const f of ["Dockerfile",".dockerignore","web/package-lock.json","console/package-lock.json","go.mod","go.sum",
       "docker/install-pinned-frp.sh","docker/source-evidence.cjs"]) put(f,read(f));
-    for (const f of ["web/package.json","web/embed.go","cmd/happy/main.go","internal/core/service_bulk_stop.go"])
+    for (const f of ["web/package.json","web/embed.go","console/package.json","console/embed.go",
+      "cmd/happy/main.go","internal/core/service_bulk_stop.go"])
       put(f,"owned fixture");
     for (const dir of ["smb","ftpserverlib"])
       for (const f of ["go.mod","UPSTREAM.patch","owned.go"]) put("third_party/"+dir+"/"+f,f);
@@ -128,6 +140,7 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
       assert.equal(plan.cacheVerified,false);
       assert.equal(plan.imageVerified,false);
       assert.equal(plan.frontend.lockSHA256,digest(read("web/package-lock.json")));
+      assert.equal(plan.console.lockSHA256,digest(read("console/package-lock.json")));
       for (const ref of Object.values(plan.bases)) {
         assert.match(ref,/@sha256:[a-f0-9]{64}$/);
         assert.ok(read("Dockerfile").includes(ref));
@@ -139,6 +152,14 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
       }).sort();
       assert.deepEqual(plan.frontend.candidates,expected.map(path => {
         const {version,integrity,optional} = installed[path];
+        return {path,version,integrity,optional:optional === true};
+      }));
+      const consoleExpected = Object.keys(consoleInstalled).filter(name => {
+        const p = consoleInstalled[name];
+        return !p.inBundle && (!p.cpu || p.cpu.includes(cpu)) && (!p.os || p.os.includes("linux"));
+      }).sort();
+      assert.deepEqual(plan.console.candidates,consoleExpected.map(path => {
+        const {version,integrity,optional} = consoleInstalled[path];
         return {path,version,integrity,optional:optional === true};
       }));
       assert.ok(expected.includes("node_modules/@esbuild/linux-"+cpu));
@@ -162,9 +183,12 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     const pins = [], files = [], results = [];
     for (const arch of ["amd64","arm64"]) {
       const data = fixture(arch).collect();
-      data.frontend.node = "v24.24.0";
-      data.frontend.builderArch = "x64";
+      for (const tree of ["frontend","console"]) {
+        data[tree].node = "v24.24.0";
+        data[tree].builderArch = "x64";
+      }
       data.frontend.lockSHA256 = digest(read("web/package-lock.json"));
+      data.console.lockSHA256 = digest(read("console/package-lock.json"));
       data.go.modSHA256 = digest(mod);
       data.go.sumSHA256 = digest(sum);
       data.frp.installerSHA256 = digest(read("docker/install-pinned-frp.sh"));
@@ -184,6 +208,7 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     assert.throws(()=>verify(src,rev,reports,pins[0],pins[0]));
     for (const change of [x=>x.target="linux/amd64",x=>x.source.commit="a".repeat(40),
       x=>x.source.selectionSHA256="a".repeat(64),x=>x.frontend.installed[0].version="0.0.0",
+      x=>x.console.installed[0].version="0.0.0",
       x=>x.frp.frpcSHA256="b".repeat(64),x=>x.go.linked.find(d=>d.digest).digest="different",
       x=>x.schema="happy-docker-source-evidence/v1",x=>x.extra="no",x=>x.happySHA256=results[0].happySHA256]) {
       const changed = structuredClone(results[1]);
@@ -216,18 +241,22 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     git("add","cmd/happy/main.go");
     assert.throws(current);
     // Own one archive and its reviewed fixture revision. No registry,
-    // package installation or execution; hash the compressed bytes.
-    const material = structuredClone(lock);
-    const key = "node_modules/@esbuild/linux-x64", pkg = material.packages[key];
+    // package installation or execution; hash the compressed bytes. Both
+    // locks declare this entry, so both must pin the very same bytes.
+    const key = "node_modules/@esbuild/linux-x64";
     const tgz = require("node:zlib").gzipSync(Buffer.alloc(1024)); // empty tar
-    pkg.integrity = "sha512-"+require("node:crypto").createHash("sha512").update(tgz).digest("base64");
-    put("web/package-lock.json",JSON.stringify(material));
-    git("add","web/package-lock.json");
+    const owned = "sha512-"+require("node:crypto").createHash("sha512").update(tgz).digest("base64");
+    for (const [name, source] of [["web/package-lock.json",lock],["console/package-lock.json",consoleLock]]) {
+      const material = structuredClone(source);
+      material.packages[key].integrity = owned;
+      put(name,JSON.stringify(material));
+      git("add",name);
+    }
     git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","owned material");
     const approved = git("rev-parse","HEAD");
     const amd = inputs("linux/amd64",approved), arm = inputs("linux/arm64",approved);
     const total = plan => digest(JSON.stringify(plan)+"\n");
-    const archive = path.join(fs.realpathSync(tmp),"linux-x64-"+pkg.version+".tgz");
+    const archive = path.join(fs.realpathSync(tmp),"linux-x64-"+installed[key].version+".tgz");
     fs.writeFileSync(archive,tgz,{mode:0o600});
     const checkArchive = (name=archive,platform="linux/amd64",hash=total(amd),entry=key) => {
       const args = [path.join(__dirname,"docker-source-pair.cjs"),"check-npm-archive",approved,platform,hash,entry,name];
@@ -237,7 +266,7 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     const matched = checkArchive();
     assert.deepEqual(matched,{status:"one-npm-archive-digest-matched",commit:approved,
       selectionSHA256:amd.selectionSHA256,buildPlatform:"linux/amd64",inputsSHA256:total(amd),
-      lockSHA256:amd.frontend.lockSHA256,candidate:amd.frontend.candidates.find(x=>x.path===key),
+      tree:"frontend",lockSHA256:amd.frontend.lockSHA256,candidate:amd.frontend.candidates.find(x=>x.path===key),
       archiveBytes:tgz.length,cacheVerified:false,imageVerified:false});
     assert.throws(()=>checkArchive(archive,"linux/arm64",total(arm)));
     assert.throws(()=>checkArchive(archive,"linux/amd64",amd.frontend.lockSHA256));
@@ -262,6 +291,30 @@ test("v2: local Git selection, two approved reports only, no Docker or publisher
     assert.deepEqual(fs.readFileSync(archive),changed);
     fs.writeFileSync(archive,tgz);
     assert.deepEqual(checkArchive(),matched);
+
+    // The console lock owns its entries the same way. An entry unique to it
+    // names the console as the only owner of its archive.
+    const consoleKey = "node_modules/@tailwindcss/vite";
+    const consolePkg = consoleInstalled[consoleKey];
+    const consoleMaterial = structuredClone(consoleLock);
+    const consoleTgz = require("node:zlib").gzipSync(Buffer.alloc(1024)); // empty tar
+    consoleMaterial.packages[consoleKey].integrity =
+      "sha512-" + require("node:crypto").createHash("sha512").update(consoleTgz).digest("base64");
+    put("console/package-lock.json",JSON.stringify(consoleMaterial));
+    git("add","console/package-lock.json");
+    git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","owned console material");
+    const consoleRev = git("rev-parse","HEAD");
+    const consoleInputs = inputs("linux/amd64",consoleRev);
+    const consoleTotal = plan => digest(JSON.stringify(plan)+"\n");
+    const consoleArchive = path.join(fs.realpathSync(tmp),consoleKey.split("/").at(-1)+"-"+consolePkg.version+".tgz");
+    fs.writeFileSync(consoleArchive,consoleTgz,{mode:0o600});
+    const consoleArgs = [path.join(__dirname,"docker-source-pair.cjs"),"check-npm-archive",consoleRev,
+      "linux/amd64",consoleTotal(consoleInputs),consoleKey,consoleArchive];
+    const consoleMatched = JSON.parse(require("node:child_process").execFileSync(process.execPath,consoleArgs,
+      {cwd:src,timeout:30000,stdio:["ignore","pipe","pipe"]}));
+    assert.equal(consoleMatched.tree,"console");
+    assert.equal(consoleMatched.lockSHA256,consoleInputs.console.lockSHA256);
+    assert.equal(consoleMatched.candidate.path,consoleKey);
 
     // Owned files; the real go.sum pin for this module's .mod stays
     // unchanged. Re-pin only the fixture's three-file ZIP in a new revision.

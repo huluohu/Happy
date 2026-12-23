@@ -101,8 +101,10 @@ FROM frontend AS source-report
 ARG TARGETARCH
 ARG HAPPY_EVIDENCE_SELECTION_SHA256
 COPY docker/source-evidence.cjs /source-evidence.cjs
+COPY --from=console /build/console/package-lock.json /console/package-lock.json
 RUN --network=none --mount=type=bind,from=source-inspect,source=/build,target=/inputs \
     --mount=type=bind,from=source-inspect,source=/out,target=/products \
+    --mount=type=bind,from=console,source=/build/console/node_modules,target=/console/node_modules \
     --mount=type=bind,source=.,target=/context \
     node /source-evidence.cjs "$TARGETARCH" "$HAPPY_EVIDENCE_SELECTION_SHA256" > /report.json
 

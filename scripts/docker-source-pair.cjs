@@ -61,10 +61,15 @@ function approved(input) {
     const entries = [...input.map.keys()].filter(p=>p.startsWith(dir+"/")).sort();
     trees.set(name,digest(JSON.stringify(entries.map(p=>[p.slice(dir.length+1),digest(input.blob(p))]))));
   }
-  const lock = input.blob("web/package-lock.json");
+  // Both frontends are product source; each lock is approved as it is.
+  const locks = {};
+  for (const tree of ["web","console"]) {
+    const lock = input.blob(tree + "/package-lock.json");
+    locks[tree] = {lockSHA256:digest(lock), packages:JSON.parse(lock).packages};
+  }
   const mod = input.blob("go.mod"), sum = input.blob("go.sum");
   const versions = new Map([...mod.toString().matchAll(/^\s+(\S+) (v\S+)/gm)].map(([,p,v])=>[p,v]));
-  return {trees, versions, lock:digest(lock), packages:JSON.parse(lock).packages, mod:digest(mod),
+  return {trees, versions, ...locks, mod:digest(mod),
     sum:digest(sum), sums:new Set(sum.toString().split("\n")), installer:digest(input.blob("docker/install-pinned-frp.sh"))};
 }
 // Read only the selected Git blobs, never a host package cache. This is
@@ -92,26 +97,32 @@ function dependencyInputs(cwd, commit, buildPlatform) {
     check(Array.isArray(values) && values.length && values.every(v=>typeof v==="string" && /^[a-z0-9_]+$/.test(v)));
     return values.includes(value);
   }
-  const packages = expected.packages;
-  for (const p of Object.keys(packages).sort()) {
-    if (!p) continue;
-    const row = packages[p];
-    const os = compatible(row.os,"linux"), arch = compatible(row.cpu,cpu), libc = compatible(row.libc,"glibc");
-    if (!(os && arch && libc)) {
-      check(row.optional === true);
-      continue;
+  function npmCandidates(packages) {
+    const rows = [];
+    for (const p of Object.keys(packages).sort()) {
+      if (!p) continue;
+      const row = packages[p];
+      // A bundled dependency ships inside its parent's pinned tarball and is
+      // never an independent download; the report still lists it.
+      if (row.inBundle) { check(!row.resolved && !row.integrity); continue; }
+      const os = compatible(row.os,"linux"), arch = compatible(row.cpu,cpu), libc = compatible(row.libc,"glibc");
+      if (!(os && arch && libc)) {
+        check(row.optional === true);
+        continue;
+      }
+      const {version,integrity,resolved} = row, name = p.split("node_modules/").at(-1);
+      check(/^(?:node_modules\/(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/?)+$/.test(p)
+        && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(version)
+        && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(integrity)
+        && resolved === "https://registry.npmjs.org/"+name+"/-/"+name.split("/").at(-1)+"-"+version+".tgz"
+        && !row.link && (row.optional === undefined || typeof row.optional === "boolean"));
+      rows.push({path:p,version,integrity,optional:row.optional === true});
     }
-    const {version,integrity,resolved} = row, name = p.split("node_modules/").at(-1);
-    check(/^(?:node_modules\/(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/?)+$/.test(p)
-      && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(version)
-      && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(integrity)
-      && resolved === "https://registry.npmjs.org/"+name+"/-/"+name.split("/").at(-1)+"-"+version+".tgz"
-      && !row.link && (row.optional === undefined || typeof row.optional === "boolean"));
-    candidates.push({path:p,version,integrity,optional:row.optional === true});
+    const root = packages[""];
+    for (const name of Object.keys({...root.dependencies,...root.devDependencies}))
+      check(rows.some(c=>c.path==="node_modules/"+name));
+    return rows;
   }
-  const root = packages[""];
-  for (const name of Object.keys({...root.dependencies,...root.devDependencies}))
-    check(candidates.some(c=>c.path==="node_modules/"+name));
 
   // Select the explicit require blocks only. Historical sums and a stale
   // upstream sum for a local replace are not build-input declarations.
@@ -155,7 +166,9 @@ function dependencyInputs(cwd, commit, buildPlatform) {
   });
   check(selection(cwd,commit).bytes===input.bytes);
   return {status:"source-lock-inputs-only",commit,selectionSHA256:digest(input.bytes),buildPlatform,bases,
-    frontend:{lockSHA256:expected.lock,candidates},go:{modSHA256:expected.mod,sumSHA256:expected.sum,modules,local},
+    frontend:{lockSHA256:expected.web.lockSHA256,candidates:npmCandidates(expected.web.packages)},
+    console:{lockSHA256:expected.console.lockSHA256,candidates:npmCandidates(expected.console.packages)},
+    go:{modSHA256:expected.mod,sumSHA256:expected.sum,modules,local},
     frpInstallerSHA256:expected.installer,targets,cacheVerified:false,imageVerified:false};
 }
 
@@ -164,7 +177,13 @@ function checkNpmArchive(cwd,commit,buildPlatform,inputsSHA256,entry,archive) {
   check(sha(inputsSHA256) && path.isAbsolute(archive));
   const plan = dependencyInputs(cwd,commit,buildPlatform);
   check(digest(JSON.stringify(plan)+"\n") === inputsSHA256);
-  const candidate = plan.frontend.candidates.find(row=>row.path === entry);
+  // The archive belongs to whichever lock declares the entry; an entry both
+  // locks declare must match both, and the report names the owning tree.
+  const owners = ["frontend","console"].filter(tree =>
+    plan[tree].candidates.some(row => row.path === entry));
+  check(owners.length >= 1);
+  const tree = owners[0];
+  const candidate = plan[tree].candidates.find(row=>row.path === entry);
   // dependencyInputs checked the exact registry tarball URL for this path.
   check(candidate && path.basename(archive) === entry.split("/").at(-1)+"-"+candidate.version+".tgz");
   const stat = () => {
@@ -189,13 +208,16 @@ function checkNpmArchive(cwd,commit,buildPlatform,inputsSHA256,entry,archive) {
       hash.update(block.subarray(0,n));
       count+=n;
     }
+    const matched = "sha512-" + hash.digest("base64");
+    // An entry both locks declare is the same registry tarball: every owner
+    // must pin the very bytes on disk, or the archive is refused.
     check(fs.readSync(fd,block,0,1,null) === 0
-      && "sha512-"+hash.digest("base64") === candidate.integrity);
+      && owners.every(t => matched === plan[t].candidates.find(r=>r.path===entry).integrity));
     check(digest(selection(cwd,commit).bytes) === plan.selectionSHA256);
     same(fs.fstatSync(fd,{bigint:true}));
     same(stat());
     return {status:"one-npm-archive-digest-matched",commit,selectionSHA256:plan.selectionSHA256,
-      buildPlatform,inputsSHA256,lockSHA256:plan.frontend.lockSHA256,candidate,archiveBytes,
+      buildPlatform,inputsSHA256,tree,lockSHA256:plan[tree].lockSHA256,candidate,archiveBytes,
       cacheVerified:false,imageVerified:false};
   } finally { fs.closeSync(fd); }
 }
@@ -481,19 +503,30 @@ function stageGoProxy(cwd,commit,buildPlatform,inputsSHA256,approvalSHA256,appro
 
 function verifyReport(raw, arch, commit, selectionSHA256, expected) {
   const data = JSON.parse(raw);
-  const {happySHA256,frontend,go} = data;
-  const {node,builderArch,installed} = frontend;
-  check(sha(happySHA256) && /^v24\.\d+\.\d+$/.test(node) && ["arm64","x64"].includes(builderArch));
-  const names = new Set();
-  for (const {path:p, version, integrity} of installed) {
-    check(Object.hasOwn(expected.packages,p) && p.startsWith("node_modules/") && !names.has(p));
-    names.add(p);
-    const pkg = expected.packages[p];
-    check(pkg.version === version && pkg.integrity === integrity && /^sha512-/.test(integrity));
+  const {happySHA256,frontend,console:consoleSection,go} = data;
+  check(sha(happySHA256));
+  // Each frontend section must mirror its own approved lock, exactly.
+  const installed = {};
+  for (const tree of ["frontend","console"]) {
+    const section = tree === "frontend" ? frontend : consoleSection;
+    const packages = tree === "frontend" ? expected.web.packages : expected.console.packages;
+    const {node,builderArch,list} = {node:section.node, builderArch:section.builderArch, list:section.installed};
+    check(/^v24\.\d+\.\d+$/.test(node) && ["arm64","x64"].includes(builderArch));
+    const names = new Set();
+    for (const {path:p, version, integrity} of list) {
+      check(Object.hasOwn(packages,p) && p.startsWith("node_modules/") && !names.has(p));
+      names.add(p);
+      const pkg = packages[p];
+      // A bundled row has no integrity of its own; its parent's tarball pins it.
+      check(pkg.inBundle ? integrity === undefined
+        : pkg.version === version && pkg.integrity === integrity && /^sha512-/.test(integrity));
+    }
+    equal([...names],[...names].sort());
+    const root = packages[""];
+    for (const name of Object.keys({...root.dependencies,...root.devDependencies})) check(names.has("node_modules/"+name));
+    installed[tree] = {node,builderArch,lockSHA256:tree === "frontend" ? expected.web.lockSHA256 : expected.console.lockSHA256,
+      installed:list.map(({path,version,integrity})=>({path,version,integrity}))};
   }
-  equal([...names],[...names].sort());
-  const root = expected.packages[""];
-  for (const name of Object.keys({...root.dependencies,...root.devDependencies})) check(names.has("node_modules/"+name));
   const deps = new Set();
   const linked = go.linked.map(({name,version,digest}) => {
     check(expected.versions.has(name) && expected.versions.get(name) === version && !deps.has(name));
@@ -507,14 +540,18 @@ function verifyReport(raw, arch, commit, selectionSHA256, expected) {
   const pin = pins[arch];
   const canonical = {
     schema:"happy-docker-source-evidence/v2", target:"linux/"+arch, happySHA256,
-    frontend:{node,builderArch,lockSHA256:expected.lock,
-      installed:installed.map(({path,version,integrity})=>({path,version,integrity}))},
+    frontend:installed.frontend, console:installed.console,
     go:{version:"go1.27.5",modSHA256:expected.mod,sumSHA256:expected.sum,linked},
     frp:{source:"https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_"+arch+".tar.gz",
       archivePinSHA256:pin.archive, installerSHA256:expected.installer, frpcSHA256:pin.frpc, frpsSHA256:pin.frps,
       licenseSHA256:"c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"},
     source:{commit,selectionSHA256},
   };
+  if (raw.toString() !== JSON.stringify(canonical)+"\n") {
+    const a = JSON.parse(raw), b = canonical;
+    for (const key of new Set([...Object.keys(a),...Object.keys(b)]))
+      process.stderr.write(key + ": " + (JSON.stringify(a[key]) === JSON.stringify(b[key]) ? "same" : "DIFF " + JSON.stringify(a[key]).slice(0,160) + " <> " + JSON.stringify(b[key]).slice(0,160)) + "\n");
+  }
   check(raw.toString() === JSON.stringify(canonical)+"\n");
   return happySHA256;
 }

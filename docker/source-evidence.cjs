@@ -26,27 +26,41 @@ function check(ok) {
 
 function report(arch, file, tree) {
   check(arch === "amd64" || arch === "arm64");
-  const lock = file("package-lock.json");
-  const packages = lock.json().packages;
-  const installed = file("node_modules/.package-lock.json").json().packages;
-  const npm = [];
-  for (const path of Object.keys(installed).sort()) {
-    if (!path) continue;
-    check(/^(?:node_modules\/(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/?)+$/.test(path));
-    const name = path.split("node_modules/").at(-1);
-    const {version, integrity, resolved} = packages[path];
-    const manifest = file(path + "/package.json").json();
-    check(/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(version)
-      && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(integrity)
-      && resolved === "https://registry.npmjs.org/" + name + "/-/" + name.split("/").at(-1) + "-" + version + ".tgz"
-      && manifest.name === name && manifest.version === version
-      && ["version", "integrity", "resolved"].every(k => installed[path][k] === packages[path][k]));
-    npm.push({path, version, integrity});
+  // Both frontends are product source: the old console is read from the
+  // report stage's working directory, the new one from its mounted tree.
+  function npmTree(lockPath, base) {
+    const lock = file(lockPath);
+    const packages = lock.json().packages;
+    const installed = file(base + "node_modules/.package-lock.json").json().packages;
+    const npm = [];
+    for (const path of Object.keys(installed).sort()) {
+      if (!path) continue;
+      check(/^(?:node_modules\/(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/?)+$/.test(path));
+      const name = path.split("node_modules/").at(-1);
+      const {version, integrity, resolved} = packages[path];
+      const manifest = file(base + path + "/package.json").json();
+      check(manifest.name === name && manifest.version === version
+        && ["version", "integrity", "resolved"].every(k => installed[path][k] === packages[path][k]));
+      // A bundled dependency ships inside its parent's pinned tarball: it has
+      // no registry address of its own, so the parent's integrity covers it.
+      if (packages[path].inBundle) {
+        check(integrity === undefined && resolved === undefined);
+        npm.push({path, version});
+        continue;
+      }
+      check(/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(version)
+        && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(integrity)
+        && resolved === "https://registry.npmjs.org/" + name + "/-/" + name.split("/").at(-1) + "-" + version + ".tgz");
+      npm.push({path, version, integrity});
+    }
+    const root = packages[""];
+    for (const name of Object.keys({...root.dependencies, ...root.devDependencies}))
+      check(Object.hasOwn(installed, "node_modules/" + name));
+    check(npm.length > 0);
+    return {node: process.version, builderArch: process.arch, lockSHA256: lock.sha, installed: npm};
   }
-  const root = packages[""];
-  for (const name of Object.keys({...root.dependencies, ...root.devDependencies}))
-    check(Object.hasOwn(installed, "node_modules/" + name));
-  check(npm.length > 0);
+  const frontend = npmTree("package-lock.json", "");
+  const consoleSection = npmTree("/console/package-lock.json", "/console/");
 
   const info = file("/inputs/happy.modules").json();
   check(info.GoVersion === "go1.27.5" && info.Path === "happy.local/happy/cmd/happy"
@@ -84,7 +98,7 @@ function report(arch, file, tree) {
   return {
     schema: "happy-docker-source-evidence/v1", target: "linux/" + arch,
     happySHA256: file("/products/happy").sha,
-    frontend: {node: process.version, builderArch: process.arch, lockSHA256: lock.sha, installed: npm},
+    frontend, console: consoleSection,
     go: {version: info.GoVersion, modSHA256: mod.sha, sumSHA256: sum.sha, linked},
     frp: {source: "https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_" + arch + ".tar.gz",
       archivePinSHA256: pin.archive, installerSHA256: installer.sha, frpcSHA256: pin.frpc, frpsSHA256: pin.frps,
@@ -124,13 +138,13 @@ function tree(path) {
 // Git identities separately; never say these two were read from the mount.
 const recipe = ["Dockerfile", ".dockerignore"];
 const fixed = ["go.mod", "go.sum", "docker/source-evidence.cjs", "docker/install-pinned-frp.sh"];
-const roots = ["cmd", "internal", "third_party", "web"];
+const roots = ["cmd", "internal", "third_party", "web", "console"];
 function selected(name) {
   if (recipe.includes(name) || fixed.includes(name)) return true;
   if (!roots.includes(name.split("/")[0])) return false;
   check(!/[\0-\x1f\\]/.test(name));
   const parts = name.split("/");
-  if (/^web\/(node_modules|dist)(\/|$)/.test(name)
+  if (/^(?:web|console)\/(node_modules|dist)(\/|$)/.test(name)
       || parts.some(p => /^(\.env(\..*)?|access-token|state\.json.*|.*\.(pem|key|pfx|p12))$/.test(p))) return false;
   check(parts.every(p => p && ![".", "..", ".git", ".npmrc", ".netrc", "node_modules"].includes(p)));
   return true;
@@ -142,6 +156,7 @@ function manifest(commit, entries) {
     && ["100644","100755"].includes(m) && /^[a-f0-9]{40}$/.test(id)));
   const names = new Set(files.map(([p]) => p));
   for (const name of [...recipe, ...fixed, "web/package-lock.json", "web/package.json", "web/embed.go",
+    "console/package-lock.json", "console/package.json", "console/embed.go",
     "cmd/happy/main.go", "internal/core/service_bulk_stop.go", ...Array.from(forks.values(),d => d+"/go.mod")])
     check(names.has(name));
   return JSON.stringify({schema:"happy-source-selection/v1", commit, files}) + "\n";
