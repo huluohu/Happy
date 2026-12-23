@@ -8,7 +8,13 @@ import (
 	"time"
 )
 
-const sessionAuthorityLifetime = 30 * time.Minute
+// A session ends after SessionIdleWindow without a request, counted from the
+// last one, and never outlives its limit counted from sign-in.
+const (
+	SessionIdleWindow      = 30 * time.Minute
+	SessionLimit           = 12 * time.Hour
+	RememberedSessionLimit = 30 * 24 * time.Hour
+)
 const sessionAuthorityLimit = 4096
 
 // Unknown is deliberately the default for shared authentication minting.
@@ -26,9 +32,27 @@ type principalAuthority struct {
 	sessionDigest    [32]byte
 	authVersion      uint64
 	created, expires time.Time
-	retired          bool
-	issued           bool
-	label            string
+	window, limit    time.Duration
+	// ceiling is set when an approved device grant bounds the session.
+	ceiling time.Time
+	retired bool
+	issued  bool
+	label   string
+}
+
+// touch moves the idle deadline forward with a request, never past the limit
+// or the device grant, and never backwards.
+func (a *principalAuthority) touch(now time.Time) {
+	deadline := now.Add(a.window)
+	if limit := a.created.Add(a.limit); deadline.After(limit) {
+		deadline = limit
+	}
+	if !a.ceiling.IsZero() && deadline.After(a.ceiling) {
+		deadline = a.ceiling
+	}
+	if deadline.After(a.expires) {
+		a.expires = deadline
+	}
 }
 
 func (Principal) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
@@ -54,7 +78,7 @@ func (g *Gateway) mintAuthorityLocked(p *Principal) error {
 	if g.sessionAuthorities == nil {
 		g.sessionAuthorities = make(map[string]*principalAuthority)
 	}
-	a := &principalAuthority{id: NewID(), actor: p.Actor, epoch: p.IdentityEpoch, authVersion: p.AuthVersion, sessionDigest: sha256.Sum256([]byte(p.Session)), created: now, expires: now.Add(sessionAuthorityLifetime)}
+	a := &principalAuthority{id: NewID(), actor: p.Actor, epoch: p.IdentityEpoch, authVersion: p.AuthVersion, sessionDigest: sha256.Sum256([]byte(p.Session)), created: now, expires: now.Add(SessionIdleWindow), window: SessionIdleWindow, limit: SessionLimit}
 	g.sessionAuthorities[a.id] = a
 	p.authority = a
 	return nil
@@ -123,6 +147,16 @@ func (g *Gateway) activeIssuedAuthorityLocked(a *principalAuthority) bool {
 // transport's validated cookie/intent cleanup; no HTTP caller supplies them.
 // Failed admission cannot evict an existing session or consume its new grant.
 func (g *Gateway) IssueManagementSession(p Principal, replacements ...Principal) (ManagementSession, error) {
+	return g.issueManagementSession(p, false, replacements)
+}
+
+// IssueRememberedManagementSession is IssueManagementSession for a browser that
+// asked to stay signed in: the session then lasts thirty days from sign-in.
+func (g *Gateway) IssueRememberedManagementSession(p Principal, replacements ...Principal) (ManagementSession, error) {
+	return g.issueManagementSession(p, true, replacements)
+}
+
+func (g *Gateway) issueManagementSession(p Principal, remembered bool, replacements []Principal) (ManagementSession, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if e := g.authorizeLocked(p, false); e != nil {
@@ -153,6 +187,25 @@ func (g *Gateway) IssueManagementSession(p Principal, replacements ...Principal)
 	g.invalidateFileAccessLocked()
 	p.authority.issued = true
 	p.authority.label = label
+	if remembered {
+		p.authority.window, p.authority.limit = RememberedSessionLimit, RememberedSessionLimit
+	}
+	p.authority.touch(g.now())
+	return managementSession(p.authority, p.authority), nil
+}
+
+// RenewManagementSession records a request on a live signed-in session: its
+// idle deadline moves forward with the request, within the limit.
+func (g *Gateway) RenewManagementSession(p Principal) (ManagementSession, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e := g.authorizeLocked(p, false); e != nil {
+		return ManagementSession{}, e
+	}
+	if p.authority == nil || !p.authority.issued {
+		return ManagementSession{}, fail("unauthorized")
+	}
+	p.authority.touch(g.now())
 	return managementSession(p.authority, p.authority), nil
 }
 func managementSession(a, current *principalAuthority) ManagementSession {

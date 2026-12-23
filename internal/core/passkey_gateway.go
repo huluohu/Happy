@@ -549,7 +549,7 @@ func (g *Gateway) FinishPasskeyLogin(ctx context.Context, id, browser string, ra
 	}
 	g.passkeySessions[p.authority] = recordID
 	if limit, ok := g.deviceSourceExpiryLocked(p.authority); ok && limit.Before(p.authority.expires) {
-		p.authority.expires = limit
+		p.authority.expires, p.authority.ceiling = limit, limit
 	}
 	return p, nil
 }

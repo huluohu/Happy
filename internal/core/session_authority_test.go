@@ -140,7 +140,7 @@ func TestAuthorityAdmissionBoundIncludesRetiredGrantsAndPurgesExpiredOnly(t *tes
 	if e = g.CheckPrincipal(p); e != nil {
 		t.Fatal("overflow evicted active authority", e)
 	}
-	now = now.Add(sessionAuthorityLifetime)
+	now = now.Add(SessionIdleWindow)
 	if _, e = auth(); e != nil {
 		t.Fatal("expired registry not purged", e)
 	}

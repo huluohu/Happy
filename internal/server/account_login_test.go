@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"happy.local/happy/internal/core"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +29,8 @@ func TestAccountLoginUsesPersistedIdentityAndOpaqueSessionProjection(t *testing.
 		t.Fatal("named login failed", w.Code, w.Body.String())
 	}
 	cookie := w.Result().Cookies()[0]
-	if len(cookie.Value) != 64 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 1800 {
+	// The cookie lives for the session's limit; the idle deadline is the server's.
+	if len(cookie.Value) != 64 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != int(core.SessionLimit.Seconds()) {
 		t.Fatal("unsafe or incorrect session cookie")
 	}
 	profile := request(s, "GET", "/api/account/me", "", cookie)

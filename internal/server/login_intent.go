@@ -18,7 +18,12 @@ type loginLeaseData struct {
 	intent  string
 	version uint64
 }
-type loginLease struct{ data *loginLeaseData }
+
+// loginLease is a reserved intent plus what the sign-in asked for.
+type loginLease struct {
+	data     *loginLeaseData
+	remember bool
+}
 
 func (loginLease) Format(s fmt.State, _ rune)     { io.WriteString(s, "[private login intent]") }
 func (loginLeaseData) Format(s fmt.State, _ rune) { io.WriteString(s, "[private login intent]") }
@@ -66,13 +71,23 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Pri
 		problem(w, 429, "session_limit")
 		return false
 	}
-	expires := now.Add(30 * time.Minute)
+	// The cookie lives as long as the session's limit; the server decides by
+	// the sliding deadline whether it still counts.
+	expires, maxAge := now.Add(core.SessionIdleWindow), int(core.SessionIdleWindow.Seconds())
 	if p.IdentityEpoch != "" {
 		replacements := make([]core.Principal, 0, len(remove))
 		for id := range remove {
 			replacements = append(replacements, s.sessions[id].principal)
 		}
-		issued, e := s.gateway.IssueManagementSession(p, replacements...)
+		var issued core.ManagementSession
+		var e error
+		if lease.remember {
+			maxAge = int(core.RememberedSessionLimit.Seconds())
+			issued, e = s.gateway.IssueRememberedManagementSession(p, replacements...)
+		} else {
+			maxAge = int(core.SessionLimit.Seconds())
+			issued, e = s.gateway.IssueManagementSession(p, replacements...)
+		}
 		if e != nil {
 			s.err(w, e)
 			return false
@@ -88,7 +103,7 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, p core.Pri
 	s.loginIntents[lease.data.intent] = intent
 	s.sessions[p.Session] = session{p, expires}
 	s.sessionIntents[p.Session] = lease.data.intent
-	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: p.Session, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 1800})
+	http.SetCookie(w, &http.Cookie{Name: core.ManagementCookieName, Value: p.Session, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
 	write(w, 200, map[string]bool{"ok": true})
 	return true
 }

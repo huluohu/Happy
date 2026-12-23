@@ -227,7 +227,7 @@ func (s *Server) revokeOIDCIntentLocked(key string) {
 		return
 	}
 	if s.gateway != nil {
-		s.gateway.InvalidateOIDCBrowser(s.oidcBinding(loginLease{&loginLeaseData{key, intent.version}}))
+		s.gateway.InvalidateOIDCBrowser(s.oidcBinding(loginLease{data: &loginLeaseData{key, intent.version}}))
 	}
 	for state, p := range s.oidcLogins {
 		if p.lease.data != nil && p.lease.data.intent == key || !time.Now().Before(p.expires) {

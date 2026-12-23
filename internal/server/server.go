@@ -642,6 +642,14 @@ func (s *Server) authenticate(r *http.Request) (core.Principal, bool) {
 		s.removeSessionLocked(c.Value)
 		return core.Principal{}, false
 	}
+	// A signed-in session slides with each request, up to its limit.
+	if v.principal.IdentityEpoch != "" {
+		if issued, e := s.gateway.RenewManagementSession(v.principal); e == nil {
+			v.expires = issued.ExpiresAt
+			s.sessions[c.Value] = v
+			return v.principal, true
+		}
+	}
 	if s.gateway.CheckPrincipal(v.principal) != nil {
 		s.removeSessionLocked(c.Value)
 		return core.Principal{}, false

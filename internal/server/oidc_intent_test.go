@@ -11,7 +11,7 @@ func TestOIDCIntentBoundSingleConsumption(t *testing.T) {
 	s := &Server{loginIntents: map[string]loginIntent{}}
 	key := strings.Repeat("a", 64)
 	s.loginIntents[key] = loginIntent{version: 1, expires: time.Now().Add(time.Minute)}
-	lease := loginLease{&loginLeaseData{key, 1}}
+	lease := loginLease{data: &loginLeaseData{key, 1}}
 	state := "synthetic-state"
 	if !s.recordOIDCLogin(state, "provider", lease, time.Now().Add(time.Minute)) {
 		t.Fatal("record")
@@ -37,7 +37,7 @@ func TestOIDCIntentRejectsStaleAndAmbiguousCookies(t *testing.T) {
 			s := &Server{loginIntents: map[string]loginIntent{}}
 			key := strings.Repeat("a", 64)
 			s.loginIntents[key] = loginIntent{version: 1, expires: time.Now().Add(time.Minute)}
-			lease := loginLease{&loginLeaseData{key, 1}}
+			lease := loginLease{data: &loginLeaseData{key, 1}}
 			if !s.recordOIDCLogin("state", "provider", lease, time.Now().Add(time.Minute)) {
 				t.Fatal("record")
 			}

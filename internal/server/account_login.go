@@ -24,13 +24,15 @@ func (loginSecrets) Format(s fmt.State, _ rune) { io.WriteString(s, "[redacted l
 
 type loginInput struct {
 	username string
+	remember bool
 	secrets  *loginSecrets
 }
 
 func (loginInput) Format(s fmt.State, _ rune) { io.WriteString(s, "[redacted login input]") }
 
-// decodeLogin reads exactly {username, password}. Anything else, including the
-// token earlier releases accepted, is rejected without being echoed.
+// decodeLogin reads {username, password} and an optional boolean remember.
+// Anything else, including the token earlier releases accepted, is rejected
+// without being echoed.
 func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
 		problem(w, 415, "content_type")
@@ -63,21 +65,27 @@ func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 		if e != nil {
 			return invalid()
 		}
-		value, ok := valueToken.(string)
-		if !ok {
-			return invalid()
-		}
 		switch key {
-		case "username":
-			if len(value) > 48 {
+		case "username", "password":
+			limit := 48
+			if key == "password" {
+				limit = 1024
+			}
+			value, ok := valueToken.(string)
+			if !ok || len(value) > limit {
 				return invalid()
 			}
-			input.username = value
-		case "password":
-			if len(value) > 1024 {
+			if key == "username" {
+				input.username = value
+			} else {
+				input.secrets.password = value
+			}
+		case "remember":
+			remember, ok := valueToken.(bool)
+			if !ok {
 				return invalid()
 			}
-			input.secrets.password = value
+			input.remember = remember
 		default:
 			return invalid()
 		}
@@ -89,7 +97,7 @@ func decodeLogin(w http.ResponseWriter, r *http.Request) (loginInput, bool) {
 	if d.Decode(&extra) != io.EOF {
 		return invalid()
 	}
-	if len(seen) != 2 {
+	if !seen["username"] || !seen["password"] {
 		return invalid()
 	}
 	return input, true
@@ -176,6 +184,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	lease.remember = input.remember
 	s.issueSession(w, r, principal, lease)
 }
 

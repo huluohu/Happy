@@ -173,7 +173,7 @@ func TestStorageCapacityRevocationDuringRead(t *testing.T) {
 				g.RevokeAccountSession(p)
 			} else if mode == "expire" {
 				g.mu.Lock()
-				g.now = func() time.Time { return time.Unix(100, 0).Add(sessionAuthorityLifetime) }
+				g.now = func() time.Time { return time.Unix(100, 0).Add(SessionIdleWindow) }
 				g.mu.Unlock()
 			} else {
 				cancel()
