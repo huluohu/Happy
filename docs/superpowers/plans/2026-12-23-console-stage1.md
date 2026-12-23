@@ -212,7 +212,7 @@
 - **顶栏的全局搜索与提醒**：等总览页接入数据后再做（搜索要有可跳转的页面，提醒要有 `attention` 列表）。
 - **账户菜单**：侧栏底部的齿轮按钮与个人资料 / 设置入口随 Task 8；在那里的位置现在是一个「退出」按钮。
 
-- **发布证据脚本纳入 `console/`**：`docker/source-evidence.cjs` 与 `scripts/docker-source-pair.cjs`（及其测试 `scripts/test-docker-source-evidence.cjs`）按目录清点构成产品的源码，目前只认 `web/`。新控制台已是产品的一部分，发布前要把 `console/` 加进清点范围并同样校验其锁文件与依赖树，否则发布证据会漏掉这部分源码。本地可运行其测试验证（不依赖 Go 与 Docker）。
+- **发布证据脚本纳入 `console/`**：✅ 已完成（ec3efe93）——`docker/source-evidence.cjs` 的报告同时携带 web 与 console 两段前端锁与依赖树（console 段来自 console 阶段的挂载树）；清点范围加入 `console/`（排除 node_modules/dist），清单必须含 console 三件套；配对计划的候选与 npm 归档校验覆盖双锁（同一条目双锁声明时须都匹配，报告标注归属树）；`inBundle` 嵌套依赖无独立 registry 地址，由父包的固定 tarball 佐证。其测试（不依赖 Go 与 Docker）全绿；注意 macOS 上跑该测试需 `TMPDIR=<repo>/.cache/tmp`（默认 /var 下有符号链接祖先，会被 evidence 的目录校验拒绝）。
 - **认证与安装收尾**：移除设置码首设流程（`internal/server/first_run.go`、`cmd/happy/first_run.go`、`internal/firstrun` 的票据、`compose.yaml`、`scripts/verify-compose-first-run.py`、README 与 Docker 安装文档、`docker/install-hub.py`）；原生安装助手的 `installed_initialization_required` 状态；五个仍用令牌登录的 Python 验收脚本；`DESIGN.md`、`UX-CONTRACT.md`、`docs/*.md` 里与新设计冲突的条目；全量测试。
 
 ## Self-Review
