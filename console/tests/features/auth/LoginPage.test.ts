@@ -120,6 +120,21 @@ describe("the sign-in page", () => {
     expect(wrapper.findAll('[aria-invalid="true"]')).toHaveLength(2);
   });
 
+  it("points the forgetful at the reset command, hidden until asked", async () => {
+    const { wrapper } = await show();
+    const forgot = wrapper.get("details");
+    expect(forgot.get("summary").text()).toContain("忘记密码？");
+    // The commands name the real tool; nothing here pretends to reset anything.
+    expect(forgot.text()).toContain(
+      "docker exec -it <容器名> happy account reset-password",
+    );
+    expect(forgot.text()).toContain("sudo happy account reset-password");
+    // Closed to start; opening reveals them.
+    expect(forgot.find(".body").isVisible()).toBe(false);
+    await forgot.find("summary").trigger("click");
+    expect(forgot.find(".body").isVisible()).toBe(true);
+  });
+
   it("explains why the reader landed here", async () => {
     const { wrapper } = await show({}, "/login?reason=session-ended");
     expect(wrapper.text()).toContain("登录状态已结束，请重新登录。");

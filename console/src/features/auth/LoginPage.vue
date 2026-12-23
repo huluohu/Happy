@@ -133,9 +133,35 @@ async function submit(): Promise<void> {
           </AppIconButton>
         </span>
       </AppField>
-      <AppCheckbox v-model="form.remember" name="remember">{{
-        t("auth.login.remember")
-      }}</AppCheckbox>
+      <div class="row flex items-center justify-between gap-3">
+        <AppCheckbox v-model="form.remember" name="remember">{{
+          t("auth.login.remember")
+        }}</AppCheckbox>
+        <details class="forgot">
+          <summary>
+            {{ t("auth.login.forgot.summary") }}
+            <AppIcon
+              name="chevronDown"
+              class="inline size-3.5"
+              aria-hidden="true"
+            />
+          </summary>
+          <div
+            class="body mt-2.5 grid gap-2 rounded-[10px] bg-raised p-3 text-xs text-muted"
+          >
+            <span>{{ t("auth.login.forgot.dockerHint") }}</span>
+            <span class="font-mono text-xs break-all text-ink">{{
+              t("auth.login.forgot.docker")
+            }}</span>
+            <span>
+              {{ t("auth.login.forgot.nativeHint") }}
+              <span class="font-mono break-all text-ink">{{
+                t("auth.login.forgot.native")
+              }}</span>
+            </span>
+          </div>
+        </details>
+      </div>
       <AppAlert v-if="formProblem" tone="error">{{
         message(formProblem)
       }}</AppAlert>
@@ -151,3 +177,45 @@ async function submit(): Promise<void> {
     </form>
   </AuthLayout>
 </template>
+
+<style scoped>
+/* The reveal of the reset commands: no native marker, the chevron turns. */
+.forgot {
+  text-align: right;
+}
+.forgot summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  list-style: none;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.forgot summary::-webkit-details-marker {
+  display: none;
+}
+.forgot summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.forgot[open] summary :deep(svg) {
+  transform: rotate(180deg);
+}
+.forgot .body {
+  width: min(330px, 74vw);
+  text-align: left;
+  line-height: 1.6;
+}
+/* One row while there is room; on a phone the help drops under the checkbox. */
+@container page (max-width: 560px) {
+  .row {
+    flex-wrap: wrap;
+  }
+  .forgot .body {
+    width: auto;
+  }
+}
+</style>

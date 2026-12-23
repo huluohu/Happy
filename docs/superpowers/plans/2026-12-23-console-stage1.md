@@ -178,11 +178,13 @@
 **Interfaces:**
 - Produces: `happy account reset-password [--user name]`：连上套接字即视为拥有本机；交互式隐藏输入新口令（或 `--identity-input` 传 JSON）；服务完成重置并撤销该成员的全部会话。套接字不存在时给出明确错误（服务未运行）。Linux 与 macOS 提供；Windows 不提供（文档写明）。口令不得出现在参数、环境变量、URL、日志里。
 
-- [ ] **Step 1: 写失败的测试**：套接字权限为 0600；重置后新口令能登录、旧口令不能、该成员的会话全部失效；未知用户名；非所有者数据目录外的人连不上。
-- [ ] **Step 2: 跑测试确认失败**
-- [ ] **Step 3: 实现**
-- [ ] **Step 4: 跑测试确认通过**（容器里跑 `docker exec` 的真实流程）
-- [ ] **Step 5: 提交** `auth: reset a password through the admin socket`
+**实现说明（2026-12-23）**：套接字在 `internal/adminsocket`（不属 HTTP 服务器）：数据目录下 `happy-admin.sock`，0600，一问一答的换行 JSON；`Call` 是 CLI 侧。核心的 `ResetAccountPasswordByCustody(username, password)` 在锁外派生新 verifier，锁内以一名未受限的所有者为 actor 应用 `identity.Change{Operation:"update"}`（AuthVersion 随之递增），记一条 `identity.password` 回执并立即退役该成员的全部会话；不带用户名时若实例只有一个成员即用它，多个则拒绝猜。CLI 是 `happy account reset-password [--user 名] [--data 目录] [--identity-input 文件]`，交互式隐藏输入走仓库现成的 termios 辅助，口令不出现在参数、环境或输出里；Windows 返回 `admin_socket_unsupported`。**深目录回退**：套接字路径受 `sun_path` 上限（最短平台 104）限制，深层的数据目录绑定失败时改在 `/tmp/happy-admin-<哈希>/` 里绑定并在数据目录留符号链接，`Call` 直拨失败会顺着链接拨短路径——测试里发现的第二个此类边界。测试里还发现 `testing.T.TempDir()` 在 umask 022 下是 0755，不满足服务的属主校验，夹具照既有惯例自建 0700 子目录。容器里三套全绿（socket、core、cmd/happy 全量）。
+
+- [x] **Step 1: 写失败的测试**：套接字权限为 0600；重置后新口令能登录、旧口令不能、该成员的会话全部失效；未知用户名；非所有者数据目录外的人连不上。
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**
+- [x] **Step 4: 跑测试确认通过**（容器里跑 `docker exec` 的真实流程）
+- [x] **Step 5: 提交** `auth: reset a password through the admin socket`
 
 ### Task 10: Dockerfile、本地容器与验收
 

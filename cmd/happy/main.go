@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"happy.local/happy/console"
+	"happy.local/happy/internal/adminsocket"
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/davsource"
 	"happy.local/happy/internal/dockermanager"
@@ -578,6 +579,9 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "password-policy-check" {
 		return runPasswordPolicyCheck(os.Args[2:], os.Stdout)
+	}
+	if accountRequested(os.Args[1:]) {
+		return runAccount(os.Args[2:], os.Stdin, os.Stdout)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		return runVersion(os.Args[2:], os.Stdout)
@@ -1299,6 +1303,20 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	}
 	defer g.Close()
 	removeLegacyCredential(path)
+	// The machine's holder resets passwords through this socket while the
+	// service runs; whoever can reach it is on the machine, which is the only
+	// proof a local reset needs.
+	custody, e := adminsocket.Listen(path, func(username, password string) (string, error) {
+		member, e := g.ResetAccountPasswordByCustody(username, password)
+		if e != nil {
+			return "", e
+		}
+		return member.Username, nil
+	})
+	if e != nil {
+		return e
+	}
+	defer custody.Close()
 	var acmeWatch *core.NativeACMERenewalWatch
 	var acmeAuto *core.NativeAutoACMERenewal
 	if acmeNativeRecoveryRequested {
