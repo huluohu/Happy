@@ -36,7 +36,7 @@ import {
   TriangleAlert,
   X,
   Zap,
-} from "lucide-vue-next";
+} from "@lucide/vue";
 
 /** The icon set of the console, by name. Nothing else is drawn. */
 export const icons = {

@@ -84,7 +84,7 @@
 - Test: `console/tests/*`
 
 **Interfaces:**
-- 依赖（2026-12-23 核对）：`vue ^3.5`、`tailwindcss ^4.3` + `@tailwindcss/vite ^4.3`、`reka-ui ^2.12`、`@tanstack/vue-query ^5`、`vue-i18n ^11`、`lucide-vue-next ^1`；开发依赖 `vite ^7.3`、`@vitejs/plugin-vue ^6`、`typescript ~5.9`、`vue-tsc ~3.4`、`vitest ^3.2`、`@vue/test-utils ^2`、`happy-dom`、`eslint` + `typescript-eslint` + `eslint-plugin-vue` + `eslint-config-prettier`、`prettier`（版本与 `web/` 一致）。**路由与状态库用 `vue-router ^4.6`、`pinia ^3.0`**：最新的 `vue-router 5` 的接口变化我没有把握，而它声明的状态库伙伴正是 `pinia ^3.0.4`，所以取这两个成熟的版本并在此记录原因。
+- 依赖（2026-12-23 核对）：`vue ^3.5`、`tailwindcss ^4.3` + `@tailwindcss/vite ^4.3`、`reka-ui ^2.12`、`@tanstack/vue-query ^5`、`vue-i18n ^11`、`@lucide/vue ^1.96`（`lucide-vue-next` 在 1.0.0 被标为弃用，镜像构建时 npm 给出提示后换掉）；开发依赖 `vite ^7.3`、`@vitejs/plugin-vue ^6`、`typescript ~5.9`、`vue-tsc ~3.4`、`vitest ^3.2`、`@vue/test-utils ^2`、`happy-dom`、`eslint` + `typescript-eslint` + `eslint-plugin-vue` + `eslint-config-prettier`、`prettier`（版本与 `web/` 一致）。**路由与状态库用 `vue-router ^4.6`、`pinia ^3.0`**：最新的 `vue-router 5` 的接口变化我没有把握，而它声明的状态库伙伴正是 `pinia ^3.0.4`，所以取这两个成熟的版本并在此记录原因。
 - 锁文件必须指向官方源 `registry.npmjs.org`（与 `web/package-lock.json` 一致）。本机 npm 配的是国内镜像，新增依赖后要把 `package-lock.json` 里的 `resolved` 主机名换回官方源，并用 `npm ci --registry=https://registry.npmjs.org/` 校验。
 - 基础组件：Button、IconButton、Field、Input、Checkbox、Select、Dialog、Card、StatusDot、DataTable、Tabs、Toast、AttentionStrip、KpiTile、EmptyState。
 - 命令：`npm run build`、`npm test`、`npm run typecheck`、`npm run lint`、`npm run format`。
