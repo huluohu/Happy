@@ -341,6 +341,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.setup(w, r)
 		return
 	}
+	if r.URL.Path == "/api/settings/public" {
+		s.publicSettings(w, r)
+		return
+	}
 	p, ok := s.authenticate(r)
 	if !ok {
 		problem(w, 401, "unauthorized")
@@ -351,6 +355,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/settings":
+		s.settings(w, r, p)
 	case "/api/ddns/read-check/prepare", "/api/ddns/read-check/enable", "/api/ddns/read-check/status", "/api/ddns/read-check/cancel", "/api/ddns/read-check/discard-review":
 		s.ddnsReadOnlyCheck(w, r, p)
 	case "/api/ddns/cloudflare/descriptor", "/api/ddns/cloudflare/preview", "/api/ddns/cloudflare/execute", "/api/ddns/cloudflare/receipt", "/api/ddns/cloudflare/read-current":

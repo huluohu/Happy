@@ -252,7 +252,7 @@ func OpenLocalIdentity(path string, policy *identity.PasswordPolicy) (*LocalIden
 	if marker != nil && string(marker) != identityMarker || marker != nil && state.Identity == nil && pending == nil || (enrolledStateSchema(state.Schema)) && state.Identity == nil {
 		return abort(fail("identity_recovery_required"))
 	}
-	g := &Gateway{accountPolicy: policy, auditKey: sha256.Sum256([]byte(NewID())), path: filepath.Join(directory, "state.json"), state: state, lock: lock, now: time.Now, plans: map[string]Plan{}, accountPlans: map[string]*accountApproval{}}
+	g := &Gateway{accountPolicy: policy, basePolicy: policy, auditKey: sha256.Sum256([]byte(NewID())), path: filepath.Join(directory, "state.json"), state: state, lock: lock, now: time.Now, plans: map[string]Plan{}, accountPlans: map[string]*accountApproval{}}
 	return &LocalIdentity{localIdentityData: &localIdentityData{g: g, root: root, directory: directory, directoryInfo: current, source: raw, sourceHash: sha256.Sum256(raw), marker: marker, pending: pending, expires: g.now().Add(3 * time.Minute), session: NewID(), generation: NewID()}}, nil
 }
 func (c *LocalIdentity) Close() {

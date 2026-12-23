@@ -99,6 +99,51 @@ func TestPolicyOptionalMinimumLength(t *testing.T) {
 		}
 	}
 }
+func TestPolicyWithMinimumKeepsEntriesAndChangesIdentity(t *testing.T) {
+	base, e := ParsePasswordPolicy([]byte(syntheticPolicyJSON))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raised, e := base.WithMinimum(16)
+	if e != nil || raised.MinimumLength() != 16 || raised.EntryCount() != base.EntryCount() {
+		t.Fatalf("raised policy: %v, %d entries", e, raised.EntryCount())
+	}
+	if raised.Info().Fingerprint == base.Info().Fingerprint || raised.Info().Source != base.Info().Source {
+		t.Fatal("a changed minimum kept the policy identity")
+	}
+	// The same policy declared in a file has the same identity.
+	declared, e := ParsePasswordPolicy([]byte(`{"version":1,"source":"project synthetic fixtures only","license":"CC0 test data","entries":["synthetic blocked passphrase","e\u0301 weak synthetic value"],"minLength":16}`))
+	if e != nil || declared.Info().Fingerprint != raised.Info().Fingerprint {
+		t.Fatal("a derived policy differs from the same declared one", e)
+	}
+	if base.MinimumLength() != PasswordMinLength {
+		t.Fatal("WithMinimum changed the receiver")
+	}
+	passwords := raised.PasswordsFor("synthetic-user", "Synthetic Name")
+	if e = passwords.ValidateAdmission(strings.Repeat("k", 16)); e != nil {
+		t.Fatal(e)
+	}
+	if e = passwords.ValidateAdmission(strings.Repeat("k", 15)); e == nil || e.Error() != "password_invalid" {
+		t.Fatal("the derived minimum was not applied", e)
+	}
+	if _, e = passwords.Hash("synthetic blocked passphrase"); e == nil || e.Error() != "password_blocked" {
+		t.Fatal("a derived policy lost the base entries", e)
+	}
+	passwords = base.PasswordsFor("synthetic-user", "Synthetic Name")
+	if _, e = passwords.Hash("synthetic blocked passphrase"); e == nil || e.Error() != "password_blocked" {
+		t.Fatal("the base policy changed", e)
+	}
+	for _, minimum := range []int{7, 129, 0, -1} {
+		if _, e = base.WithMinimum(minimum); e == nil || e.Error() != "password_policy_unavailable" {
+			t.Fatal("out-of-range minimum accepted", minimum, e)
+		}
+	}
+	var absent *PasswordPolicy
+	if _, e = absent.WithMinimum(16); e == nil || e.Error() != "password_policy_unavailable" {
+		t.Fatal("absent policy derived", e)
+	}
+}
+
 func TestPrivateVerifierHandoffHasNoGenericEncoding(t *testing.T) {
 	v, e := NewPasswords(func(string) (bool, error) { return false, nil }).Hash("synthetic verifier handoff")
 	if e != nil {

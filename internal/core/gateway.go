@@ -145,6 +145,8 @@ type Gateway struct {
 	managementHost         string
 	sessionAuthorities     map[string]*principalAuthority
 	accountPolicy          *identity.PasswordPolicy
+	basePolicy             *identity.PasswordPolicy
+	settings               Settings
 	accountIntents         *identity.Intents
 	accountPlans           map[string]*accountApproval
 	ddnsReadBudget         chan struct{}
@@ -351,6 +353,9 @@ func OpenWithWOLAdapter(path string, options OpenOptions, adapter wolwire.Adapte
 	reserveWAFIntentVersion(&s)
 	s.WriteBlocked = false
 	g := &Gateway{oidcCredentials: options.OIDCCredentials, wolAdapter: adapter, wolActive: map[string]*wolRun{}, wolStages: map[string]wolStage{}, managementHost: managementHost, managementPort: managementPort, accountPolicy: options.PasswordPolicy, ddnsReadBudget: make(chan struct{}, 2), certificateBudget: make(chan struct{}, 2), signerPairBudget: make(chan struct{}, 2), signerReferenceBudget: make(chan struct{}, 2), signerReferenceStages: map[string]*signerReferenceStage{}, ipdbPlans: map[string]*ipDatabase{}, ipdbActive: map[string]*ipDatabase{}, ipdbBudget: make(chan struct{}, 2), ipdbReadBudget: make(chan struct{}, 64), auditBudget: make(chan struct{}, 4), exportBudget: make(chan struct{}, 2), serviceConfigExportBudget: make(chan struct{}, 2), auditKey: sha256.Sum256([]byte(NewID())), connectionBudget: make(chan struct{}, 128), writer: fileStateWriter{path}, lock: lock, path: path, state: s, plans: map[string]Plan{}, forwards: map[string]*forward{}, runtime: map[string]string{}, now: time.Now}
+	g.basePolicy = options.PasswordPolicy
+	g.settings = loadSettings(filepath.Dir(g.path), g.basePolicy)
+	g.accountPolicy = g.policyForSettings()
 	deviceGate, err := compileFrontendDeviceGate(s.FrontendDevices)
 	if err != nil {
 		lock.Close()

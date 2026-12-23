@@ -126,6 +126,12 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 		values[i] = normalized
 	}
 	slices.Sort(values)
+	return &PasswordPolicy{data: &passwordPolicyData{info: PasswordPolicyInfo{Fingerprint: policyFingerprint(source, license, values, minimum), Source: source, License: license}, entries: entries, minimum: minimum}}, nil
+}
+
+// policyFingerprint identifies a policy by its entries, provenance and minimum,
+// so a pending plan can tell when the effective rules changed.
+func policyFingerprint(source, license string, values []string, minimum int) string {
 	canonical, _ := json.Marshal(struct {
 		Version         int
 		Source, License string
@@ -133,8 +139,25 @@ func ParsePasswordPolicy(raw []byte) (*PasswordPolicy, error) {
 		MinLength       int `json:",omitempty"`
 	}{1, source, license, values, minimum})
 	digest := sha256.Sum256(canonical)
-	return &PasswordPolicy{data: &passwordPolicyData{info: PasswordPolicyInfo{Fingerprint: hex.EncodeToString(digest[:]), Source: source, License: license}, entries: entries, minimum: minimum}}, nil
+	return hex.EncodeToString(digest[:])
 }
+
+// WithMinimum returns the same policy with another shortest password length.
+// The entries are shared, not copied.
+func (p *PasswordPolicy) WithMinimum(minimum int) (*PasswordPolicy, error) {
+	if p == nil || p.data == nil || minimum < passwordMinLengthFloor || minimum > PasswordMaxLength {
+		return nil, identityError("password_policy_unavailable")
+	}
+	values := make([]string, 0, len(p.data.entries))
+	for entry := range p.data.entries {
+		values = append(values, entry)
+	}
+	slices.Sort(values)
+	info := p.data.info
+	info.Fingerprint = policyFingerprint(info.Source, info.License, values, minimum)
+	return &PasswordPolicy{data: &passwordPolicyData{info: info, entries: p.data.entries, minimum: minimum}}, nil
+}
+
 func (p *PasswordPolicy) PasswordsFor(username, displayName string) *Passwords {
 	if p == nil || p.data == nil {
 		return NewPasswords(nil)

@@ -73,8 +73,14 @@ func save(path string, s diskState) error {
 	if len(b) > stateMaxBytes {
 		return fail("storage_limit")
 	}
+	return writePrivateFile(path, b)
+}
+
+// writePrivateFile replaces path with raw through a synced temporary file, so
+// a reader never sees a partial one. The file is readable by its owner only.
+func writePrivateFile(path string, raw []byte) error {
 	dir := filepath.Dir(path)
-	f, e := os.CreateTemp(dir, ".state-*")
+	f, e := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if e != nil {
 		return e
 	}
@@ -82,7 +88,7 @@ func save(path string, s diskState) error {
 	defer os.Remove(name)
 	defer f.Close()
 	if e = f.Chmod(0600); e == nil {
-		_, e = f.Write(b)
+		_, e = f.Write(raw)
 	}
 	if e == nil {
 		e = f.Sync()
