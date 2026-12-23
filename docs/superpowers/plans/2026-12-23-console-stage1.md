@@ -75,7 +75,7 @@
 - [x] **Step 2: 跑测试确认失败**
 - [x] **Step 3: 实现**（公网地址取最近一次观测，没有就为空字符串，不触发网络请求）
 - [x] **Step 4: 跑测试确认通过**
-- [ ] **Step 5: 提交** `console: overview endpoint`
+- [x] **Step 5: 提交** `console: overview endpoint`
 
 ### Task 4: 脚手架与设计系统
 
