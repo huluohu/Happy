@@ -14,6 +14,7 @@ import { useI18n } from "vue-i18n";
 import AppIcon from "../ui/AppIcon.vue";
 import AppIconButton from "../ui/AppIconButton.vue";
 import AppSidebarContent from "./AppSidebarContent.vue";
+import AttentionIndicator from "./AttentionIndicator.vue";
 
 // The signed-in frame: navigation on the left, the page on the right. Below
 // 900 pixels the sidebar moves into a drawer behind a menu button.
@@ -39,13 +40,17 @@ watch(
       </aside>
       <div class="flex min-w-0 flex-col">
         <header
-          class="flex h-14 items-center border-b border-hair bg-surface px-4 min-[901px]:hidden"
+          class="flex h-14 items-center gap-4 border-b border-hair bg-surface pr-6 pl-4 min-[901px]:pl-6"
         >
           <DialogTrigger as-child>
-            <AppIconButton :label="t('shell.nav.open')">
+            <AppIconButton
+              :label="t('shell.nav.open')"
+              class="min-[901px]:hidden"
+            >
               <AppIcon name="menu" />
             </AppIconButton>
           </DialogTrigger>
+          <AttentionIndicator />
         </header>
         <main class="page flex-1">
           <RouterView />

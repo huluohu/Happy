@@ -1,9 +1,12 @@
 import type { Component } from "vue";
 import {
   AppWindow,
+  Bell,
+  Copy,
   ArrowLeftRight,
   Blocks,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
@@ -41,9 +44,12 @@ import {
 /** The icon set of the console, by name. Nothing else is drawn. */
 export const icons = {
   appWindow: AppWindow,
+  bell: Bell,
+  copy: Copy,
   arrowLeftRight: ArrowLeftRight,
   blocks: Blocks,
   calendarClock: CalendarClock,
+  check: Check,
   chevronDown: ChevronDown,
   chevronRight: ChevronRight,
   cloud: Cloud,

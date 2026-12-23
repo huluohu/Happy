@@ -1,0 +1,93 @@
+{
+  "lastChecked": "最后检查 {time}",
+  "openTerminal": "Web 终端",
+  "copyAddress": "复制地址",
+  "copied": "已复制",
+  "attention": {
+    "title": "{count} 项需要处理",
+    "titleOne": "1 项需要处理",
+    "showAll": "查看全部",
+    "showFewer": "收起"
+  },
+  "kpi": {
+    "publicAddress": "公网地址",
+    "notObserved": "尚未检测",
+    "updated": "{time} 更新",
+    "neverObserved": "还没有观测记录",
+    "services": "在线服务",
+    "allWell": "全部正常",
+    "needsAttention": "{count} 项需要处理",
+    "oneNeedsAttention": "1 项需要处理",
+    "noServices": "还没有服务",
+    "jobsToday": "今日作业",
+    "allSucceeded": "全部成功",
+    "failed": "{count} 项失败",
+    "oneFailed": "1 项失败",
+    "noJobs": "今天还没有作业"
+  },
+  "services": {
+    "title": "服务状态",
+    "all": "全部服务",
+    "service": "服务",
+    "status": "状态",
+    "details": "详情",
+    "actions": "操作",
+    "view": "查看",
+    "empty": "还没有服务。",
+    "create": "在旧版控制台里新建"
+  },
+  "jobs": {
+    "title": "最近作业",
+    "all": "作业与审计",
+    "time": "时间",
+    "module": "模块",
+    "content": "内容",
+    "result": "结果",
+    "empty": "还没有作业记录。"
+  },
+  "todo": {
+    "title": "需要处理",
+    "empty": "没有需要处理的事。",
+    "view": "查看"
+  },
+  "quick": {
+    "title": "快捷操作",
+    "portForwarding": "新建端口转发",
+    "certificate": "申请公开证书",
+    "terminal": "打开 Web 终端",
+    "schedule": "新建计划任务"
+  },
+  "state": {
+    "running": "运行中",
+    "failed": "异常",
+    "stopped": "未运行",
+    "stillRunning": "已停用，仍在运行",
+    "disabled": "已停用",
+    "changing": "切换中"
+  },
+  "result": {
+    "succeeded": "成功",
+    "failed": "失败",
+    "unknown": "结果不明",
+    "running": "进行中"
+  },
+  "attentionItem": {
+    "service_failed": "{service} 运行异常",
+    "service_not_running": "{service} 没有在运行",
+    "service_still_running": "{service} 已停用但仍在运行",
+    "job_failed": "{service} 的一项作业失败了",
+    "job_failed_bare": "一项作业失败了",
+    "job_unknown": "一项作业的结果不明",
+    "job_unknown_service": "{service} 的一项作业结果不明",
+    "other": "有一件事需要处理（{code}）"
+  },
+  "details": {
+    "enabled": "已启用",
+    "disabled": "已停用"
+  },
+  "module": {
+    "identity": "账户"
+  },
+  "loading": "正在加载总览…",
+  "loadFailed": "总览没有加载出来。"
+}

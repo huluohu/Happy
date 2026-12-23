@@ -1,0 +1,93 @@
+{
+  "lastChecked": "Laste kontrolita {time}",
+  "openTerminal": "Reta terminalo",
+  "copyAddress": "Kopii la adreson",
+  "copied": "Kopiita",
+  "attention": {
+    "title": "{count} bezonas atenton",
+    "titleOne": "1 bezonas atenton",
+    "showAll": "Montri ĉiujn",
+    "showFewer": "Montri malpli"
+  },
+  "kpi": {
+    "publicAddress": "Publika adreso",
+    "notObserved": "Ankaŭ ne detektita",
+    "updated": "Ĝisdatigita {time}",
+    "neverObserved": "Neniu observo ankoraŭ",
+    "services": "Servoj rete",
+    "allWell": "Ĉio bone",
+    "needsAttention": "{count} bezonas atenton",
+    "oneNeedsAttention": "1 bezonas atenton",
+    "noServices": "Neniu servo ankoraŭ",
+    "jobsToday": "Taskoj hodiaŭ",
+    "allSucceeded": "Ĉiuj sukcesis",
+    "failed": "{count} malsukcesis",
+    "oneFailed": "1 malsukcesis",
+    "noJobs": "Neniu tasko hodiaŭ"
+  },
+  "services": {
+    "title": "Stato de servoj",
+    "all": "Ĉiuj servoj",
+    "service": "Servo",
+    "status": "Stato",
+    "details": "Detaloj",
+    "actions": "Agoj",
+    "view": "Vidi",
+    "empty": "Neniu servo ankoraŭ.",
+    "create": "Krei unu en la nuna konzolo"
+  },
+  "jobs": {
+    "title": "Lastaj taskoj",
+    "all": "Taskoj kaj revizio",
+    "time": "Tempo",
+    "module": "Modulo",
+    "content": "Kio",
+    "result": "Rezulto",
+    "empty": "Neniu tasko registrita ankoraŭ."
+  },
+  "todo": {
+    "title": "Bezas atenton",
+    "empty": "Nenio bezonas atenton.",
+    "view": "Vidi"
+  },
+  "quick": {
+    "title": "Rapidaj agoj",
+    "portForwarding": "Nova porda plusendo",
+    "certificate": "Peti publikan atestilon",
+    "terminal": "Malfermi la retan terminalon",
+    "schedule": "Nova planita tasko"
+  },
+  "state": {
+    "running": "Funkcianta",
+    "failed": "Malsukcesa",
+    "stopped": "Ne funkcianta",
+    "stillRunning": "Malŝaltita sed ankoraŭ funkcianta",
+    "disabled": "Malŝaltita",
+    "changing": "Ŝanĝiĝanta"
+  },
+  "result": {
+    "succeeded": "Sukcesis",
+    "failed": "Malsukcesis",
+    "unknown": "Nekonata",
+    "running": "Daŭranta"
+  },
+  "attentionItem": {
+    "service_failed": "{service} malsukcesas",
+    "service_not_running": "{service} ne funkcias",
+    "service_still_running": "{service} estas malŝaltita sed ankoraŭ funkcias",
+    "job_failed": "Tasko de {service} malsukcesis",
+    "job_failed_bare": "Tasko malsukcesis",
+    "job_unknown": "La rezulto de tasko estas nekonata",
+    "job_unknown_service": "La rezulto de tasko de {service} estas nekonata",
+    "other": "Io bezonas atenton ({code})"
+  },
+  "details": {
+    "enabled": "Ŝaltita",
+    "disabled": "Malŝaltita"
+  },
+  "module": {
+    "identity": "Kontoj"
+  },
+  "loading": "Ŝargado de la superrigardo…",
+  "loadFailed": "La superrigardo ne povis esti ŝargita."
+}

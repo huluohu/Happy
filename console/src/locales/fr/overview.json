@@ -1,0 +1,93 @@
+{
+  "lastChecked": "Dernière vérification {time}",
+  "openTerminal": "Terminal Web",
+  "copyAddress": "Copier l’adresse",
+  "copied": "Copié",
+  "attention": {
+    "title": "{count} éléments à traiter",
+    "titleOne": "1 élément à traiter",
+    "showAll": "Tout afficher",
+    "showFewer": "Réduire"
+  },
+  "kpi": {
+    "publicAddress": "Adresse publique",
+    "notObserved": "Pas encore détectée",
+    "updated": "Mise à jour {time}",
+    "neverObserved": "Aucune observation pour l’instant",
+    "services": "Services en ligne",
+    "allWell": "Tout va bien",
+    "needsAttention": "{count} éléments à traiter",
+    "oneNeedsAttention": "1 élément à traiter",
+    "noServices": "Aucun service pour l’instant",
+    "jobsToday": "Tâches aujourd’hui",
+    "allSucceeded": "Toutes réussies",
+    "failed": "{count} en échec",
+    "oneFailed": "1 en échec",
+    "noJobs": "Aucune tâche aujourd’hui"
+  },
+  "services": {
+    "title": "État des services",
+    "all": "Tous les services",
+    "service": "Service",
+    "status": "État",
+    "details": "Détails",
+    "actions": "Actions",
+    "view": "Voir",
+    "empty": "Aucun service pour l’instant.",
+    "create": "En créer un dans la console actuelle"
+  },
+  "jobs": {
+    "title": "Tâches récentes",
+    "all": "Tâches et audit",
+    "time": "Heure",
+    "module": "Module",
+    "content": "Action",
+    "result": "Résultat",
+    "empty": "Aucune tâche enregistrée pour l’instant."
+  },
+  "todo": {
+    "title": "À traiter",
+    "empty": "Rien à traiter.",
+    "view": "Voir"
+  },
+  "quick": {
+    "title": "Actions rapides",
+    "portForwarding": "Nouvelle redirection de port",
+    "certificate": "Demander un certificat public",
+    "terminal": "Ouvrir le terminal Web",
+    "schedule": "Nouvelle tâche planifiée"
+  },
+  "state": {
+    "running": "En marche",
+    "failed": "En échec",
+    "stopped": "Arrêté",
+    "stillRunning": "Désactivé mais encore en marche",
+    "disabled": "Désactivé",
+    "changing": "En transition"
+  },
+  "result": {
+    "succeeded": "Réussie",
+    "failed": "Échec",
+    "unknown": "Inconnu",
+    "running": "En cours"
+  },
+  "attentionItem": {
+    "service_failed": "{service} est en échec",
+    "service_not_running": "{service} n’est pas en marche",
+    "service_still_running": "{service} est désactivé mais encore en marche",
+    "job_failed": "Une tâche de {service} a échoué",
+    "job_failed_bare": "Une tâche a échoué",
+    "job_unknown": "Le résultat d’une tâche est inconnu",
+    "job_unknown_service": "Le résultat d’une tâche de {service} est inconnu",
+    "other": "Quelque chose demande votre attention ({code})"
+  },
+  "details": {
+    "enabled": "Activé",
+    "disabled": "Désactivé"
+  },
+  "module": {
+    "identity": "Comptes"
+  },
+  "loading": "Chargement de la vue d’ensemble…",
+  "loadFailed": "La vue d’ensemble n’a pas pu être chargée."
+}

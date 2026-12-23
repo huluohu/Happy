@@ -1,0 +1,93 @@
+{
+  "lastChecked": "末察 {time}",
+  "openTerminal": "Web 終端",
+  "copyAddress": "錄址",
+  "copied": "已錄",
+  "attention": {
+    "title": "{count} 事待理",
+    "titleOne": "一事待理",
+    "showAll": "盡覽",
+    "showFewer": "收之"
+  },
+  "kpi": {
+    "publicAddress": "公網之址",
+    "notObserved": "尚未偵得",
+    "updated": "{time} 更",
+    "neverObserved": "未有觀測之錄",
+    "services": "在行之服",
+    "allWell": "皆安",
+    "needsAttention": "{count} 事待理",
+    "oneNeedsAttention": "一事待理",
+    "noServices": "未有服務",
+    "jobsToday": "今日之業",
+    "allSucceeded": "皆成",
+    "failed": "{count} 事敗",
+    "oneFailed": "一事敗",
+    "noJobs": "今日未有業"
+  },
+  "services": {
+    "title": "服務之況",
+    "all": "諸服",
+    "service": "服務",
+    "status": "況",
+    "details": "詳",
+    "actions": "行",
+    "view": "觀之",
+    "empty": "未有服務。",
+    "create": "於舊控制臺新建"
+  },
+  "jobs": {
+    "title": "近業",
+    "all": "業與察",
+    "time": "時",
+    "module": "部",
+    "content": "事",
+    "result": "果",
+    "empty": "未有業錄。"
+  },
+  "todo": {
+    "title": "待理",
+    "empty": "無事待理。",
+    "view": "觀之"
+  },
+  "quick": {
+    "title": "捷舉",
+    "portForwarding": "新立埠轉",
+    "certificate": "請公證",
+    "terminal": "開 Web 終端",
+    "schedule": "新定時之務"
+  },
+  "state": {
+    "running": "行中",
+    "failed": "有異",
+    "stopped": "未行",
+    "stillRunning": "已廢，猶行",
+    "disabled": "已廢",
+    "changing": "方轉"
+  },
+  "result": {
+    "succeeded": "成",
+    "failed": "敗",
+    "unknown": "果未明",
+    "running": "方行"
+  },
+  "attentionItem": {
+    "service_failed": "{service} 行有異",
+    "service_not_running": "{service} 未行",
+    "service_still_running": "{service} 已廢猶行",
+    "job_failed": "{service} 之一業敗",
+    "job_failed_bare": "一業敗",
+    "job_unknown": "一業之果未明",
+    "job_unknown_service": "{service} 之一業果未明",
+    "other": "有一事待理（{code}）"
+  },
+  "details": {
+    "enabled": "已啟",
+    "disabled": "已廢"
+  },
+  "module": {
+    "identity": "帳戶"
+  },
+  "loading": "方載總覽…",
+  "loadFailed": "總覽未得。"
+}

@@ -3,7 +3,8 @@ import { computed, type Component } from "vue";
 import { RouterLink, type RouteLocationRaw } from "vue-router";
 import { LoaderCircle } from "@lucide/vue";
 
-// A button, or with `to` a link that looks and is placed like one.
+// A button; with `to` a link inside this console, with `href` a link out of
+// it, such as to the current console. All three look and sit the same.
 const props = withDefaults(
   defineProps<{
     variant?: "primary" | "secondary" | "danger";
@@ -13,6 +14,7 @@ const props = withDefaults(
     loading?: boolean;
     disabled?: boolean;
     to?: RouteLocationRaw;
+    href?: string;
   }>(),
   {
     variant: "secondary",
@@ -22,20 +24,23 @@ const props = withDefaults(
     loading: false,
     disabled: false,
     to: undefined,
+    href: undefined,
   },
 );
 
 const element = computed<string | Component>(() =>
-  props.to ? RouterLink : "button",
+  props.to ? RouterLink : props.href ? "a" : "button",
 );
 const attributes = computed(() =>
   props.to
     ? { to: props.to }
-    : {
-        type: props.type,
-        disabled: props.disabled || props.loading,
-        "aria-busy": props.loading || undefined,
-      },
+    : props.href
+      ? { href: props.href }
+      : {
+          type: props.type,
+          disabled: props.disabled || props.loading,
+          "aria-busy": props.loading || undefined,
+        },
 );
 const classes = computed(() => [
   "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-transparent font-medium transition-colors",

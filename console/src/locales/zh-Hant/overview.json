@@ -1,0 +1,93 @@
+{
+  "lastChecked": "最後檢查 {time}",
+  "openTerminal": "Web 終端機",
+  "copyAddress": "複製位址",
+  "copied": "已複製",
+  "attention": {
+    "title": "{count} 項需要處理",
+    "titleOne": "1 項需要處理",
+    "showAll": "查看全部",
+    "showFewer": "收合"
+  },
+  "kpi": {
+    "publicAddress": "公網位址",
+    "notObserved": "尚未偵測",
+    "updated": "{time} 更新",
+    "neverObserved": "還沒有觀測紀錄",
+    "services": "線上服務",
+    "allWell": "全部正常",
+    "needsAttention": "{count} 項需要處理",
+    "oneNeedsAttention": "1 項需要處理",
+    "noServices": "還沒有服務",
+    "jobsToday": "今日作業",
+    "allSucceeded": "全部成功",
+    "failed": "{count} 項失敗",
+    "oneFailed": "1 項失敗",
+    "noJobs": "今天還沒有作業"
+  },
+  "services": {
+    "title": "服務狀態",
+    "all": "全部服務",
+    "service": "服務",
+    "status": "狀態",
+    "details": "詳情",
+    "actions": "操作",
+    "view": "查看",
+    "empty": "還沒有服務。",
+    "create": "在舊版控制台中新建"
+  },
+  "jobs": {
+    "title": "最近作業",
+    "all": "作業與稽核",
+    "time": "時間",
+    "module": "模組",
+    "content": "內容",
+    "result": "結果",
+    "empty": "還沒有作業紀錄。"
+  },
+  "todo": {
+    "title": "需要處理",
+    "empty": "沒有需要處理的事。",
+    "view": "查看"
+  },
+  "quick": {
+    "title": "快速操作",
+    "portForwarding": "新建連接埠轉送",
+    "certificate": "申請公開憑證",
+    "terminal": "開啟 Web 終端機",
+    "schedule": "新建排程任務"
+  },
+  "state": {
+    "running": "執行中",
+    "failed": "異常",
+    "stopped": "未執行",
+    "stillRunning": "已停用，仍在執行",
+    "disabled": "已停用",
+    "changing": "切換中"
+  },
+  "result": {
+    "succeeded": "成功",
+    "failed": "失敗",
+    "unknown": "結果不明",
+    "running": "進行中"
+  },
+  "attentionItem": {
+    "service_failed": "{service} 執行異常",
+    "service_not_running": "{service} 沒有在執行",
+    "service_still_running": "{service} 已停用但仍在執行",
+    "job_failed": "{service} 的一項作業失敗了",
+    "job_failed_bare": "一項作業失敗了",
+    "job_unknown": "一項作業的結果不明",
+    "job_unknown_service": "{service} 的一項作業結果不明",
+    "other": "有一件事需要處理（{code}）"
+  },
+  "details": {
+    "enabled": "已啟用",
+    "disabled": "已停用"
+  },
+  "module": {
+    "identity": "帳戶"
+  },
+  "loading": "正在載入總覽…",
+  "loadFailed": "總覽沒有載入出來。"
+}

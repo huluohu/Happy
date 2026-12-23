@@ -1,0 +1,93 @@
+{
+  "lastChecked": "Last checked {time}",
+  "openTerminal": "Web terminal",
+  "copyAddress": "Copy address",
+  "copied": "Copied",
+  "attention": {
+    "title": "{count} need attention",
+    "titleOne": "1 needs attention",
+    "showAll": "Show all",
+    "showFewer": "Show fewer"
+  },
+  "kpi": {
+    "publicAddress": "Public address",
+    "notObserved": "Not detected yet",
+    "updated": "Updated {time}",
+    "neverObserved": "No observation yet",
+    "services": "Services online",
+    "allWell": "All fine",
+    "needsAttention": "{count} need attention",
+    "oneNeedsAttention": "1 needs attention",
+    "noServices": "No services yet",
+    "jobsToday": "Jobs today",
+    "allSucceeded": "All succeeded",
+    "failed": "{count} failed",
+    "oneFailed": "1 failed",
+    "noJobs": "No jobs yet today"
+  },
+  "services": {
+    "title": "Services",
+    "all": "All services",
+    "service": "Service",
+    "status": "Status",
+    "details": "Details",
+    "actions": "Actions",
+    "view": "View",
+    "empty": "No services yet.",
+    "create": "Create one in the current console"
+  },
+  "jobs": {
+    "title": "Recent jobs",
+    "all": "Jobs & audit",
+    "time": "Time",
+    "module": "Module",
+    "content": "What",
+    "result": "Result",
+    "empty": "No jobs recorded yet."
+  },
+  "todo": {
+    "title": "Needs attention",
+    "empty": "Nothing needs attention.",
+    "view": "View"
+  },
+  "quick": {
+    "title": "Quick actions",
+    "portForwarding": "New port forwarding",
+    "certificate": "Request a public certificate",
+    "terminal": "Open the web terminal",
+    "schedule": "New scheduled task"
+  },
+  "state": {
+    "running": "Running",
+    "failed": "Failing",
+    "stopped": "Not running",
+    "stillRunning": "Disabled but still running",
+    "disabled": "Disabled",
+    "changing": "Changing"
+  },
+  "result": {
+    "succeeded": "Succeeded",
+    "failed": "Failed",
+    "unknown": "Unknown",
+    "running": "Running"
+  },
+  "attentionItem": {
+    "service_failed": "{service} is failing",
+    "service_not_running": "{service} is not running",
+    "service_still_running": "{service} is disabled but still running",
+    "job_failed": "A job of {service} failed",
+    "job_failed_bare": "A job failed",
+    "job_unknown": "The result of a job is unknown",
+    "job_unknown_service": "The result of a job of {service} is unknown",
+    "other": "Something needs attention ({code})"
+  },
+  "details": {
+    "enabled": "Enabled",
+    "disabled": "Disabled"
+  },
+  "module": {
+    "identity": "Accounts"
+  },
+  "loading": "Loading the overview…",
+  "loadFailed": "The overview could not be loaded."
+}
