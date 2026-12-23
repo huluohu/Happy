@@ -261,7 +261,7 @@ func TestFormalContainerProfileDoesNotChangeLegacyPolicyMode(t *testing.T) {
 		t.Fatal("legacy mode changed", e)
 	}
 	defer g.Close()
-	if g.AuthenticationMode() != "bootstrap-token" {
-		t.Fatal("legacy mode changed")
+	if g.AuthenticationMode() != "setup" {
+		t.Fatal("setup mode changed")
 	}
 }

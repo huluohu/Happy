@@ -54,7 +54,7 @@ func (r Reader) Call(g Grant, name string, args map[string]any) (Result, error) 
 	principal := g.Principal
 	// Legacy internal callers without enrolled identity retain their historical
 	// explicit grant projection. Never rewrite an issued or recovery principal.
-	if r.Gateway.AuthenticationMode() == "bootstrap-token" {
+	if r.Gateway.AuthenticationMode() == "setup" {
 		principal.Scoped = true
 		principal.ServiceNames = map[string]bool{}
 		for name, allowed := range g.ServiceNames {

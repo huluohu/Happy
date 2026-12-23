@@ -137,7 +137,7 @@ func TestFirstRunClaimRefusesTheWrongCodeWithoutCreatingAnOwner(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatal("refused claims reached the enrollment", *calls)
 	}
-	if mode, owner := firstRunAccount(t, data, policyPath, "alice", firstRunPassword); mode != "bootstrap-token" || owner {
+	if mode, owner := firstRunAccount(t, data, policyPath, "alice", firstRunPassword); mode != "setup" || owner {
 		t.Fatal("a refused claim created an owner", mode)
 	}
 	if stored, e := firstrun.Load(data); e != nil || stored != code {
@@ -167,7 +167,7 @@ func TestFirstRunClaimReportsRejectedInputAndKeepsSetupOpen(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatal("rejected claims reached the enrollment", *calls)
 	}
-	if mode, owner := firstRunAccount(t, data, policyPath, "alice", firstRunPassword); mode != "bootstrap-token" || owner {
+	if mode, owner := firstRunAccount(t, data, policyPath, "alice", firstRunPassword); mode != "setup" || owner {
 		t.Fatal("a rejected claim created an owner", mode)
 	}
 	if pending, e := firstRunPending(data, policyPath); !pending || e != nil {
@@ -599,11 +599,11 @@ func TestContainerStartWithoutASetupCodeNeverEntersSetup(t *testing.T) {
 	client := firstRunClient(t, address, origin, caPath)
 	deadline := time.Now().Add(30 * time.Second)
 	mode := ""
-	for time.Now().Before(deadline) && mode != "bootstrap-token" {
+	for time.Now().Before(deadline) && mode != "setup" {
 		if status, body := firstRunGet(t, client, origin, "/api/auth/mode"); status == 200 {
 			mode = strings.TrimSpace(body)
-			if mode == `{"kind":"bootstrap-token"}` {
-				mode = "bootstrap-token"
+			if mode == `{"kind":"setup"}` {
+				mode = "setup"
 				break
 			}
 			t.Fatalf("unexpected mode %q\n%s", body, logs)
@@ -614,7 +614,7 @@ func TestContainerStartWithoutASetupCodeNeverEntersSetup(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if mode != "bootstrap-token" {
+	if mode != "setup" {
 		t.Fatalf("normal mode not reached\n%s", logs)
 	}
 	// Normal mode has no setup route: an anonymous claim is refused by the
@@ -622,7 +622,7 @@ func TestContainerStartWithoutASetupCodeNeverEntersSetup(t *testing.T) {
 	if status, body := firstRunPost(t, client, origin, "/api/setup/claim", `{}`); status != 401 || strings.TrimSpace(body) != `{"code":"unauthorized"}` {
 		t.Fatalf("claim request in normal mode %d %q", status, body)
 	}
-	if status, body := firstRunGet(t, client, origin, "/api/auth/mode"); status != 200 || strings.TrimSpace(body) != `{"kind":"bootstrap-token"}` {
+	if status, body := firstRunGet(t, client, origin, "/api/auth/mode"); status != 200 || strings.TrimSpace(body) != `{"kind":"setup"}` {
 		t.Fatalf("mode after the refused claim %d %q", status, body)
 	}
 	if _, e := os.Stat(record); !os.IsNotExist(e) {

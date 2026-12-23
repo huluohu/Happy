@@ -5,13 +5,21 @@ import (
 	"testing"
 )
 
-func TestIdentityPasswordLoginProjectsLivePrincipal(t *testing.T) {
+func TestFreshStateIsInSetupMode(t *testing.T) {
 	g := openTest(t)
-	if g.AuthenticationMode() != "bootstrap-token" {
-		t.Fatal("wrong initial mode")
+	defer g.Close()
+	if g.AuthenticationMode() != "setup" {
+		t.Fatal("a state without any account is not in setup mode", g.AuthenticationMode())
 	}
 	if _, e := g.AuthenticateIdentity("fixture-owner", "synthetic persistent identity fixture", "synthetic-session"); e == nil {
 		t.Fatal("login without enrolled identity")
+	}
+}
+
+func TestIdentityPasswordLoginProjectsLivePrincipal(t *testing.T) {
+	g := openTest(t)
+	if g.AuthenticationMode() != "setup" {
+		t.Fatal("wrong initial mode")
 	}
 	book := fixtureIdentity(t)
 	if e := g.installIdentity(book); e != nil {

@@ -22,10 +22,11 @@ import (
 
 func TestOwnerEnrollmentStatusReturnsOnlyRecognizedModes(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
-		{`{"kind":"bootstrap-token"}`, "owner_enrollment_required\n"},
+		{`{"kind":"setup"}`, "owner_enrollment_required\n"},
 		{`{"kind":"first-run"}`, "owner_enrollment_required\n"},
 		{`{"kind":"local-account"}`, "owner_enrolled_login_not_checked\n"},
 		{`{"kind":"recovery"}`, "owner_recovery_required\n"},
+		{`{"kind":"bootstrap-token"}`, ""},
 		{`{"kind":"unknown"}`, ""},
 		{`{"kind":"local-account","secret":"should-not-print"}`, ""},
 		{strings.Repeat("x", 129), ""},

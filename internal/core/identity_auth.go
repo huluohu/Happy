@@ -10,6 +10,8 @@ type IdentityProfile struct {
 	Scoped                            bool
 }
 
+// AuthenticationMode is "setup" until the first owner exists, then
+// "local-account"; "recovery" means identity is unreadable or read-only.
 func (g *Gateway) AuthenticationMode() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -19,7 +21,7 @@ func (g *Gateway) AuthenticationMode() string {
 	if g.state.Identity != nil {
 		return "local-account"
 	}
-	return "bootstrap-token"
+	return "setup"
 }
 
 func (g *Gateway) AuthenticateIdentity(username, password, sessionID string) (Principal, error) {
@@ -86,7 +88,7 @@ func (g *Gateway) CurrentIdentity(p Principal) (IdentityProfile, error) {
 		return IdentityProfile{}, e
 	}
 	if g.state.Identity == nil {
-		return IdentityProfile{Kind: "bootstrap-token", Username: p.Actor, DisplayName: p.Actor, Role: p.Role, Scoped: p.Scoped}, nil
+		return IdentityProfile{Kind: "setup", Username: p.Actor, DisplayName: p.Actor, Role: p.Role, Scoped: p.Scoped}, nil
 	}
 	a, e := g.state.Identity.Resolve(p.Actor, p.AuthVersion)
 	if e != nil {

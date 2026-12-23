@@ -153,10 +153,18 @@ func TestAccountLoginLimitsAccountAndSourceAttempts(t *testing.T) {
 	}
 }
 
-func TestBootstrapModeAndSessionStampDoNotExposeToken(t *testing.T) {
+func TestFreshServerIsInSetupMode(t *testing.T) {
 	s := setup(t)
 	w := request(s, "GET", "/api/auth/mode", "", nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"bootstrap-token"`) {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"kind":"setup"}` || len(w.Result().Cookies()) != 1 {
+		t.Fatal("a fresh instance did not announce setup mode", w.Code, w.Body.String())
+	}
+}
+
+func TestSetupModeAndSessionStampDoNotExposeToken(t *testing.T) {
+	s := setup(t)
+	w := request(s, "GET", "/api/auth/mode", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"setup"`) {
 		t.Fatal(w.Code)
 	}
 	first, second := login(t, s), login(t, s)

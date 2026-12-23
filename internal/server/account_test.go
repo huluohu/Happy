@@ -28,7 +28,7 @@ func TestCurrentAccountProjectionIsRealScopedAndSecretFree(t *testing.T) {
 	if e := json.Unmarshal(w.Body.Bytes(), &result); e != nil {
 		t.Fatal(e)
 	}
-	if result.Identity.Label != "local-owner" || result.Identity.Role != "owner" || result.Identity.Kind != "bootstrap-token" || !result.Session.ExpiresAt.After(time.Now()) || result.Session.ExpiresAt.After(time.Now().Add(31*time.Minute)) {
+	if result.Identity.Label != "local-owner" || result.Identity.Role != "owner" || result.Identity.Kind != "setup" || !result.Session.ExpiresAt.After(time.Now()) || result.Session.ExpiresAt.After(time.Now().Add(31*time.Minute)) {
 		t.Fatal("incorrect actual identity/session")
 	}
 	for _, key := range []string{"profileEdit", "accountsManage", "sessionsManage"} {

@@ -320,7 +320,7 @@ func TestStartupCredentialPreflightRejectsBeforeStateRewriteOrListenerRestore(t 
 	}
 	before, _ := os.ReadFile(path)
 	g, e := OpenWithOptions(path, OpenOptions{StartupCheck: func(mode string) error {
-		if mode != "bootstrap-token" {
+		if mode != "setup" {
 			t.Fatal("wrong mode")
 		}
 		return errors.New("synthetic credential preflight rejection")
@@ -374,7 +374,7 @@ func TestLocalUnpublishedJournalFailureCreatesNoIdentityAndCannotReplayProof(t *
 			if e != nil {
 				t.Fatal(e)
 			}
-			if g.AuthenticationMode() != "bootstrap-token" {
+			if g.AuthenticationMode() != "setup" {
 				t.Fatal("failed initialization enrolled")
 			}
 			g.Close()

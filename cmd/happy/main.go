@@ -72,7 +72,7 @@ func bootstrapCredential(g *core.Gateway, directory string) (string, string, err
 	return bootstrapCredentialMode(g.AuthenticationMode(), directory)
 }
 func bootstrapCredentialMode(mode, directory string) (string, string, error) {
-	if mode != "bootstrap-token" {
+	if mode != "setup" {
 		return "", "", nil
 	}
 	credential := filepath.Join(directory, "access-token")

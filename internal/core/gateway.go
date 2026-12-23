@@ -292,7 +292,7 @@ func OpenWithWOLAdapter(path string, options OpenOptions, adapter wolwire.Adapte
 		return nil, fail("docker_owner_required")
 	}
 	if options.StartupCheck != nil {
-		mode := "bootstrap-token"
+		mode := "setup"
 		if s.Identity != nil {
 			mode = "local-account"
 		}
