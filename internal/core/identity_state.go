@@ -238,9 +238,8 @@ func writeIdentityMarker(path string) error {
 	return nil
 }
 
-// These helpers are private persistence operations, not administrative APIs.
-// No production caller installs/applies identity yet. The later typed gateway
-// must include its consumed approval/job/audit in this same next-state commit.
+// installIdentity is a private persistence operation used by tests and by
+// setup; the commit itself is enrollLocked.
 func (g *Gateway) installIdentity(book identity.Book) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -264,6 +263,13 @@ func (g *Gateway) installIdentity(book identity.Book) error {
 	if e := stateCapacity(next); e != nil {
 		return e
 	}
+	return g.enrollLocked(next)
+}
+
+// enrollLocked publishes the first identity. The marker goes down before the
+// state, and any failure leaves the instance read-only until it is recovered.
+// The caller holds g.mu and has checked that no identity exists yet.
+func (g *Gateway) enrollLocked(next diskState) error {
 	g.identityRequired = true
 	if e := writeIdentityMarker(g.path); e != nil {
 		g.state.WriteBlocked = true
