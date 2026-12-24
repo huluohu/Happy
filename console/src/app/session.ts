@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { request } from "./api";
+import { request, setSessionStamps } from "./api";
 import { isLanguage, type Language } from "./i18n";
 import { themes, brands, type Appearance } from "./preferences";
 
@@ -109,6 +109,22 @@ export function parseProfile(value: unknown): Profile {
   };
 }
 
+/**
+ * The two stamps the session carries: what the management namespaces ask for
+ * beside the session cookie itself. Absent or malformed means none is known.
+ */
+function stampsOf(value: unknown): { session: string; owner: string } | null {
+  if (!isRecord(value) || !isRecord(value.session)) return null;
+  const session = value.session;
+  const stamp = (name: string) => {
+    const raw = session[name];
+    return typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? raw : "";
+  };
+  const stampValue = stamp("stamp");
+  const owner = stamp("ownerStamp");
+  return stampValue && owner ? { session: stampValue, owner } : null;
+}
+
 export const useSession = defineStore("session", () => {
   const mode = ref<AuthMode | null>(null);
   const profile = ref<Profile | null>(null);
@@ -170,10 +186,15 @@ export const useSession = defineStore("session", () => {
   }
 
   async function currentProfile(): Promise<Profile | null> {
+    let learned: { session: string; owner: string } | null = null;
     try {
-      return parseProfile(await request("/api/account/me"));
+      const me = await request("/api/account/me");
+      learned = stampsOf(me);
+      return parseProfile(me);
     } catch {
       return null;
+    } finally {
+      setSessionStamps(learned);
     }
   }
 
@@ -191,6 +212,7 @@ export const useSession = defineStore("session", () => {
       await request("/api/logout", { method: "POST", body: {} });
     } finally {
       profile.value = null;
+      setSessionStamps(null);
     }
   }
 

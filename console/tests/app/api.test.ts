@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { request, whenSessionEnded } from "../../src/app/api";
+import { request, setSessionStamps, whenSessionEnded } from "../../src/app/api";
 
 describe("request", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -32,7 +32,30 @@ describe("request", () => {
     await request("/api/auth/mode");
     expect(
       (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers,
-    ).toBeUndefined();
+    ).not.toHaveProperty("Content-Type");
+  });
+
+  it("sends the session's stamps once learned, and none without them", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    setSessionStamps(null);
+    await request("/api/services");
+    expect(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers,
+    ).not.toHaveProperty("X-Happy-Owner");
+    const stamps = { session: "a".repeat(64), owner: "b".repeat(64) };
+    setSessionStamps(stamps);
+    try {
+      await request("/api/cloudflared/status", { method: "POST", body: {} });
+    } finally {
+      setSessionStamps(null);
+    }
+    expect(
+      (fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].headers,
+    ).toMatchObject({
+      "X-Happy-Session": stamps.session,
+      "X-Happy-Owner": stamps.owner,
+    });
   });
 
   it("carries the server's error code", async () => {

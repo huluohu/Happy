@@ -23,6 +23,21 @@ export function whenSessionEnded(handler: () => void): void {
   sessionEnded = handler;
 }
 
+/**
+ * The session's two stamps, learned from the account's own session. The
+ * management namespaces — tunnels, FRP, WebDAV and their kin — only answer a
+ * request that carries both beside the session cookie, so every call sends
+ * them while the account has them.
+ */
+let stamps: { session: string; owner: string } | null = null;
+
+/** Replaces the stamps the account learned, or forgets them with null. */
+export function setSessionStamps(
+  value: { session: string; owner: string } | null,
+): void {
+  stamps = value;
+}
+
 async function errorCode(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
@@ -52,10 +67,17 @@ export async function request<T>(
       method: options.method ?? "GET",
       credentials: "same-origin",
       cache: "no-store",
-      headers:
-        options.body === undefined
+      headers: {
+        ...(options.body === undefined
           ? undefined
-          : { "Content-Type": "application/json" },
+          : { "Content-Type": "application/json" }),
+        ...(stamps === null
+          ? undefined
+          : {
+              "X-Happy-Session": stamps.session,
+              "X-Happy-Owner": stamps.owner,
+            }),
+      },
       body:
         options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: options.signal,
