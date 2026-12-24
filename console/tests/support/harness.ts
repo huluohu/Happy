@@ -19,6 +19,7 @@ export async function routesAt(path: string): Promise<Router> {
       { path: "/login", name: "login", component: stub },
       { path: "/setup", name: "setup", component: stub },
       { path: "/recovery", name: "recovery", component: stub },
+      { path: "/network/forwarding", name: "forwarding", component: stub },
       { path: "/system/members", name: "members", component: stub },
       {
         path: "/system/sessions/:memberId?",

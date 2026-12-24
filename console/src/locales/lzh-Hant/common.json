@@ -26,5 +26,15 @@
     "settings": "介面之設",
     "profile": "己身之資",
     "menu": "帳戶之單"
-  }
+  },
+  "close": "闔之",
+  "save": "存之",
+  "cancel": "作罷",
+  "edit": "纂之",
+  "refresh": "復閱",
+  "search": "檢索",
+  "apply": "施之",
+  "all": "悉數",
+  "enable": "啟之",
+  "disable": "廢之"
 }

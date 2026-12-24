@@ -26,5 +26,15 @@
     "settings": "设置",
     "profile": "个人资料",
     "menu": "账户菜单"
-  }
+  },
+  "close": "关闭",
+  "save": "保存",
+  "cancel": "取消",
+  "edit": "编辑",
+  "refresh": "刷新",
+  "search": "搜索",
+  "apply": "应用",
+  "all": "全部",
+  "enable": "启用",
+  "disable": "停用"
 }

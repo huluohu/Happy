@@ -1,0 +1,85 @@
+# 新控制台第二期 实施计划（网络）
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 「网络」分组的五个入口（端口转发、DDNS、STUN、Cloudflare Tunnel、FRP）都由新控制台接管，新建、修改、启停、诊断与结果回读在真实浏览器里走通；这些页面在旧控制台里的用户可见功能不丢。
+
+**Architecture:** 端口转发、DDNS、STUN、Cloudflare DNS 是同一种「服务」对象（`core.Spec`），走既有的通用接口 `POST /api/preview`（正文是一条完整的服务配置）、`POST /api/execute {planId, key, confirm:true}`、`POST /api/cancel {planId}`。新增只读的 `GET /api/services` 供页面读取配置与运行状态：`/api/state` 把作业、审计和最多 128 份配置快照一起带回，不适合状态表轮询。Cloudflare Tunnel（`/api/cloudflared/*`）与 FRP（`/api/frp-peer/*`、`/api/frp-local/*`）是独立子系统，沿用各自接口。
+
+写入保持产品既有的审批契约：表单 → 服务端预览 → 明确的变更确认 → 执行一次 → 作业回执与读回；出错保留输入，结果未知时读回现状，不自动重试。
+
+**Tech Stack:** 同第一期。表格从本期起用 TanStack Table v8（`@tanstack/vue-table ^8.21.3`，2026-12-24 核对）：v9 已经是 latest，但它的接口我没有把握，与第一期选 `vue-router ^4.6` 是同一个理由。
+
+**Spec:** `docs/superpowers/specs/2026-12-23-frontend-redesign-design.md` 第 5、6 节。
+
+## Global Constraints
+
+- 产品没有「删除服务」的能力（服务只能停用），页面不提供删除。
+- 页面没有编辑的字段原样回传（例如转发规则上的业务网络策略、其它模块的字段），换页面不丢配置。
+- 第一期的布局三条规则与强调色纪律适用于每个页面。
+- 每页同时提供六种译文，界面测试按可访问角色与文案定位元素。
+- 提交到 `handoff-execution`，不推送。
+
+---
+
+### Task 1: 共享部分——`GET /api/services`、服务模型、对话框、开关、可排序的表格
+
+**Files:**
+- Create: `internal/core/services_view.go`、`internal/server/services.go`
+- Modify: `internal/server/server.go`（路由）
+- Test: `internal/server/services_test.go`
+- Create: `console/src/features/services/model.ts`、`console/src/features/services/useServices.ts`、`console/src/components/ui/AppDialog.vue`、`console/src/components/ui/AppSwitch.vue`、`console/src/components/ui/useSortedTable.ts`
+- Modify: `console/src/components/ui/AppTable.vue`（表头排序）
+- Test: `console/tests/features/services/model.test.ts`、`console/tests/components/ui/dialog.test.ts`、`console/tests/components/ui/sortedTable.test.ts`
+
+**Interfaces:**
+- `GET /api/services`（需登录，只读）→ `{version, appliedVersion, writeBlocked, canWrite, services[], runtime{}, forwardingDiagnostics?, httpDiagnostics?}`。`services` 是当前成员可见的服务配置（原样的 `core.Spec`），`runtime` 是各服务的运行状态；不带作业、审计和快照。空集合序列化为 `[]` 与 `{}`。`canWrite` 与 `/api/state` 里的同名标志同义：未受限的所有者。
+
+- [x] **Step 1: 写失败的测试**：`TestServicesNeedASessionAndAreReadOnly`、`TestServicesListWhatThePrincipalMaySeeWithoutHistory`；`console/tests/features/services/model.test.ts`（读取、拒绝、预览/执行/取消的请求形状、拒绝码到文案）、`console/tests/components/ui/dialog.test.ts`（对话框的命名与焦点、开关、排序）
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**：`internal/core/services_view.go` 的 `Services(p)` 直接复用 `Snapshot(p)` 的按主体裁剪（可见服务、运行状态、转发与 HTTP 诊断），另带 `version/appliedVersion/writeBlocked`；`internal/server/services.go` 加 `canWrite`（与 `/api/state` 的 `writeCapability` 同义）。控制台侧：`features/services/model.ts`（`StoredSpec` 原样保留服务的全部字段——页面只改自己认识的键）、`useServices.ts`（TanStack Query，30 秒轮询）、`AppDialog`（Reka UI，焦点移入与归还、Escape/遮罩关闭，busy 时不可关）、`AppSwitch`（role=switch）、`AppTable` 加排序表头（TanStack Table `getSortedRowModel`，`aria-sort`，第三次点击回到页面顺序）
+- [x] **Step 4: 跑测试确认通过**（主机 `internal/server` 全绿；控制台 135 个测试全绿）
+- [x] **Step 5: 提交**
+
+### Task 2: 端口转发页
+
+**Files:**
+- Create: `console/src/features/network/forwarding/model.ts`、`console/src/features/network/ForwardingPage.vue`、`console/src/features/services/ChangeReviewDialog.vue`、`console/src/locales/{六种语言}/network.json`、`console/src/locales/{六种语言}/services.json`
+- Modify: `console/src/app/router.ts`、`console/src/app/navigation.ts`、`console/tests/support/harness.ts`（路由表）
+- Test: `console/tests/features/network/forwarding/model.test.ts`、`ForwardingPage.test.ts`
+
+**Interfaces:**
+- 路由 `/network/forwarding`（名称 `forwarding`）；侧栏「端口转发」指向它。
+- 规则字段：名称、协议（TCP / UDP）、监听地址（`127.0.0.1` 或 `::1`，端口 1024–65535）、目标地址（同上）、是否启用；TCP 另有最大连接数（1–64）与空闲超时秒数（1–300），UDP 另有空闲超时秒数（1–300）与最大会话数（1–32）。不填限制时用产品默认值（TCP 64 / 60，UDP 30 / 32）。
+- 写入：表单 → `POST /api/preview` → 变更确认（列出改动前后）→ `POST /api/execute` → 作业回执 → 读回列表。启停走同一条路，确认框只说明即将开始或停止监听。
+- 服务端拒绝码按原样翻译成一句话（`invalid_spec`、`listen_conflict`、`forward_cycle`、`tcp_policy_change_requires_stop`、`management_target_denied`、`capacity` 等），未知码用通用错误。
+
+- [x] **Step 1: 写失败的测试**：`console/tests/features/network/forwarding/model.test.ts`（规则的解析与回填、表单校验、payload 只改认识的键、改动列表）与 `ForwardingPage.test.ts`（列表与筛选、只读成员、新建走确认、服务端拒绝保留表单、重名先拦、开关启停、结果未知）
+- [x] **Step 2: 跑测试确认失败**
+- [x] **Step 3: 实现**：`features/network/forwarding/model.ts` 与 `ForwardingPage.vue`、`services/ChangeReviewDialog.vue`（改动前后逐字段对照，只启停时改用启停的问法）、路由 `/network/forwarding`、侧栏入口、总览页「新建端口转发」与转发行的「查看」指到新页
+- [x] **Step 4: 测试、类型检查、lint 通过，并在多个宽度的真实浏览器里核对**（2026-12-24，全新实例：设置页建号 → 直接进总览；新建 `web 127.0.0.1:18080 → 127.0.0.1:8081` 确认框逐字段列出后应用，`nc` 证实监听出现；开关停用/启用文案正确、监听随之开关；编辑只列两处改动；重名在请求前被拦；预览拨号目标失败（`target_unreachable`）时表单保留输入并说明原因——为此把该码译成六语言文案；390/900/1280 三个宽度截图核对，390 下监听/转发到两列收起、路由移到名称下方——首轮 390 把端点挤成竖排字符，已修）
+- [x] **Step 5: 提交**
+
+### Task 3: DDNS 页
+
+`/network/ddns`。两类记录：`fixture-v1` 的测试提供方与 `cloudflare-v1` 的 Cloudflare DNS（凭据引用、区域、记录）；「立即更新」走 `/api/ddns/cloudflare/{descriptor,preview,execute,receipt,read-current}`（`execute` 的 `confirm` 是计划 ID，返回 202）；只读巡检走 `/api/ddns/read-check/*`。
+
+### Task 4: STUN 页
+
+`/network/stun`。`stun` 服务的配置（服务器、传输、超时、尝试次数）与「探测」：`/api/stun/probe-{preview,execute,result,cancel}`；结果里的映射地址是总览页公网地址的来源。
+
+### Task 5: Cloudflare Tunnel 页
+
+`/network/cloudflare`。`/api/cloudflared/status` 与 `prepare/*`、`live/*` 两组预览—执行—回执；`live/*` 要求 HTTPS。
+
+### Task 6: FRP 页
+
+`/network/frp`。中继端、连接端、访问端三组角色与普通 TCP、命名端口对、托管 STCP；接口最多、状态最细，放在本组最后一个做。
+
+### Task 7: 转发规则的业务网络表单
+
+`network` 策略（`private-v1`：来源网段、目标网段）。Task 2 里带此策略的规则只原样保留并标注，编辑仍进旧控制台。
+
+### Task 8: 收尾
+
+总览的「新建端口转发」指向新页面；相关文档里对旧页面的指涉；重建本地容器；按第一期的方式记录核对结果。

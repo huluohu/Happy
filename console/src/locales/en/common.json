@@ -26,5 +26,15 @@
     "settings": "Settings",
     "profile": "Personal profile",
     "menu": "Account menu"
-  }
+  },
+  "close": "Close",
+  "save": "Save",
+  "cancel": "Cancel",
+  "edit": "Edit",
+  "refresh": "Refresh",
+  "search": "Search",
+  "apply": "Apply",
+  "all": "All",
+  "enable": "Enable",
+  "disable": "Disable"
 }

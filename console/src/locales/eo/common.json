@@ -26,5 +26,15 @@
     "settings": "Agordoj",
     "profile": "Persona profilo",
     "menu": "Konto-menuo"
-  }
+  },
+  "close": "Fermi",
+  "save": "Konservi",
+  "cancel": "Nuligi",
+  "edit": "Redakti",
+  "refresh": "Aktualigi",
+  "search": "Serĉi",
+  "apply": "Apliki",
+  "all": "Ĉiuj",
+  "enable": "Ŝalti",
+  "disable": "Malŝalti"
 }

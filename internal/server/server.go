@@ -360,6 +360,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.settings(w, r, p)
 	case "/api/overview":
 		s.overview(w, r, p)
+	case "/api/services":
+		s.services(w, r, p)
 	case "/api/ddns/read-check/prepare", "/api/ddns/read-check/enable", "/api/ddns/read-check/status", "/api/ddns/read-check/cancel", "/api/ddns/read-check/discard-review":
 		s.ddnsReadOnlyCheck(w, r, p)
 	case "/api/ddns/cloudflare/descriptor", "/api/ddns/cloudflare/preview", "/api/ddns/cloudflare/execute", "/api/ddns/cloudflare/receipt", "/api/ddns/cloudflare/read-current":
