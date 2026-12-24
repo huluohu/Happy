@@ -56,6 +56,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "network.ddns.title" },
       },
       {
+        path: "network/cloudflare-tunnel",
+        name: "cloudflare-tunnel",
+        component: () => import("../features/network/CloudflareTunnelPage.vue"),
+        meta: { title: "network.cloudflaretunnel.title" },
+      },
+      {
         path: "network/stun",
         name: "stun",
         component: () => import("../features/network/StunPage.vue"),

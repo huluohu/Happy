@@ -286,5 +286,82 @@
     },
     "edit": "纂之",
     "switch": "啟用 {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "以 Cloudflare 之隧發布本機之站，毋須公網之埠。",
+    "add": "新立隧道",
+    "readonly": "爾惟可觀隧道；新立須司理。",
+    "createTitle": "新立隧道之服",
+    "editorDescription": "隧道取一已啟 HTTP 服之業務域名，經 Cloudflare 之隧而發之。",
+    "component": {
+      "title": "隧道之件",
+      "ready": "就緒",
+      "absent": "不可用",
+      "absentBody": "隧道之件未裝，或未過啟動之核。裝後此處陳其版與來源。",
+      "version": "版",
+      "platform": "臺",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "隧道之服",
+      "empty": "未有隧道之服。"
+    },
+    "column": {
+      "name": "名",
+      "hostname": "所發之域",
+      "source": "源服",
+      "tunnel": "隧道 ID",
+      "status": "況"
+    },
+    "runtime": {
+      "connected": "已連",
+      "blocked": "受阻",
+      "unavailable": "有異",
+      "unknown": "未可知",
+      "stopped": "已止"
+    },
+    "field": {
+      "name": "名",
+      "source": "源服",
+      "sourceChoose": "擇一已啟之 HTTP 服",
+      "tunnel": "隧道 ID（UUID）",
+      "hostname": "所發之域"
+    },
+    "hint": {
+      "source": "惟可擇本機回環上已啟且有業務域名之 HTTP 服。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "source_required": "請擇一源服。",
+      "tunnel_invalid": "隧道 ID 當為全零以外之正 UUID。",
+      "hostname_invalid": "所發之域須兩段以上，用小寫字母、數字與連號，不可似 IP。"
+    },
+    "review": {
+      "title": "新立此隧道？",
+      "body": "源服之埠與業務域名，伺端於呈時復核之。",
+      "apply": "施之"
+    },
+    "change": {
+      "name": "名",
+      "source": "源服",
+      "hostname": "所發之域",
+      "tunnel": "隧道 ID",
+      "origin": "本機之源"
+    },
+    "result": {
+      "applied": "已施。"
+    },
+    "error": {
+      "https_required": "隧道之啟廢，惟於管理端 HTTPS 為之。",
+      "source_invalid": "源服未合：當為本機回環上已啟、有業務域名、無路徑前綴之 HTTP 服。",
+      "credentials_unavailable": "本機無此隧道之憑據。請先裝 Cloudflare 隧道之憑據於本機。",
+      "validation_unavailable": "隧道之件未能核此入站之設。請稍後復試。",
+      "limit": "隧道之服已盈。",
+      "conflict": "設或登入之態方變，請復閱而後試。",
+      "unavailable": "隧道之件暫不可用，請稍後復試。",
+      "invalid": "此設未合於法，請察其項。"
+    }
   }
 }

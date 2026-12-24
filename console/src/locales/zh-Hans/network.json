@@ -286,5 +286,82 @@
     },
     "edit": "编辑",
     "switch": "启用 {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "把本机的网站通过 Cloudflare 隧道发布出去，不需要公网端口。",
+    "add": "新建隧道",
+    "readonly": "你只能查看隧道；新建需要管理员。",
+    "createTitle": "新建隧道服务",
+    "editorDescription": "隧道把一个已启用的 HTTP 服务的业务域名，通过 Cloudflare 的隧道发布出去。",
+    "component": {
+      "title": "隧道组件",
+      "ready": "就绪",
+      "absent": "不可用",
+      "absentBody": "隧道组件没有安装或没有通过启动核对。安装后这里会显示它的版本与来源。",
+      "version": "版本",
+      "platform": "平台",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "隧道服务",
+      "empty": "还没有隧道服务。"
+    },
+    "column": {
+      "name": "名称",
+      "hostname": "发布域名",
+      "source": "来源服务",
+      "tunnel": "隧道 ID",
+      "status": "状态"
+    },
+    "runtime": {
+      "connected": "已连接",
+      "blocked": "受阻",
+      "unavailable": "异常",
+      "unknown": "未知",
+      "stopped": "已停止"
+    },
+    "field": {
+      "name": "名称",
+      "source": "来源服务",
+      "sourceChoose": "选择一个已启用的 HTTP 服务",
+      "tunnel": "隧道 ID（UUID）",
+      "hostname": "发布域名"
+    },
+    "hint": {
+      "source": "只能选择本机回环上的已启用 HTTP 服务，且有业务域名。"
+    },
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "name_taken": "已有同名的服务。",
+      "source_required": "请选择一个来源服务。",
+      "tunnel_invalid": "隧道 ID 须是全零以外的标准 UUID。",
+      "hostname_invalid": "发布域名须是不少于两段的小写字母、数字与连字符，不能像 IP 地址。"
+    },
+    "review": {
+      "title": "新建这个隧道？",
+      "body": "来源服务的端口与业务域名由服务端在提交时再核对一次。",
+      "apply": "应用"
+    },
+    "change": {
+      "name": "名称",
+      "source": "来源服务",
+      "hostname": "发布域名",
+      "tunnel": "隧道 ID",
+      "origin": "本机来源"
+    },
+    "result": {
+      "applied": "已应用。"
+    },
+    "error": {
+      "https_required": "隧道的启停只能在管理端 HTTPS 下操作。",
+      "source_invalid": "来源服务不符合要求：须是本机回环上已启用、有业务域名、无路径前缀的 HTTP 服务。",
+      "credentials_unavailable": "这台机器上没有这个隧道的凭据。请先把 Cloudflare 隧道的凭据装到本机。",
+      "validation_unavailable": "隧道组件没能验证这条入站配置。请稍后重试。",
+      "limit": "隧道服务数量已达上限。",
+      "conflict": "配置或登录状态刚刚变化，请刷新后重试。",
+      "unavailable": "隧道组件暂时不可用，请稍后重试。",
+      "invalid": "这条配置不符合要求，请检查各字段。"
+    }
   }
 }

@@ -286,5 +286,82 @@
     },
     "edit": "Edit",
     "switch": "Enable {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "Publish this machine's sites through Cloudflare tunnels, with no public port.",
+    "add": "New tunnel",
+    "readonly": "You can only view tunnels; creating one takes an administrator.",
+    "createTitle": "New tunnel service",
+    "editorDescription": "A tunnel publishes a business hostname of an enabled HTTP service through Cloudflare.",
+    "component": {
+      "title": "Tunnel component",
+      "ready": "Ready",
+      "absent": "Unavailable",
+      "absentBody": "The tunnel component is not installed or did not pass its startup check. Once installed, its version and source show here.",
+      "version": "Version",
+      "platform": "Platform",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "Tunnel services",
+      "empty": "No tunnel services yet."
+    },
+    "column": {
+      "name": "Name",
+      "hostname": "Published hostname",
+      "source": "Source service",
+      "tunnel": "Tunnel ID",
+      "status": "Status"
+    },
+    "runtime": {
+      "connected": "Connected",
+      "blocked": "Blocked",
+      "unavailable": "Failing",
+      "unknown": "Unknown",
+      "stopped": "Stopped"
+    },
+    "field": {
+      "name": "Name",
+      "source": "Source service",
+      "sourceChoose": "Choose an enabled HTTP service",
+      "tunnel": "Tunnel ID (UUID)",
+      "hostname": "Published hostname"
+    },
+    "hint": {
+      "source": "Only enabled HTTP services on this machine's loopback with a business hostname qualify."
+    },
+    "problem": {
+      "name_invalid": "The name must start with a letter or digit, use only letters, digits, underscores and hyphens, and be at most 48 characters.",
+      "name_taken": "A service with this name already exists.",
+      "source_required": "Choose a source service.",
+      "tunnel_invalid": "The tunnel ID must be a standard UUID other than all zeros.",
+      "hostname_invalid": "The published hostname must have at least two labels of lowercase letters, digits and hyphens, and must not look like an IP address."
+    },
+    "review": {
+      "title": "Create this tunnel?",
+      "body": "The source service's port and business hostname are checked again by the server on submission.",
+      "apply": "Apply"
+    },
+    "change": {
+      "name": "Name",
+      "source": "Source service",
+      "hostname": "Published hostname",
+      "tunnel": "Tunnel ID",
+      "origin": "Local origin"
+    },
+    "result": {
+      "applied": "Applied."
+    },
+    "error": {
+      "https_required": "Tunnels are started and stopped only under management HTTPS.",
+      "source_invalid": "The source service does not qualify: it must be an enabled HTTP service on this machine's loopback, with a business hostname and no path prefix.",
+      "credentials_unavailable": "This machine does not hold this tunnel's credentials. Install the Cloudflare tunnel credentials here first.",
+      "validation_unavailable": "The tunnel component could not validate this ingress configuration. Try again later.",
+      "limit": "The instance has reached its number of tunnel services.",
+      "conflict": "The configuration or the session just changed. Refresh and try again.",
+      "unavailable": "The tunnel component is unavailable right now. Try again later.",
+      "invalid": "This configuration is not acceptable. Check the fields."
+    }
   }
 }

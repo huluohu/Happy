@@ -371,7 +371,12 @@ async function pollProbe(): Promise<void> {
 const columns = computed<Column[]>(() => [
   { key: "name", label: t("network.stun.column.name"), truncate: true },
   // On a phone the server moves under the name; the column steps aside.
-  { key: "server", label: t("network.stun.column.server"), width: "170px", phone: false },
+  {
+    key: "server",
+    label: t("network.stun.column.server"),
+    width: "170px",
+    phone: false,
+  },
   {
     key: "transport",
     label: t("network.stun.column.transport"),

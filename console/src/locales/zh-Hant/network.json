@@ -286,5 +286,82 @@
     },
     "edit": "編輯",
     "switch": "啟用 {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "把本機的網站透過 Cloudflare 隧道發布出去，不需要公網連接埠。",
+    "add": "新建隧道",
+    "readonly": "你只能查看隧道；新建需要管理員。",
+    "createTitle": "新建隧道服務",
+    "editorDescription": "隧道把一個已啟用的 HTTP 服務的業務網域，透過 Cloudflare 的隧道發布出去。",
+    "component": {
+      "title": "隧道元件",
+      "ready": "就緒",
+      "absent": "不可用",
+      "absentBody": "隧道元件沒有安裝或沒有通過啟動核對。安裝後這裡會顯示它的版本與來源。",
+      "version": "版本",
+      "platform": "平臺",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "隧道服務",
+      "empty": "還沒有隧道服務。"
+    },
+    "column": {
+      "name": "名稱",
+      "hostname": "發布網域",
+      "source": "來源服務",
+      "tunnel": "隧道 ID",
+      "status": "狀態"
+    },
+    "runtime": {
+      "connected": "已連線",
+      "blocked": "受阻",
+      "unavailable": "異常",
+      "unknown": "未知",
+      "stopped": "已停止"
+    },
+    "field": {
+      "name": "名稱",
+      "source": "來源服務",
+      "sourceChoose": "選擇一個已啟用的 HTTP 服務",
+      "tunnel": "隧道 ID（UUID）",
+      "hostname": "發布網域"
+    },
+    "hint": {
+      "source": "只能選擇本機回環上的已啟用 HTTP 服務，且有業務網域。"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線與連字號，最長 48 個字元。",
+      "name_taken": "已有同名的服務。",
+      "source_required": "請選擇一個來源服務。",
+      "tunnel_invalid": "隧道 ID 須是全零以外的標準 UUID。",
+      "hostname_invalid": "發布網域須是不少於兩段的小寫字母、數字與連字號，不能像 IP 位址。"
+    },
+    "review": {
+      "title": "新建這個隧道？",
+      "body": "來源服務的連接埠與業務網域由伺服端在提交時再核對一次。",
+      "apply": "套用"
+    },
+    "change": {
+      "name": "名稱",
+      "source": "來源服務",
+      "hostname": "發布網域",
+      "tunnel": "隧道 ID",
+      "origin": "本機來源"
+    },
+    "result": {
+      "applied": "已套用。"
+    },
+    "error": {
+      "https_required": "隧道的啟停只能在管理端 HTTPS 下操作。",
+      "source_invalid": "來源服務不符合要求：須是本機回環上已啟用、有業務網域、無路徑前綴的 HTTP 服務。",
+      "credentials_unavailable": "這臺機器上沒有這個隧道的憑據。請先把 Cloudflare 隧道的憑據裝到本機。",
+      "validation_unavailable": "隧道元件沒能驗證這條入站設定。請稍後重試。",
+      "limit": "隧道服務數量已達上限。",
+      "conflict": "設定或登入狀態剛剛變化，請重新整理後重試。",
+      "unavailable": "隧道元件暫時不可用，請稍後重試。",
+      "invalid": "這條設定不符合要求，請檢查各欄位。"
+    }
   }
 }

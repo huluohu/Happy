@@ -26,7 +26,7 @@ export const navigation: NavGroup[] = [
       { key: "ddns", icon: "globe", to: { name: "ddns" } },
       { key: "forwarding", icon: "arrowLeftRight", to: { name: "forwarding" } },
       { key: "stun", icon: "radio", to: { name: "stun" } },
-      { key: "cloudflare", icon: "cloud" },
+      { key: "cloudflare", icon: "cloud", to: { name: "cloudflare-tunnel" } },
       { key: "frp", icon: "route" },
     ],
   },

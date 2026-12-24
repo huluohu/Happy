@@ -286,5 +286,82 @@
     },
     "edit": "Modifier",
     "switch": "Activer {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "Publie les sites de cette machine via des tunnels Cloudflare, sans port public.",
+    "add": "Nouveau tunnel",
+    "readonly": "Vous ne pouvez que consulter les tunnels ; en créer un demande un administrateur.",
+    "createTitle": "Nouveau service de tunnel",
+    "editorDescription": "Un tunnel publie le nom de domaine métier d’un service HTTP activé via Cloudflare.",
+    "component": {
+      "title": "Composant de tunnel",
+      "ready": "Prêt",
+      "absent": "Indisponible",
+      "absentBody": "Le composant de tunnel n’est pas installé ou n’a pas passé sa vérification au démarrage. Une fois installé, sa version et sa source s’affichent ici.",
+      "version": "Version",
+      "platform": "Plateforme",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "Services de tunnel",
+      "empty": "Aucun service de tunnel pour l’instant."
+    },
+    "column": {
+      "name": "Nom",
+      "hostname": "Nom publié",
+      "source": "Service source",
+      "tunnel": "ID de tunnel",
+      "status": "État"
+    },
+    "runtime": {
+      "connected": "Connecté",
+      "blocked": "Bloqué",
+      "unavailable": "En échec",
+      "unknown": "Inconnu",
+      "stopped": "Arrêté"
+    },
+    "field": {
+      "name": "Nom",
+      "source": "Service source",
+      "sourceChoose": "Choisir un service HTTP activé",
+      "tunnel": "ID de tunnel (UUID)",
+      "hostname": "Nom publié"
+    },
+    "hint": {
+      "source": "Seuls les services HTTP activés sur la boucle de cette machine, avec un nom métier, conviennent."
+    },
+    "problem": {
+      "name_invalid": "Le nom doit commencer par une lettre ou un chiffre, n’utiliser que des lettres, des chiffres, des tirets bas et des traits d’union, et faire au plus 48 caractères.",
+      "name_taken": "Un service porte déjà ce nom.",
+      "source_required": "Choisissez un service source.",
+      "tunnel_invalid": "L’ID de tunnel doit être un UUID standard autre que tous les zéros.",
+      "hostname_invalid": "Le nom publié doit comporter au moins deux segments de lettres minuscules, de chiffres et de traits d’union, et ne pas ressembler à une adresse IP."
+    },
+    "review": {
+      "title": "Créer ce tunnel ?",
+      "body": "Le port du service source et son nom métier sont revérifiés par le serveur à la soumission.",
+      "apply": "Appliquer"
+    },
+    "change": {
+      "name": "Nom",
+      "source": "Service source",
+      "hostname": "Nom publié",
+      "tunnel": "ID de tunnel",
+      "origin": "Origine locale"
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "https_required": "Les tunnels ne se démarrent et s’arrêtent que sous HTTPS de gestion.",
+      "source_invalid": "Le service source ne convient pas : il doit être un service HTTP activé sur la boucle de cette machine, avec un nom métier et sans préfixe de chemin.",
+      "credentials_unavailable": "Cette machine ne détient pas les identifiants de ce tunnel. Installez d’abord ici les identifiants du tunnel Cloudflare.",
+      "validation_unavailable": "Le composant de tunnel n’a pas pu valider cette configuration d’entrée. Réessayez plus tard.",
+      "limit": "Le nombre maximal de services de tunnel est atteint.",
+      "conflict": "La configuration ou la session vient de changer. Actualisez et réessayez.",
+      "unavailable": "Le composant de tunnel est indisponible pour le moment. Réessayez plus tard.",
+      "invalid": "Cette configuration n’est pas acceptable. Vérifiez les champs."
+    }
   }
 }

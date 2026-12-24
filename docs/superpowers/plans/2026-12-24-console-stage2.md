@@ -94,6 +94,13 @@
 
 `/network/cloudflare`。`/api/cloudflared/status` 与 `prepare/*`、`live/*` 两组预览—执行—回执；`live/*` 要求 HTTPS。
 
+**实现说明（2026-12-24，已完成）**：
+- 路由在 `/network/cloudflare-tunnel`。页面只读两组数据：`POST /api/cloudflared/status`（组件、凭据状态、隧道服务）与 `GET /api/services`（可写标记、配置版本、隧道可选的源服务）。新建走 `prepare/preview` → 复核对话框 → `prepare/execute`（confirm 即 planId），复核打开时编辑框保留草稿；取消走 `prepare/cancel`。
+- 表单校验先行于服务端：名称、源服务必选、隧道 ID 须为全零以外的标准 UUID、发布域名须为合法小写域名（不得为 IP）。服务端只收「回环 127.0.0.1 的纯 HTTP、带业务 Host、无路径前缀」的服务作源，下拉只列合格的。
+- **真浏览器核对发现的合同缺口**：`/api/cloudflared` 一族走 WebDAV 管理族的鉴权（`webdavManagementPrincipal`），除会话 Cookie 外必须携带 `X-Happy-Session`（会话戳）与 `X-Happy-Owner`（所有者戳）两个头，缺一个都是 401 `unauthorized`；401 又触发会话结束流程被弹回总览。控制台现在从 `/api/account/me` 的 `session.stamp`/`session.ownerStamp` 学得两个戳，`request()` 对所有请求统一携带（FRP 一族同此鉴权，后续直接受益）。
+- 组件未安装时如实显示「不可用」并禁用新建；只读成员看到说明文字且没有新建按钮。
+- 测试：模型 + 页面 6 个（缺组件的真实性、列表、经复核创建、服务端拒绝保留表单、客户端先行校验、只读）；真实浏览器验证：登录 → 侧栏进入不回跳、缺组件真相、手机宽度与标题。
+
 ### Task 6: FRP 页
 
 `/network/frp`。中继端、连接端、访问端三组角色与普通 TCP、命名端口对、托管 STCP；接口最多、状态最细，放在本组最后一个做。

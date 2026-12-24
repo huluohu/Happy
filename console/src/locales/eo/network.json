@@ -286,5 +286,82 @@
     },
     "edit": "Redakti",
     "switch": "Ŝalti {name}"
+  },
+  "cloudflaretunnel": {
+    "title": "Cloudflare Tunnel",
+    "description": "Publikigu la retejojn de ĉi tiu maŝino per Cloudflare-tuneloj, sen publika pordo.",
+    "add": "Nova tunelo",
+    "readonly": "Vi povas nur rigardi tunelojn; krei unu bezonas administranton.",
+    "createTitle": "Nova tunelservo",
+    "editorDescription": "Tunelo publikigas la komercan domajnon de ŝaltita HTTP-servo per Cloudflare.",
+    "component": {
+      "title": "Tunela komponanto",
+      "ready": "Preta",
+      "absent": "Nedisponebla",
+      "absentBody": "La tunela komponanto ne estas instalita aŭ ne trapasis sian startan kontrolon. Post instalado ĝia versio kaj fonto montriĝas ĉi tie.",
+      "version": "Versio",
+      "platform": "Platformo",
+      "sha": "SHA-256"
+    },
+    "services": {
+      "title": "Tunelaj servoj",
+      "empty": "Ankoraŭ neniu tunelservo."
+    },
+    "column": {
+      "name": "Nomo",
+      "hostname": "Publikigita domajno",
+      "source": "Fonta servo",
+      "tunnel": "Tunela ID",
+      "status": "Stato"
+    },
+    "runtime": {
+      "connected": "Konektita",
+      "blocked": "Blokita",
+      "unavailable": "Malsukcesa",
+      "unknown": "Nekonata",
+      "stopped": "Haltigita"
+    },
+    "field": {
+      "name": "Nomo",
+      "source": "Fonta servo",
+      "sourceChoose": "Elektu ŝaltitan HTTP-servon",
+      "tunnel": "Tunela ID (UUID)",
+      "hostname": "Publikigita domajno"
+    },
+    "hint": {
+      "source": "Nur ŝaltitaj HTTP-servoj sur la loka risorto de ĉi tiu maŝino, kun komerca domajno, taŭgas."
+    },
+    "problem": {
+      "name_invalid": "La nomo devas komenci per litero aŭ cifero, uzi nur literojn, ciferojn, substrekojn kaj streketojn, kaj havi maksimume 48 signojn.",
+      "name_taken": "Servo kun ĉi tiu nomo jam ekzistas.",
+      "source_required": "Elektu fontan servon.",
+      "tunnel_invalid": "La tunela ID devas esti norma UUID alia ol ĉiuj nuloj.",
+      "hostname_invalid": "La publikigita domajno devas havi almenaŭ du partojn de minusklejaj literoj, ciferoj kaj streketoj, kaj ne simili IP-adreson."
+    },
+    "review": {
+      "title": "Krei ĉi tiun tunelon?",
+      "body": "La pordo de la fonta servo kaj ĝia komerca domajno estas rekontrolataj de la servilo dum sendo.",
+      "apply": "Apliki"
+    },
+    "change": {
+      "name": "Nomo",
+      "source": "Fonta servo",
+      "hostname": "Publikigita domajno",
+      "tunnel": "Tunela ID",
+      "origin": "Loka origino"
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "https_required": "Tuneloj startas kaj haltas nur sub administra HTTPS.",
+      "source_invalid": "La fonta servo ne taŭgas: ĝi devas esti ŝaltita HTTP-servo sur la loka risorto de ĉi tiu maŝino, kun komerca domajno kaj sen vojprefikso.",
+      "credentials_unavailable": "Ĉi tiu maŝino ne havas la akreditojn de ĉi tiu tunelo. Unu instalu ĉi tie la akreditojn de la Cloudflare-tunelo.",
+      "validation_unavailable": "La tunela komponanto ne povis validigi ĉi tiun eniran agordon. Reprovu poste.",
+      "limit": "La instanco atingis sian nombron da tunelaj servoj.",
+      "conflict": "La agordo aŭ la sesio ĵus ŝanĝiĝis. Refreŝigu kaj reprovu.",
+      "unavailable": "La tunela komponanto ne disponeblas nun. Reprovu poste.",
+      "invalid": "Ĉi tiu agordo ne estas akceptebla. Kontrolu la kampojn."
+    }
   }
 }
