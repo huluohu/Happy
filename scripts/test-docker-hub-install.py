@@ -34,24 +34,43 @@ CHILD_REFS = {row["platform"]["architecture"]: IMAGE.split("@", 1)[0] + "@" + ro
               for row in INDEX["manifests"]}
 LOCAL = "unix:///var/run/docker.sock"
 CID = "a" * 64
-LIVE_FAULTS = ("bootstrap", "recovery", "unknown", "restart", "swapped", "new-generation",
-               "changed-engine", "changed-root", "wrong-owner-project", "changed-tls")
 PROJECT = "happy-fresh"
 MEDIA = "/srv/happy-files"
 
 
+LIVE_FAULTS = ("enrolled", "recovery", "unknown", "restart", "swapped", "new-generation",
+               "changed-engine", "changed-root", "wrong-owner-project", "changed-tls")
+# Everything an apply does before the service starts, in order.
+IMPORTED = ["pull", "disk", "1:2", "inspect", "complete", "inspect", "verify-policy", "policy", "verify-next"]
+WAITING = "waiting for its first administrator"
+
+
 class Hub(unittest.TestCase):
-    def test_prepare_is_only_an_explicit_fresh_apply_modifier(self):
+    def test_actions_exclude_each_other_and_need_the_private_directory(self):
         base = ["install-hub.py", "--image", IMAGE, "--arch", "amd64", "--project", PROJECT,
                 "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", "/fixture/private"]
+
         def forbidden(*_a, **_kw):
             self.fail("invalid CLI combination reached the installer")
-        for other in ([], ["--resume-first-start"], ["--check-owner-status"]):
-            with self.subTest(other=other), patch("sys.argv", base+other+["--prepare-first-start-resume"]), \
+
+        for other in (["--check-library-registration"], ["--check-owner-status", "--resume-start"],
+                      ["--apply", "--resume-start"], ["--apply", "--check-owner-status"]):
+            with self.subTest(other=other), patch("sys.argv", base + other), \
                     patch.dict(app["main"].__globals__, install=forbidden), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as stop:
                     app["main"]()
                 self.assertEqual(stop.exception.code, 2)
+        for action in ("--apply", "--check-owner-status", "--resume-start"):
+            with self.subTest(action=action), patch("sys.argv", base[:-2] + [action]), \
+                    patch.dict(app["main"].__globals__, install=forbidden), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as stop:
+                    app["main"]()
+                self.assertEqual(stop.exception.code, 2)
+        # Planning alone needs no private directory and reaches the installer.
+        reached = []
+        with patch("sys.argv", base[:-2]), patch.dict(app["main"].__globals__, install=lambda *a, **kw: reached.append(a)):
+            app["main"]()
+        self.assertEqual(len(reached), 1)
 
     def test_pinned_reference_only(self):
         for invalid in ("example/happy:latest", "example/happy", IMAGE[:-1], IMAGE + ":v1",
@@ -547,106 +566,59 @@ class Hub(unittest.TestCase):
                 with self.subTest(drift=drift, arch=arch), self.assertRaises(ValueError):
                     app["render"](json.dumps(model).encode(), PROJECT, MEDIA, IMAGE, arch)
 
+
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
     def test_fresh_sequence_with_real_render(self):
         for arch in ("amd64", "arm64"):
             argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
             raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                           env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-            for fault in ("preview", "host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine", "replaced-volume", "health-start-failure", "legacy-normal", "legacy-compose-drift", "legacy-source-drift", "owner-terminal-failed", "invalid-prestart", "unsupported-prestart", "prestart-source-mismatch", "prestart-fsync-failed", "start-intent-fsync-failed", *LIVE_FAULTS, "ok"):
+            for fault in ("preview", "host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine",
+                          "replaced-volume", "health-start-failure", *LIVE_FAULTS, "ok"):
                 with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
                     self.run_flow(arch, raw, settings, fault, Path(tmp))
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_interrupted_owner_status_readback_never_reinstalls(self):
+    def test_readback_reports_setup_and_account_mode_and_never_reinstalls(self):
         for arch in ("amd64", "arm64"):
             argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
             raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
                                           env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-            faults = (*LIVE_FAULTS, "check-library", "check-restarted-library", "missing-library", "wrong-library", "drifting-library",
-                      "different-file-root", "missing-file-root", "wrong-running-reference", "missing-receipt", "wrong-receipt", "different-ca", "missing-container", "wrong-index", "ok")
+            # "enrolled" is the ordinary outcome of a readback, so it is not a fault here.
+            faults = (*(fault for fault in LIVE_FAULTS if fault != "enrolled"), "waiting", "check-library",
+                      "check-restarted-library", "missing-library",
+                      "wrong-library", "drifting-library", "different-file-root", "missing-file-root",
+                      "wrong-running-reference", "missing-receipt", "wrong-receipt", "different-ca",
+                      "missing-container", "wrong-index", "ok")
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault), tempfile.TemporaryDirectory() as tmp:
                     self.run_flow(arch, raw, settings, "unknown", Path(tmp), recover=fault)
 
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(self, deferred_fault=None, arch="amd64"):
-        use_probe = app["check_management_port"]
-        argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
-        raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
-                                      env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied, \
-                socket.socket(socket.AF_INET, socket.SOCK_STREAM) as second:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
-                reserved.bind(("127.0.0.1", 0))
-                port = reserved.getsockname()[1]
-            def after_owner():
-                occupied.bind(("127.0.0.1", port))
-                occupied.listen(1)
-            def after_create():
-                if deferred_fault == "resume-port-after-create":
-                    second.bind(("127.0.0.1", port))
-                    second.listen(1)
-            self.run_flow(arch, raw, settings, "late-port", Path(tmp),
-                          late_probe=lambda: use_probe(port), after_owner=after_owner,
-                          resume=occupied.close, deferred_fault=deferred_fault, after_create=after_create)
+    def test_occupied_port_after_import_defers_the_start_and_resume_start_finishes(self):
+        for arch in ("amd64", "arm64"):
+            argv, settings = app["selection"](IMAGE, arch, PROJECT, MEDIA)
+            raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
+                                          env={**os.environ, **settings}, cwd=ROOT, timeout=10)
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                self.run_flow(arch, raw, settings, "late-port", Path(tmp))
 
-    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_prestart_receipt_fits_maximum_legal_hub_repository(self):
-        repo = "docker.io/" + "a"*30 + "/" + "b"*224
-        self.assertEqual(len(repo.removeprefix("docker.io/")), 255)
-        reference = repo + "@" + IMAGE.split("@", 1)[1]
-        with patch.dict(globals(), IMAGE=reference,
-                        CHILD_REFS={arch: repo+"@"+child.split("@", 1)[1] for arch, child in CHILD_REFS.items()}):
-            self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start()
-
-    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_prestart_refuses_literal_dollar_if_stock_model_changes_media(self):
-        media = "/fixture/literal-$foo-${bar}"
-        argv, settings = app["selection"](IMAGE, "amd64", PROJECT, media)
-        raw = subprocess.check_output([os.environ["HAPPY_COMPOSE_PARSER"], *argv[1:], "config", "--format", "json"],
-                                      env={**os.environ, **settings}, cwd=ROOT, timeout=10)
-        with self.assertRaisesRegex(ValueError, "render_changed_mounts"):
-            app["render"](raw, PROJECT, media, IMAGE, "amd64")
-
-    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_deferred_arm64_uses_same_exact_cid_contract(self):
-        self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(arch="arm64")
-
-    @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
-    def test_deferred_create_and_start_may_never_be_replayed(self):
-        for problem in ("resume-create-reply-lost", "resume-created-missing", "resume-created-multiple",
-                        "resume-created-oneoff", "resume-created-wrong-mount", "resume-unhealthy",
-                        "resume-start-reply-lost", "resume-port-after-create"):
-            with self.subTest(problem=problem):
-                self.test_late_port_occupancy_preserves_enrollment_and_refuses_compose_start(problem)
-
-    def run_flow(self, arch, raw, settings, fault, private, *, recover=None, late_probe=None, after_owner=None,
-                 resume=None, deferred_fault=None, after_create=None):
+    def run_flow(self, arch, raw, settings, fault, private, *, recover=None, blocked_probe=None):
         image_id = IDS[arch]
         checking = False
-        record_only = False
-        record_inspects = 0
         events = []
         run_flags = set()
-        stock_hash = None
-        def fixture_report():
-            marker = hashlib.sha256(b"happy-identity-required-v1\n").hexdigest()
-            policy = hashlib.sha256(b"fixture:password-policy.json").hexdigest()
-            state = dict(format="enrolled", services=0, enabledServices=0, unresolvedJobs=0)
-            observation = dict(mode="read-only", enrolledFence=True, pendingJournal=fault == "invalid-prestart",
-                               grantIssued=False, applyAvailable=False, source=state, candidate=state)
-            report = dict(profile="happy-native-restart-v2",
-                          sourceCommit=("b" if fault == "prestart-source-mismatch" else "c")*40,
-                          result={"inspection": observation})
-            digest = ("8" if fault == "resume-state-changed" else "a")*64
-            return ("\n".join((digest + "  state.json", marker + "  state.json.identity-required",
-                                policy + "  password-policy.json", json.dumps(report))) + "\n").encode()
+        probes = 0
+        started_once = [False]   # survives the readback's events.clear()
+        # The third probe is the one between the import and the start.
+        blocked = [] if blocked_probe is None else [blocked_probe]
+        policy_checked = False
+        tls_checked = False
+
+        def wire(item):
+            return json.dumps(item).encode()
 
         def running(op):
-            nonlocal record_inspects
-            def wire(item):
-                return json.dumps(item).encode()
             project = "wrong" if fault == "wrong-owner-project" else PROJECT
             labels = {"com.docker.compose.project": project, "com.docker.compose.service": "happy",
                       "com.docker.compose.oneoff": "False"}
@@ -658,38 +630,20 @@ class Hub(unittest.TestCase):
                 ports = {"16666/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16666"}]}
                 cfg = dict(Cmd=svc["command"], Labels=labels, User="10001:10001", Entrypoint=["/usr/local/bin/happy"],
                            Healthcheck={"Test": svc["healthcheck"]["test"]}, Image=IMAGE)
-                deferred = "resume-create" in events
-                pristine = deferred and "resume-start-id" not in events
-                cfg["Labels"]["com.docker.compose.config-hash"] = stock_hash
-                if fault == "resume-created-oneoff":
-                    cfg["Labels"]["com.docker.compose.oneoff"] = "True"
                 mounts = [dict(Type="volume", Driver="local", Name=project+"_happy_data", Source="/fixture/volumes/"+project+"_happy_data/_data",
                                Destination="/var/lib/happy", RW=True),
                           dict(Type="bind", Source=MEDIA, Destination="/var/lib/happy-storage", RW=True, Propagation="rprivate")]
-                restarted = fault == "restart" and "status" in events
-                if record_only:
-                    record_inspects += 1
-                    if fault == "readback-running" or (fault == "readback-changing" and record_inspects > 1):
-                        pristine = False
-                if fault == "resume-created-wrong-mount":
-                    mounts[1]["Source"] = "/fixture/incorrect-root"
-                state = dict(Status="created" if pristine else "running", Running=not pristine, Restarting=False,
-                             StartedAt="0001-01-01T00:00:00Z" if pristine else
-                                "2026-01-03T00:00:00Z" if fault == "check-restarted-library" else "2026-01-02T00:00:00Z",
-                             FinishedAt="0001-01-01T00:00:00Z", Pid=0 if pristine else 12, ExitCode=0,
-                             Health={"Status":"unhealthy" if fault == "resume-unhealthy" else "healthy"},
-                             Error="", OOMKilled=False, Paused=False, Dead=False)
-                if record_only and fault == "readback-exited":
-                    state.update(Status="exited", Running=False, Pid=0, FinishedAt="2026-01-02T01:00:00Z")
-                obj = dict(Id="7"*64 if fault == "readback-replacement" else CID,
-                    Image=image_id, RestartCount=int(restarted), Config=cfg, Mounts=mounts,
-                    State=state, Created="2026-01-01T12:00:00.012345678Z",
-                    HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports,
-                        NetworkMode=project+"_happy_storage_management", CapDrop=["ALL"],
-                        SecurityOpt=["no-new-privileges:true"], Init=True, Memory=int(svc["mem_limit"]),
-                        PidsLimit=svc["pids_limit"]),
-                    NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management":{
-                        "NetworkID": "" if pristine else "f"*64}}))
+                state = dict(Status="running", Running=True, Restarting=False,
+                             StartedAt="2026-01-03T00:00:00Z" if fault == "check-restarted-library" else "2026-01-02T00:00:00Z",
+                             FinishedAt="0001-01-01T00:00:00Z", Pid=12, ExitCode=0,
+                             Health={"Status": "healthy"}, Error="", OOMKilled=False, Paused=False, Dead=False)
+                obj = dict(Id=CID, Image=image_id, RestartCount=int(fault == "restart" and "status" in events),
+                           Config=cfg, Mounts=mounts, State=state, Created="2026-01-01T12:00:00.012345678Z",
+                           HostConfig=dict(Privileged=False, ReadonlyRootfs=True, PortBindings=ports,
+                                           NetworkMode=project+"_happy_storage_management", CapDrop=["ALL"],
+                                           SecurityOpt=["no-new-privileges:true"], Init=True, Memory=int(svc["mem_limit"]),
+                                           PidsLimit=svc["pids_limit"]),
+                           NetworkSettings=dict(Ports=ports, Networks={project+"_happy_storage_management": {"NetworkID": "f"*64}}))
                 return wire([obj] if "--format" not in op else obj)
             if op == ["container", "ls", "-aq", "--no-trunc"]:
                 return CID.encode()
@@ -713,8 +667,13 @@ class Hub(unittest.TestCase):
                     "127.0.0.1:16666", "--management-origin", "https://localhost:16666",
                     "--management-ca", "/var/lib/happy/management-ca.pem"])
                 events.append("status")
-                return {"bootstrap": b"owner_enrollment_required\n", "recovery": b"owner_recovery_required\n",
-                        "unknown": b"owner_enrolled_login_not_checked\nextra"}.get(fault, b"owner_enrolled_login_not_checked\n")
+                # A start just announced can only be waiting for its administrator; a
+                # readback of an installation finds whichever mode it is in.
+                modes = ({"waiting": b"owner_enrollment_required\n"}
+                         if checking else {"enrolled": b"owner_enrolled_login_not_checked\n"})
+                modes.update({"recovery": b"owner_recovery_required\n",
+                              "unknown": b"owner_enrolled_login_not_checked\nextra"})
+                return modes.get(fault, b"owner_enrolled_login_not_checked\n" if checking else b"owner_enrollment_required\n")
             self.fail(op)
 
         for name in ("management-tls.json", "management-ca.pem", "password-policy.json"):
@@ -727,75 +686,40 @@ class Hub(unittest.TestCase):
                 return json.dumps(LOCAL).encode()
             self.assertEqual(argv[:3], ["docker", "--host", LOCAL])
             op = argv[3:]
-            if record_only:
-                self.assertIn(tuple(op[:2]), (("container", "inspect"), ("image", "inspect"),
-                    ("volume", "inspect"), ("info", "--format"), ("network", "inspect"),
-                    ("network", "ls"), ("ps", "--all"), ("compose", "-p")))
             if checking:
                 self.assertIn(tuple(op[:2]), (
                     ("container", "inspect"), ("container", "exec"), ("container", "ls"),
                     ("image", "inspect"), ("volume", "inspect"), ("info", "--format"),
-                    ("compose", "-p"),
+                    ("network", "inspect"), ("ps", "--all"), ("compose", "-p"),
                 ))
-            foreign = "9"*64
-            if op == ["container", "ls", "-aq", "--no-trunc"] and "resume-create" in events:
-                return CID.encode()
-            if op == ["container", "ls", "-aq", "--no-trunc"] and "up" not in events and not checking:
-                self.assertNotIn(fault, ("legacy-normal", "legacy-compose-drift", "legacy-source-drift"),
-                                 "ordinary apply must not enter resume's foreign-consumer checks")
-                return foreign.encode() if fault in ("resume-foreign-bind", "resume-foreign-stateless") else b""
-            if op == ["container", "ls", "-aq", "--no-trunc"] and fault == "legacy-normal":
-                return (CID+"\n"+foreign).encode()
-            if (op[:3] == ["container", "inspect", "--format"] and len(op) == 5
-                    and op[-1] == foreign and fault == "legacy-normal"):
-                return json.dumps([foreign, "another-project", "other-service",
-                                   [{"Type":"bind", "Source":"/fixture/disjoint", "Destination":"/payload"}]]).encode()
-            if op == ["container", "inspect", "--format", '[{{json .Id}},{{json .Mounts}}]', foreign]:
-                mount = dict(Type="bind", Source="/fixture/foreign-alias") if fault == "resume-foreign-bind" else {
-                    "Type": "tmpfs", "Source": "",
-                }
-                return json.dumps([foreign, [mount]]).encode()
-            if op == ["container", "start", CID]:
-                self.assertIn("resume-create", events)
-                self.assertNotIn("resume-start-id", events)
-                intent = private / (".happy-hub-starting-" + PROJECT + ".json")
-                created = private / (".happy-hub-created-" + PROJECT + ".json")
-                self.assertEqual(json.loads(intent.read_bytes())["createdSHA256"],
-                                 hashlib.sha256(created.read_bytes()).hexdigest())
-                events.append("resume-start-id")
-                if fault == "resume-start-reply-lost":
-                    raise subprocess.TimeoutExpired("controlled direct start", 60)
-                return CID.encode()
+            started = started_once[0]
             if op[0] == "container":
                 return running(op)
             if op[0] == "info":
-                if fault == "changed-engine" and (checking or "up" in events):
-                    return b"different-engine"
-                return b"new-engine" if fault == "new-engine" and events else b"local-engine"
+                return b"different-engine" if fault == "changed-engine" and started else (
+                    b"new-engine" if fault == "new-engine" and events else b"local-engine")
             if op[:2] == ["network", "ls"] and "--format" in op:
                 self.assertIn("name="+PROJECT+"_happy_storage_management", op)
-                same = json.dumps(["f"*64,PROJECT+"_happy_storage_management"]).encode()
-                similar = json.dumps(["a"*64,PROJECT+"_happy_storage_management-other"]).encode()
+                same = json.dumps(["f"*64, PROJECT+"_happy_storage_management"]).encode()
+                similar = json.dumps(["a"*64, PROJECT+"_happy_storage_management-other"]).encode()
                 return same+b"\n"+similar+b"\n"
             if op[0] == "ps" or op[:2] in (["network", "ls"], ["volume", "ls"]):
-                if op[0] == "ps" and (fault == "resume-project-leftover" or "resume-create" in events):
-                    return CID.encode()
-                return b""
+                return (CID.encode() if started else b"") if op[0] == "ps" else b""
             if op[:2] == ["network", "inspect"]:
                 return json.dumps([dict(Name=PROJECT+"_happy_storage_management", Driver="bridge",
-                    Scope="local", Id=("7" if fault == "resume-network-changed" else "f")*64,
-                    Labels={"com.docker.compose.project":PROJECT,
-                            "com.docker.compose.network":"happy_storage_management"},
-                    IPAM={"Config":[{"Subnet":"172.30.92.0/24"}]})]).encode()
+                    Scope="local", Id="f"*64,
+                    Labels={"com.docker.compose.project": PROJECT,
+                            "com.docker.compose.network": "happy_storage_management"},
+                    IPAM={"Config": [{"Subnet": "172.30.92.0/24"}]})]).encode()
             if op[:2] == ["volume", "inspect"]:
                 if op == ["volume", "inspect", PROJECT+"_happy_data"]:
                     return json.dumps([dict(Name=op[-1], Driver="local", Scope="local", Options=None,
                                             Mountpoint="/fixture/volumes/"+PROJECT+"_happy_data/_data",
-                                            Labels={"com.docker.compose.project":PROJECT,
-                                                    "com.docker.compose.volume":"happy_data"},
+                                            Labels={"com.docker.compose.project": PROJECT,
+                                                    "com.docker.compose.volume": "happy_data"},
                                             CreatedAt="2026-01-01T00:00:00Z")]).encode()
                 changed = (fault == "replaced-volume" and events.count("inspect") > 0
-                           or fault == "new-generation" and (checking or "up" in events))
+                           or fault == "new-generation" and started)
                 fields = [PROJECT + "_happy_data", "local", "local", True, PROJECT, "happy_data",
                           "2026-01-01T00:00:01Z" if changed else "2026-01-01T00:00:00Z"]
                 return " ".join(map(json.dumps, fields)).encode()
@@ -815,23 +739,14 @@ class Hub(unittest.TestCase):
                     return json.dumps(base).encode()
                 self.assertEqual(op[-1], IMAGE)
                 base.insert(1, [] if fault == "wrong-index" else [IMAGE])
-                revision = "d"*40 if fault == "legacy-normal" else "c"*40
-                record = base + ["https://github.com/huluohu/Happy", "v1.2.3", revision]
-                if fault == "legacy-source-drift" and "owner" in events:
-                    record[1] = []  # Original inspected immutable reference disappeared.
+                record = base + ["https://github.com/huluohu/Happy", "v1.2.3", "c"*40]
                 if op[3] == app["INSTALL_FIELDS"]:
                     record.append(None)
                 return json.dumps(record).encode()
             if op[0] == "run":
                 self.assertIn("type=bind,src=" + MEDIA + ",dst=/var/lib/happy-storage,readonly", op)
                 self.assertEqual(op[op.index("--pull")+1], "never")
-                if app["PRESTART_OBSERVE"] in op[op.index("-c")+1]:
-                    self.assertIn("type=bind,src=/fixture/volumes/"+PROJECT+"_happy_data/_data,dst=/var/lib/happy,readonly", op)
-                    self.assertIn("--no-healthcheck", op)
-                    self.assertEqual(op[op.index("--network")+1], "none")
-                    self.assertNotIn("--env", op)
-                    events.append("resume-probe")
-                    return fixture_report()
+                self.assertNotIn("-it", op)
                 events.append("disk")
                 if fault == "occupied-disk":
                     raise ValueError("not empty")
@@ -839,36 +754,29 @@ class Hub(unittest.TestCase):
             if op[0] == "compose":
                 self.assertTrue(settings.items() <= env.items())
                 if op[-3:] == ["config", "--format", "json"]:
-                    if fault == "legacy-compose-drift" and "owner" in events:
-                        changed = json.loads(raw)
-                        changed["services"]["happy"]["volumes"][1]["source"] = "/fixture/changed-media"
-                        return json.dumps(changed).encode()
                     return raw
                 if op[-4:] == ["ps", "--all", "--quiet", "happy"]:
-                    if fault == "missing-container":
+                    if fault == "missing-container" or not started:
                         return b""
                     return ("b"*64 if fault == "swapped" and "status" in events else CID).encode()
-                self.assertFalse(checking, "status readback must not start containers")
+                self.assertFalse(checking, "a readback must not start containers")
                 self.assertEqual(op[-4:], ["--no-build", "--pull", "never", "happy"])
                 events.append("up")
+                started_once[0] = True
                 if fault == "health-start-failure":
                     raise subprocess.CalledProcessError(1, "fixture compose up --wait")
                 return b""
             self.fail(op)
 
-        held_config = []
         real_run = subprocess.run
-        compose_parser = os.environ.get('HAPPY_COMPOSE_PARSER')
-        policy_checked = False
-        tls_checked = False
+        compose_parser = os.environ["HAPPY_COMPOSE_PARSER"]
 
         def launch(argv, **kwargs):
-            nonlocal stock_hash, policy_checked, tls_checked
-            self.assertFalse(checking, "status readback cannot create a one-off container")
+            nonlocal policy_checked, tls_checked
+            self.assertFalse(checking, "a readback cannot create a one-off container")
             if argv[:4] == ["docker", "--host", LOCAL, "run"]:
                 self.assertEqual(events, ["pull", "disk"])
                 if policy_checked:
-                    self.assertFalse(tls_checked)
                     self.assertIn(app["TLS_CHECK"], argv)
                     self.assertEqual(kwargs["input"], b"fixture:management-tls.jsonfixture:management-ca.pem")
                     tls_checked = True
@@ -880,51 +788,11 @@ class Hub(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, b'{"status":"valid","entryCount":1}\n')
             self.assertEqual(argv[:4], ["docker", "--host", LOCAL, "compose"])
             self.assertTrue(policy_checked and tls_checked, "private materials must pass before any project write")
-            if argv[4:10] == ["--project-directory", str(ROOT), "-p", PROJECT, "-f", "-"]:
-                payload = kwargs["input"]
-                self.assertTrue(kwargs["check"])
-                op = argv[10:]
-                if record_only:
-                    self.assertIn(op, (["config", "--format", "json"], ["config", "--hash", "happy"],
-                                       ["ps", "--all", "--no-trunc", "--quiet", "happy"]))
-                if op == ["config", "--format", "json"]:
-                    actual = real_run([compose_parser, *argv[4:]], input=payload,
-                                      env=kwargs["env"], cwd=ROOT, timeout=10,
-                                      stdout=subprocess.PIPE, check=True).stdout
-                    held_config[:] = [payload]
-                    return subprocess.CompletedProcess(argv, 0, actual)
-                self.assertEqual(held_config, [payload], "resume must dispatch the exact verified stdin")
-                if op == ["config", "--hash", "happy"]:
-                    actual = real_run([compose_parser, *argv[4:]], input=payload, env=kwargs["env"], cwd=ROOT,
-                                      timeout=10, stdout=subprocess.PIPE, check=True).stdout
-                    stock_hash = actual.decode().split()[1]
-                    return subprocess.CompletedProcess(argv, 0, actual)
-                if op == ["ps", "--all", "--no-trunc", "--quiet", "happy"]:
-                    ids = {"readback-replacement": "7"*64, "resume-created-multiple": CID+"\n"+"7"*64,
-                           "resume-created-missing": ""}.get(fault, CID)
-                    return subprocess.CompletedProcess(argv, 0, ids.encode() if "resume-create" in events else b"")
-                self.assertEqual(op, ["create", "--no-build", "--pull", "never", "--no-recreate", "happy"])
-                self.assertNotIn("resume-create", events)
-                self.assertTrue((private / (".happy-hub-creating-" + PROJECT + ".json")).is_file())
-                events.append("resume-create")
-                if after_create is not None:
-                    after_create()
-                if fault == "resume-create-reply-lost":
-                    raise subprocess.TimeoutExpired("controlled create", 180)
-                return subprocess.CompletedProcess(argv, 0, b"")
             run = argv.index("run")
+            self.assertNotIn("-it", argv, "the administrator is created in the browser, never on a terminal")
             run_flags.add(tuple(argv[run+1:argv.index("happy", run)]))
-            self.assertNotIn("--build", argv)
             self.assertIn("--rm", argv)
-            if "-it" in argv:
-                self.assertIn("initialize-interactive", argv)
-                self.assertNotIn("input", kwargs)
-                events.append("owner")
-                if fault == "owner-terminal-failed":
-                    raise subprocess.CalledProcessError(1, "owned interactive fixture")
-                if after_owner is not None:
-                    after_owner()
-                return subprocess.CompletedProcess(argv, 0)
+            self.assertNotIn("--build", argv)
             args = argv[argv.index("--")+1:]
             event = "policy" if len(args) == 1 else args[0]
             events.append(event)
@@ -938,12 +806,6 @@ class Hub(unittest.TestCase):
                 self.assertEqual(kwargs["input"], b"fixture:management-ca.pem")
             if event == "policy":
                 self.assertEqual(kwargs["input"], b"fixture:password-policy.json")
-            if event == "verify-next" and app["PRESTART_OBSERVE"] in argv[argv.index("-c")+1]:
-                self.assertNotIn(fault, ("legacy-normal", "legacy-compose-drift", "legacy-source-drift"),
-                                 "ordinary apply must not invoke the optional offline inspector")
-                if fault == "unsupported-prestart":
-                    raise subprocess.CalledProcessError(1, "owned fixture native observer unavailable")
-                reply = fixture_report()
             return subprocess.CompletedProcess(argv, 0, reply)
 
         def empty(path):
@@ -952,9 +814,11 @@ class Hub(unittest.TestCase):
                 raise ValueError("occupied")
 
         def port():
-            self.assertFalse(checking, "status readback must accept its already occupied management port")
-            if late_probe is not None:
-                late_probe()
+            nonlocal probes
+            self.assertFalse(checking, "a readback must accept its already occupied management port")
+            probes += 1
+            if probes in blocked:
+                raise app["ManagementPortUnavailable"]("management port unavailable")
 
         def select_media(*args):
             if fault == "missing-file-root":
@@ -962,217 +826,112 @@ class Hub(unittest.TestCase):
             return ("replacement", "1:3") if fault == "different-file-root" else ("fixture", "1:2")
 
         with patch.dict(app["install"].__globals__, {"empty_media": empty, "check_management_port": port}), \
-                patch.dict(os.environ, {}, clear=True), patch("sys.stdin.isatty", return_value=True), \
-                patch("sys.stdout.isatty", return_value=True), patch("subprocess.run", launch), \
+                patch.dict(os.environ, {}, clear=True), patch("subprocess.run", launch), \
                 patch.dict(app["storage"]["check_owner_status"].__globals__, {"host_identity": lambda path: (1, 2)}), \
                 patch.dict(app["fresh"]["verify"].__globals__, {"media_selection": select_media}):
             args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, fault != "preview", engine)
-            phase = private / (".happy-hub-prestart-" + PROJECT + ".json")
             initial = private / (".happy-hub-initial-" + PROJECT + ".json")
-            starting = private / (".happy-hub-starting-" + PROJECT + ".json")
-            if fault in ("legacy-normal", "legacy-compose-drift", "legacy-source-drift"):
-                if fault == "legacy-normal":
-                    app["install"](*args)
-                    self.assertEqual(events[-4:], ["owner", "verify-next", "up", "status"])
-                else:
-                    with self.assertRaises(ValueError):
-                        app["install"](*args)
-                    self.assertNotIn("up", events)
-                self.assertTrue(initial.is_file())
-                self.assertFalse(phase.exists())
-                self.assertFalse(starting.exists())
-                with self.assertRaisesRegex(ValueError, "closed_prestart_receipt_required"):
-                    app["install"](*args[:-2], False, engine, resume_first_start=True)
-            elif fault in ("owner-terminal-failed", "invalid-prestart", "unsupported-prestart", "prestart-source-mismatch", "prestart-fsync-failed", "start-intent-fsync-failed"):
-                real_fsync = os.fsync
-                def reject_unconfirmed_write(fd):
-                    expected = {"prestart-fsync-failed": phase, "start-intent-fsync-failed": starting}.get(fault)
-                    if os.readlink("/proc/self/fd/" + str(fd)) == str(expected):
-                        raise OSError("owned disk persistence fixture")
-                    return real_fsync(fd)
-                with self.assertRaises((OSError, ValueError, subprocess.CalledProcessError)), \
-                        patch.object(os, "fsync", reject_unconfirmed_write):
-                    app["install"](*args, prepare_first_start_resume=args[6])
-                self.assertTrue(initial.is_file(), "old receipt intentionally precedes enrollment")
-                if fault in ("owner-terminal-failed", "invalid-prestart", "unsupported-prestart", "prestart-source-mismatch"):
-                    self.assertFalse(phase.exists(), "old receipt is not closed enrollment proof")
-                self.assertEqual(starting.exists(), fault == "start-intent-fsync-failed")
-                self.assertNotIn("up", events)
-            elif fault == "late-port":
+
+            def cli(action, message=None, reference=IMAGE):
+                command = ["install-hub.py", "--image", reference, "--arch", arch, "--project", PROJECT,
+                           "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", str(private), action]
+                install = app["install"]
                 out = io.StringIO()
-                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True), \
-                        self.assertRaises(app["EnrolledManagementPortUnavailable"]):
-                    app["install"](*args, prepare_first_start_resume=args[6])
-                self.assertNotIn("Sign in", out.getvalue())
-                self.assertEqual(events, ["pull", "disk", "1:2", "inspect", "complete", "inspect",
-                                          "verify-policy", "policy", "verify-owner", "owner", "verify-next"])
-                recorded = json.loads(phase.read_bytes())
-                self.assertEqual(recorded["initialSHA256"], hashlib.sha256(initial.read_bytes()).hexdigest())
-                self.assertEqual(recorded["phase"], "owner_enrolled_before_first_start")
-                self.assertEqual((recorded["appIdentity"], recorded["storageIdentity"]), ("3:4", "1:2"))
-                self.assertEqual(recorded["sourceCommit"], "c"*40)
-                self.assertEqual(recorded["stateSHA256"], "a"*64)
-                self.assertEqual(recorded["referenceSHA256"], hashlib.sha256(IMAGE.encode("ascii")).hexdigest())
-                max_fields = {**recorded, "project": "x"*59, "release": "v0.1000.100",
-                              "appIdentity": "1"*20+":"+"2"*20, "storageIdentity": "3"*20+":"+"4"*20}
-                self.assertLessEqual(len(app["storage"]["record_bytes"](max_fields)), 1024)
-                self.assertFalse(starting.exists(), "late port was blocked before dispatch")
-                if resume is not None:
-                    command = ["install-hub.py", "--image", IMAGE, "--arch", arch, "--project", PROJECT,
-                               "--storage-dir", MEDIA, "--version", "v1.2.3", "--private-dir", str(private),
-                               "--resume-first-start"]
-                    install = app["install"]
-                    def cli():
-                        with patch("sys.argv", command), patch.dict(app["main"].__globals__,
-                                install=lambda *a, **kw: install(*a, execute=engine, **kw)):
-                            app["main"]()
-                    def outcome(message):
-                        out = io.StringIO()
-                        with redirect_stdout(out), self.assertRaisesRegex(SystemExit, message) as caught:
-                            cli()
-                        self.assertEqual(out.getvalue(), "")
-                        self.assertNotIn(str(private), str(caught.exception))
-                        self.assertNotIn(IMAGE, str(caught.exception))
-                        self.assertNotIn(CID, str(caught.exception))
-                    outcome("The service start was not attempted")
-                    self.assertNotIn("resume-create", events)
-                    events.remove("resume-probe")
-                    resume()
-                    args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, False, engine)
-                    stage = phase.read_bytes()
-                    phase.unlink()
-                    outcome("Enrollment receipts are missing")
-                    phase.write_bytes(stage)
-                    phase.chmod(0o600)
-                    wrong = {**recorded, "image": "sha256:"+"9"*64}
-                    phase.write_bytes(app["storage"]["record_bytes"](wrong))
-                    self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
-                    phase.write_bytes(stage)
-                    another_index = IMAGE.split("@", 1)[0] + "@sha256:" + "a"*64
-                    another_repo = "docker.io/other/happy@" + IMAGE.split("@", 1)[1]
-                    for wrong_ref in (another_index, another_repo):
-                        self.assertNotEqual(IMAGE, wrong_ref)
-                        previous = command[2]
-                        try:
-                            command[2] = wrong_ref
-                            outcome("Enrollment receipts are missing or do not match")
-                        finally:
-                            command[2] = previous
-                    self.assertNotIn("resume-probe", events)
-                    self.assertNotIn("up", events)
-                    for fault in ("resume-project-leftover", "resume-foreign-bind", "resume-network-changed", "resume-state-changed"):
-                        if fault == "resume-foreign-bind":
-                            outcome("Another container uses a persistent mount")
-                        else:
-                            self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
-                        self.assertNotIn("up", events)
-                        self.assertFalse(starting.exists())
-                    creating = private / (".happy-hub-creating-" + PROJECT + ".json")
-                    created = private / (".happy-hub-created-" + PROJECT + ".json")
-                    if deferred_fault is not None:
-                        fault = deferred_fault
-                        outcome("Management port became unavailable after container creation"
-                                if fault == "resume-port-after-create" else "Do not replay")
-                        self.assertEqual(events.count("resume-create"), 1)
-                        may_have_started = fault in ("resume-unhealthy", "resume-start-reply-lost")
-                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
-                        self.assertTrue(creating.is_file())
-                        self.assertEqual(created.is_file(), may_have_started or fault == "resume-port-after-create")
-                        self.assertEqual(starting.is_file(), may_have_started)
-                        first = {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes()) for f in private.iterdir()}
-                        outcome("A previous first-start operation may have reached Docker")
-                        self.assertEqual(events.count("resume-create"), 1)
-                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
-                        self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
-                                                 for f in private.iterdir()})
-                        self.assertEqual(events.count("owner"), 1)
-                        command[-1] = "--check-first-start-record"
-                        record_only = True
-                        if fault == "resume-port-after-create":
-                            outcome("previously recorded container was observed not running")
-                            for fault in ("resume-created-missing", "readback-replacement", "readback-running",
-                                          "readback-changing", "resume-created-oneoff", "resume-network-changed"):
-                                record_inspects = 0
-                                outcome("First-start record status is unknown")
-                        else:
-                            outcome("First-start record status is unknown")
-                            if fault == "resume-start-reply-lost":
-                                fault = "readback-exited"
-                                outcome("previously recorded container was observed not running")
-                        self.assertEqual(events.count("resume-create"), 1)
-                        self.assertEqual(events.count("resume-start-id"), int(may_have_started))
-                        self.assertEqual(first, {f.name: (f.stat().st_ino, f.stat().st_ctime_ns, f.read_bytes())
-                                                 for f in private.iterdir()})
-                        return
-                    fault = "resume-foreign-stateless"
-                    out = io.StringIO()
+
+                def invoke():
+                    with patch("sys.argv", command), patch.dict(app["main"].__globals__,
+                            install=lambda *a, **kw: install(*a, execute=engine, **kw)):
+                        app["main"]()
+                if message is None:
                     with redirect_stdout(out):
-                        cli()
-                    self.assertIn("Local account mode confirmed", out.getvalue())
-                    self.assertEqual(events.count("resume-create"), 1)
-                    self.assertEqual(events.count("resume-start-id"), 1)
-                    self.assertNotIn("up", events)
-                    self.assertEqual(events.count("owner"), 1)
-                    self.assertTrue(starting.is_file())
-                    created = private / (".happy-hub-created-" + PROJECT + ".json")
-                    cid = json.loads(created.read_bytes())
-                    self.assertEqual(cid["container"], CID)
-                    self.assertEqual(json.loads(starting.read_bytes())["createdSHA256"],
-                                     hashlib.sha256(created.read_bytes()).hexdigest())
-                    self.assertRaises(ValueError, app["install"], *args, resume_first_start=True)
-                    self.assertEqual(events.count("resume-start-id"), 1)
-            elif fault == "health-start-failure":
+                        invoke()
+                    return out.getvalue()
+                with redirect_stdout(out), self.assertRaisesRegex(SystemExit, message) as caught:
+                    invoke()
+                self.assertEqual(out.getvalue(), "")
+                for private_detail in (str(private), IMAGE, CID, "docker.io/example"):
+                    self.assertNotIn(private_detail, str(caught.exception))
+                return out.getvalue()
+
+            def leftovers():
+                return sorted(item.name for item in private.iterdir()
+                              if item.name not in ("management-tls.json", "management-ca.pem", "password-policy.json"))
+
+            if fault == "preview" or fault == "ok":
                 out = io.StringIO()
-                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True), \
-                        self.assertRaises(subprocess.CalledProcessError):
-                    app["install"](*args, prepare_first_start_resume=args[6])
-                self.assertNotIn("Sign in", out.getvalue())
-                self.assertEqual(events[-4:], ["verify-owner", "owner", "verify-next", "up"])
-                self.assertTrue(initial.is_file())
-                self.assertTrue(phase.is_file(), "bind race preserves the closed pre-start phase")
-                receipt = json.loads(starting.read_bytes())
-                self.assertEqual(receipt["phase"], "first_start_may_have_dispatched")
-                self.assertEqual(receipt["prestartSHA256"], hashlib.sha256(phase.read_bytes()).hexdigest())
-            elif fault in LIVE_FAULTS:
-                out = io.StringIO()
-                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True), self.assertRaises(ValueError):
-                    app["install"](*args, prepare_first_start_resume=args[6])
-                self.assertNotIn("Sign in", out.getvalue())
-                self.assertEqual(events.count("up"), 1)
-                self.assertEqual(events.count("owner"), 1)
-                observed = fault in ("bootstrap", "recovery", "unknown", "restart", "swapped")
-                self.assertEqual(events.count("status"), int(observed))
-            elif fault in ("preview", "ok"):
-                out = io.StringIO()
-                with redirect_stdout(out), patch("sys.stdout.isatty", return_value=True):
-                    app["install"](*args, prepare_first_start_resume=args[6])
-                self.assertEqual("Sign in" in out.getvalue(), fault == "ok")
+                with redirect_stdout(out):
+                    app["install"](*args)
+                self.assertEqual(WAITING in out.getvalue(), fault == "ok")
                 if fault == "ok":
-                    self.assertIn("login not tested", out.getvalue())
-                expected = ["pull", "disk", "1:2", "inspect", "complete", "inspect", "verify-policy",
-                            "policy", "verify-owner", "owner", "verify-next", "up", "status"]
-                self.assertEqual(events, expected if fault == "ok" else [])
-            else:
-                with self.assertRaises(ValueError):
-                    app["install"](*args, prepare_first_start_resume=args[6])
+                    self.assertIn("Sign-in is not tested", out.getvalue())
+                    self.assertIn("https://localhost:16666", out.getvalue())
+                self.assertEqual(events, IMPORTED + ["up", "status"] if fault == "ok" else [])
+                self.assertEqual(leftovers(), [".happy-hub-initial-" + PROJECT + ".json"] if fault == "ok" else [])
+            elif fault in ("host-not-empty", "manifest", "occupied-disk", "wrong-index", "new-engine", "replaced-volume"):
+                out = io.StringIO()
+                with redirect_stdout(out), self.assertRaises(ValueError):
+                    app["install"](*args)
+                self.assertNotIn(WAITING, out.getvalue())
                 self.assertNotIn("up", events)
-                self.assertNotIn("owner", events)
                 if fault in ("host-not-empty", "manifest"):
                     self.assertEqual(events, [])
                 if fault != "replaced-volume":
                     self.assertNotIn("1:2", events)
                 else:
                     self.assertNotIn("complete", events)
+            elif fault == "health-start-failure":
+                out = io.StringIO()
+                with redirect_stdout(out), self.assertRaises(subprocess.CalledProcessError):
+                    app["install"](*args)
+                self.assertNotIn(WAITING, out.getvalue())
+                self.assertEqual(events, IMPORTED + ["up"])
+                self.assertTrue(initial.is_file(), "the import is complete and receipted")
+            elif fault in LIVE_FAULTS:
+                out = io.StringIO()
+                with redirect_stdout(out), self.assertRaises(ValueError):
+                    app["install"](*args)
+                self.assertNotIn(WAITING, out.getvalue())
+                self.assertEqual(events, IMPORTED + ["up"] + (["status"] if "status" in events else []))
+                # Only a container whose roots and TLS still match gets asked for its mode.
+                self.assertEqual(events.count("status"), int(fault in ("enrolled", "recovery", "unknown", "restart", "swapped")))
+            elif fault == "late-port":
+                blocked.append(3)
+                cli("--apply", "The service was not started")
+                self.assertEqual(events, IMPORTED)
+                self.assertTrue(initial.is_file(), "a deferred start keeps the import receipt")
+                self.assertEqual(leftovers(), [initial.name])
+                # Still occupied: the resume re-proves the imported volume and stops again.
+                blocked.append(probes + 1)
+                cli("--resume-start", "The service was not started")
+                self.assertEqual(events, IMPORTED + ["verify-next"])
+                self.assertEqual(leftovers(), [initial.name])
+                out = cli("--resume-start")
+                self.assertIn(WAITING, out)
+                self.assertEqual(events, IMPORTED + ["verify-next", "verify-next", "up", "status"])
+                # The service runs: a second resume finds the project's container and refuses.
+                cli("--resume-start", "Setup was not confirmed")
+                self.assertEqual(events.count("up"), 1)
+                self.assertIn(WAITING, cli("--check-owner-status"))
+                # Without its receipt the same arguments are not an installation.
+                saved = initial.read_bytes()
+                initial.unlink()
+                cli("--resume-start", "Setup was not confirmed")
+                self.assertEqual(events.count("up"), 1)
+                initial.write_bytes(saved)
+            else:
+                with self.assertRaises(ValueError):
+                    app["install"](*args)
+                self.assertNotIn(WAITING, str(events))
+                self.assertIn("up", events)
 
             if recover is not None:
-                proof_file = private / (".happy-hub-initial-" + PROJECT + ".json")
-                self.assertTrue(proof_file.is_file())
+                self.assertTrue(initial.is_file())
                 if recover == "missing-receipt":
-                    proof_file.rename(private / "unavailable-receipt")
+                    initial.rename(private / "unavailable-receipt")
                 if recover == "wrong-receipt":
-                    doc = json.loads(proof_file.read_bytes())
+                    doc = json.loads(initial.read_bytes())
                     doc[0] = "0" * 64
-                    proof_file.write_text(json.dumps(doc))
+                    initial.write_text(json.dumps(doc))
                 if recover == "different-ca":
                     (private / "management-ca.pem").write_bytes(b"another synthetic CA")
                 before = {item.name: item.read_bytes() for item in private.iterdir()}
@@ -1180,31 +939,33 @@ class Hub(unittest.TestCase):
                 events.clear()
                 out = io.StringIO()
                 args = (IMAGE, arch, PROJECT, MEDIA, "v1.2.3", private, False, engine)
+                settled = ("ok", "waiting", "check-library", "check-restarted-library")
                 with redirect_stdout(out):
-                    if fault in ("ok", "check-library", "check-restarted-library"):
-                        app["install"](*args, check_owner_status=True, check_library=fault.endswith("library"))
+                    if recover in settled:
+                        app["install"](*args, check_owner_status=True, check_library=recover.endswith("library"))
                     else:
                         with self.assertRaises((ValueError, FileNotFoundError)):
-                            app["install"](*args, check_owner_status=True, check_library=fault.endswith("-library"))
+                            app["install"](*args, check_owner_status=True, check_library=recover.endswith("-library"))
                 self.assertEqual({item.name: item.read_bytes() for item in private.iterdir()}, before)
                 self.assertTrue(set(events) <= {"status", "binding"})
-                self.assertEqual("Sign in" in out.getvalue(), fault in ("ok", "check-library", "check-restarted-library"))
-                if fault.startswith("check-"):
+                self.assertEqual(WAITING in out.getvalue(), recover == "waiting")
+                self.assertEqual("Local account mode confirmed" in out.getvalue(),
+                                 recover in ("ok", "check-library", "check-restarted-library"))
+                if recover.startswith("check-"):
                     self.assertEqual(events, ["binding", "status", "binding"])
                     self.assertIn("library registration only", out.getvalue())
-                if fault == "ok":
+                if recover in ("ok", "waiting"):
                     self.assertEqual(events, ["status"])
-                    self.assertIn("login not tested", out.getvalue())
-                    self.assertNotIn("local-engine", out.getvalue())
-                    self.assertNotIn(str(private), out.getvalue())
-
-        if recover is None and fault == "ok":
+                self.assertNotIn("local-engine", out.getvalue())
+                self.assertNotIn(str(private), out.getvalue())
+        if fault == "ok" and recover is None:
             self.check_run_flags(run_flags)
 
     def check_run_flags(self, variants):
-        # Parse both the TLS/policy import and the interactive enrollment.
-        # --help ends parsing before any Engine interaction; pass no service.
-        self.assertEqual(len(variants), 2)
+        # Parse the TLS/policy import. The administrator is created in the browser;
+        # no second interactive invocation exists any more. --help ends parsing
+        # before any Engine interaction; pass no service.
+        self.assertEqual(len(variants), 1)
         for flags in sorted(variants):
             with self.subTest(flags=flags):
                 result = subprocess.run([os.environ["HAPPY_COMPOSE_PARSER"], "run", *flags, "--help"],
@@ -1214,8 +975,8 @@ class Hub(unittest.TestCase):
     @unittest.skipUnless(os.getenv("HAPPY_COMPOSE_PARSER"), "set HAPPY_COMPOSE_PARSER to stock Compose")
     def test_offline_run_flags_and_pull_policy(self):
         guide = (ROOT / "docs/docker-prebuilt.md").read_text()
-        lines = [shlex.split(line.split(" happy ", 1)[0]) for line in guide.splitlines()
-                 if line.startswith('"${happy_compose[@]}" run ')]
+        lines = [shlex.split(stripped.split(" happy ", 1)[0]) for stripped in (line.strip() for line in guide.splitlines())
+                 if stripped.startswith('"${happy_compose[@]}" run ')]
         self.check_run_flags({tuple(line[2:]) for line in lines})
         service = runpy.run_path(str(ROOT / "docker/local-image-pin.py"))["service"]
         with tempfile.TemporaryDirectory() as tmp:

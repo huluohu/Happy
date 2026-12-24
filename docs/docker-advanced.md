@@ -105,31 +105,23 @@ HAPPY_STORAGE_DIR=/实际磁盘上的专用目录
 `https://localhost:16666`（或同一 `HAPPY_PORT`），先确保浏览器信任所选 CA。
 详细格式见[管理端 HTTPS](native-management-https.md)。
 
-首次管理员只执行[初始化](docker.md#首次管理员初始化)里的两条 `run` 命令，暂不启动，登记文件库前保持服务停止。把现有所有者的
-`owner-input.json`（最多 4096 字节，权限 `0600`）放在主机私有目录。
-下例把 64 个小写十六进制摘要字符和原文件紧接着送入标准输入，不加分隔符。
-摘要只检查传输完整性，不替代账号验证。若应用卷中已存在同名输入，导入会拒绝，
-请停下核实，不要切换到覆盖模式。
+导入完成后启动服务。可选准备一份[密码策略](password-policy.md#format-and-provenance)文件 `./password-policy.json`（没有就用内置规则）：
 
 ```sh
-(
-  set +x
+if [[ -f ./password-policy.json ]]; then
   receiver=$(cat docker/receive-private-file.sh) || exit 1
-  test -n "$receiver" || exit 1
-  unset expected
-  file=/your/private/owner-input.json
-  expected=$(sha256sum < "$file") || exit 1
-  { printf '%s' "${expected%% *}" && cat "$file"; } |
-    docker compose --project-directory "$PWD" run --rm --no-deps -T --entrypoint /bin/sh happy \
-      -c "$receiver" -- owner-input.json --sha256-stdin || exit 1
-  docker compose --project-directory "$PWD" run --rm --no-deps -it happy folders-enroll \
-    --data=/var/lib/happy --media-root=/var/lib/happy-storage \
-    --owner-input=/var/lib/happy/owner-input.json
-)
+  docker compose --project-directory "$PWD" run --rm --no-deps -T --entrypoint /bin/sh happy \
+    -c "$receiver" -- password-policy.json < ./password-policy.json || exit 1
+  policy=(-password-policy /var/lib/happy/password-policy.json)
+else
+  policy=()
+fi
+docker compose --project-directory "$PWD" up -d --wait "${policy[@]}"
 ```
 
-输入文件的格式和一次性确认见[文件夹库](files/owned-folders.md)，完成后清理临时输入。
-重启并登录后，使用管理台的「文件」页。无需为上传、下载或后续功能另加 Compose 文件。
+服务启动后处于首设模式。打开 `https://localhost:16666`（或同一 `HAPPY_PORT`），在设置页创建第一位管理员；映射到 `/var/lib/happy-storage` 的目录同时登记为这位管理员的文件夹库，无需停机或单独登记。用新账号登录后，使用管理台的「文件」页。无需为上传、下载或后续功能另加 Compose 文件。
+
+用 v0.1.3 或更早版本首装、文件盘尚未登记的实例，仍按当时版本的文档离线登记（需要停机和一位管理员的凭据）。
 
 此方式不迁移原有文件库。已有实例切换前先备份并沿用原项目名与数据卷；
 已登记的旧文件库仍留在原路径。该模式使用[两处数据成对备份与恢复](docker-cold-restore-stage.md#已经独立挂载文件库的-linux-实例)，
@@ -347,7 +339,7 @@ python3 -IB scripts/pin-docker-native.py --inspect-before-load \
 未找到或读回不明确时请停止，不自动重载、拉取或换用同名标签。旧的无架构 `probe` 仅供规划；
 首次导入和后续步骤请使用下方新版函数，沿用原先独立核准的镜像与架构。
 
-在导入 TLS、密码策略、登记管理员或文件库**之前**，在 Bash 中定义下面的命令。
+在导入 TLS 和密码策略**之前**，在 Bash 中定义下面的命令。
 把 `APPROVED_ARCHIVE_SHA256` 设为加载前核准的所选架构归档摘要，`EXPECTED_STORAGE_DIR`
 独立填写原定文件目录的规范绝对路径（不要从渲染结果复制）。项目名最多 59 个字符；
 `HAPPY_PORT` 必须是 1024–65535 的十进制整数，不加前导零。管理网段用完整落在
@@ -386,7 +378,6 @@ _happy_split_checked() (
     for arg in "$@"; do
       case "$arg" in
         password-policy.json) check=verify-policy ;;
-        initialize-interactive|*-identity-action=initialize-interactive) check=verify-owner ;;
       esac
     done
     "${compose[@]}" run --rm --no-deps -T --entrypoint /bin/sh happy -c "$checker" \
@@ -475,7 +466,7 @@ happy_split_initial_tls /your/private
 按上文顺序从 `management-tls.json` 开始，首次导入前必须没有同名应用卷或项目容器
 （包括已停容器）。后续命令要求同一引擎、同一项目和首步创建的普通本地应用卷。
 同一次初始化还会核对镜像、归档对、文件目录的挂载与目录身份。每次后续命令前会用同一镜像启动非特权临时容器，
-只读核对两个目录、TLS 与 CA；导入密码策略、交互建号前还会核对应用卷内是否仅有前序文件。
+只读核对两个目录、TLS 与 CA；导入密码策略前还会核对应用卷内是否仅有前序文件。
 旧版回执、缺少目录证据、改用另一目录或已有部分账号状态时请停下核实，不要删除数据重试。
 这些检查不能证明两块物理盘独立。核对与执行不是原子操作；安装期间请独占该项目，不要并行创建、删除或替换容器和卷。
 重开终端、部分导入或已有实例不能按新装继续。停下核对原项目和备份；不得为通过检查删卷或重新初始化。
@@ -492,12 +483,14 @@ happy_split_initial_tls /your/private
 失败请停止并检查，不能据此确认宿主机目录权限、证书、盘符身份或服务已就绪。
 保持同一 Bash、项目目录、环境和文件不变。不要再执行上文的 TLS 导入循环。按上文的顺序，把后续双挂载初始化中
 每条 `docker compose` 换成 `happy_split`，保留其余参数、管道和重定向。
-每条命令均先核对再执行；任何一步失败都不要继续。登记文件库前保持停机。完成准备后启动：
+每条命令均先核对再执行；任何一步失败都不要继续。完成准备后启动：
 
 ```bash
 # 双挂载
 happy_split up -d --wait --no-build --pull never happy
 ```
+
+服务启动后处于首设模式。打开 `https://localhost:16666`（或同一 `HAPPY_PORT`），在设置页创建第一位管理员；文件目录同时登记为文件夹库。
 
 ### 同时导出双架构 OCI 目录
 

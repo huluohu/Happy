@@ -27,13 +27,7 @@ else
     case "$files" in
         "$tls") status=missing ;;
         "$ca
-$tls
-password-policy.json")
-            [ "$1" = verify-owner ] && [ -f password-policy.json ] && [ ! -L password-policy.json ] &&
-                [ "$(stat -c %u:%g:%a:%h password-policy.json)" = 10001:10001:600:1 ] || exit 1
-            status=present ;;
-        "$ca
-$tls") [ "$1" != verify-owner ] || exit 1; status=present ;;
+$tls") status=present ;;
         *) exit 1 ;;
     esac
     fi
@@ -49,7 +43,7 @@ $tls") [ "$1" != verify-owner ] || exit 1; status=present ;;
     fingerprint=$(printf '%s' "$identity" | sha256sum)
     fingerprint=${fingerprint%% *}
     case "$1" in
-        verify-policy|verify-owner|verify-next)
+        verify-policy|verify-next)
             [ "$status" = present ] && [ "$fingerprint" = "$4" ] || exit 1
             exit 0 ;;
     esac

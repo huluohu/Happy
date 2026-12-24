@@ -153,16 +153,19 @@ class FreshProject(unittest.TestCase):
         sha256sum() { echo fake; }
         docker() {
           [[ "$1" == --host && "$2" == unix:///var/run/docker.sock && "$3" == compose ]] || exit 9
+          # The guide's Compose array carries --project-directory "$PWD" (two
+          # tokens): after the first nine, config or run is $3 and the
+          # checker's mode is $13.
           shift 9
-          if [[ "$1" == config ]]; then echo '{}'; return "$render"; fi
-          if [[ "$phase" == next && "${11}" == verify-* ]]; then
-            [[ "${14}" == stamp && "${15}" == 9:2 ]] || exit 5
-            [[ "${11}" == "${required:-verify-next}" ]] || exit 7
+          if [[ "$3" == config ]]; then echo '{}'; return "$render"; fi
+          if [[ "$phase" == next && "${13}" == verify-* ]]; then
+            [[ "${16}" == stamp && "${17}" == 9:2 ]] || exit 5
+            [[ "${13}" == "${required:-verify-next}" ]] || exit 7
             return "$roots"
           fi
           if [[ "$phase" == reconcile ]]; then
-            if [[ "${11}" == inspect ]]; then read -r status <&3; echo "$status stamp"; return 0; fi
-            [[ ${11} == complete ]] || exit 5
+            if [[ "${13}" == inspect ]]; then read -r status <&3; echo "$status stamp"; return 0; fi
+            [[ ${13} == complete ]] || exit 5
             read -r input
             [[ "$input" == sample ]] || exit 6
             echo write
@@ -203,14 +206,14 @@ class FreshProject(unittest.TestCase):
             result = subprocess.run(["/bin/bash", "-c", script], env={"PATH": "/nonexistent"},
                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
             self.assertEqual((result.stdout, result.returncode == 0), (expected, ok), result.stderr)
-        for required, target in (("verify-policy", "run -- password-policy.json"),
-                                 ("verify-owner", "run -it happy -identity-action initialize-interactive")):
-            script = transport + wrapper + "\nhappy_split_prepare || exit 8\n"
-            script += "exec 3<<< $'missing\\nmissing\\npresent'\nhappy_split_initial_tls /fixture >/dev/null || exit 8\n"
-            script += "required=" + required + ";echo sample | happy_split " + target
-            result = subprocess.run(["/bin/bash", "-c", script], env={"PATH": "/nonexistent"},
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
-            self.assertEqual((result.returncode, result.stdout), (0, b"called\n"), result.stderr)
+        # The policy import is the one later command that still needs the
+        # pre-import check; the first administrator is created in the browser.
+        script = transport + wrapper + "\nhappy_split_prepare || exit 8\n"
+        script += "exec 3<<< $'missing\\nmissing\\npresent'\nhappy_split_initial_tls /fixture >/dev/null || exit 8\n"
+        script += "required=verify-policy;echo sample | happy_split run -- password-policy.json"
+        result = subprocess.run(["/bin/bash", "-c", script], env={"PATH": "/nonexistent"},
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (0, b"called\n"), result.stderr)
         for fault in ("", "roots=1", "render=1", "verify=1", "guard=1", "first=1", "record=1", "skip", "reprobe", "changed"):
             script = transport + wrapper + "\nhappy_split_prepare || exit 8\n"
             if fault != "skip":
@@ -343,15 +346,10 @@ class FreshProject(unittest.TestCase):
             self.assertEqual(run(ok=True), "present " + stamp)
             run("complete", stamp)
             run("verify-policy", stamp, True)
-            run("verify-owner", stamp)
             policy = app / "password-policy.json"
             policy.write_bytes(b"policy")
             policy.chmod(0o600)
             run("verify-policy", stamp)
-            run("verify-owner", stamp, True)
-            (app / "partial-state").touch()
-            run("verify-owner", stamp)
-            (app / "partial-state").unlink()
             policy.unlink()
             old = identity(media)
             media.rename(folder / "retired")
