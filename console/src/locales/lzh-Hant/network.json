@@ -211,5 +211,80 @@
       "enabled": "啟用",
       "actions": "行"
     }
+  },
+  "stun": {
+    "title": "STUN",
+    "description": "向本機 STUN 之伺一發繫結之請，觀己之公網之址。",
+    "add": "新立設定",
+    "readonly": "爾惟可觀 STUN 之設；立與改，須司理為之。",
+    "empty": "未有 STUN 之設。",
+    "createTitle": "新立 STUN 設定",
+    "editTitle": "纂 {name}",
+    "editorDescription": "STUN 之伺在本機；管理之埠不可為 STUN 之伺。",
+    "field": {
+      "name": "名",
+      "server": "STUN 之伺",
+      "host": "址",
+      "port": "埠",
+      "transport": "傳輸",
+      "timeoutMs": "每次逾時（毫秒）",
+      "attempts": "試之次數",
+      "enabled": "啟用"
+    },
+    "hint": {
+      "timeoutMs": "五百至三千。",
+      "attempts": "一至三。",
+      "attemptsTcp": "TCP 惟許一次。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "management_target": "STUN 之伺不可為管理之門。",
+      "timeout_invalid": "逾時當在五百至三千毫秒之間。",
+      "attempts_invalid": "試之次數逾其所許。"
+    },
+    "probe": {
+      "now": "即刻探之",
+      "title": "探 {name}？",
+      "body": "向 {server}（{transport}）一發繫結之請，觀其所見之址。",
+      "confirm": "探之",
+      "first": "探畢：本機在伺之址乃 {address}。",
+      "same": "與前同：{address}。",
+      "changed": "址變矣：{before} → {after}。",
+      "unknown": "探之果未可知。請稍後復試，勿遽重發。",
+      "failed": "探之未成。"
+    },
+    "review": {
+      "createTitle": "新立此設？",
+      "editTitle": "改 {name}？",
+      "enableTitle": "啟用 {name}？",
+      "disableTitle": "廢 {name}？"
+    },
+    "change": {
+      "name": "名",
+      "server": "STUN 之伺",
+      "transport": "傳輸",
+      "timeoutMs": "每次逾時",
+      "attempts": "試之次數",
+      "enabled": "啟用",
+      "on": "啟",
+      "off": "廢"
+    },
+    "result": {
+      "applied": "已施。",
+      "failed": "施之未成。",
+      "unknown": "後果未知。請察表中今況，而後決其復試與否。"
+    },
+    "column": {
+      "name": "名",
+      "server": "STUN 之伺",
+      "transport": "傳輸",
+      "status": "況",
+      "enabled": "啟用",
+      "actions": "行"
+    },
+    "edit": "纂之",
+    "switch": "啟用 {name}"
   }
 }

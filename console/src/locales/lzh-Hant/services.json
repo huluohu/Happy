@@ -31,6 +31,16 @@
     "cloudflare_dns_invalid": "Cloudflare 之錄未合於法。",
     "cloudflare_dns_target_conflict": "他錄已指同一 Cloudflare 之錄。",
     "auto_check_unavailable": "屆時核對暫不可用。",
-    "auto_check_busy": "屆時核對方忙，請稍後復試。"
+    "auto_check_busy": "屆時核對方忙，請稍後復試。",
+    "stun_invalid": "此 STUN 之設未合於法，請察其項。",
+    "stun_limit": "STUN 之設已盈。",
+    "stun_disabled": "此設已廢，先啟而後探。",
+    "stun_timeout": "伺無應。",
+    "stun_protocol": "伺之應不合於約。",
+    "stun_auth_unsupported": "伺求驗明，此處不行。",
+    "stun_redirect_unsupported": "伺求改道，此處不行。",
+    "stun_invalid_response": "伺之應不可解。",
+    "stun_server_error": "伺報有誤。",
+    "stun_config_changed": "探時其設已變，請復探。"
   }
 }

@@ -56,6 +56,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "network.ddns.title" },
       },
       {
+        path: "network/stun",
+        name: "stun",
+        component: () => import("../features/network/StunPage.vue"),
+        meta: { title: "network.stun.title" },
+      },
+      {
         path: "network/forwarding",
         name: "forwarding",
         component: () => import("../features/network/ForwardingPage.vue"),

@@ -79,6 +79,17 @@
 
 `/network/stun`。`stun` 服务的配置（服务器、传输、超时、尝试次数）与「探测」：`/api/stun/probe-{preview,execute,result,cancel}`；结果里的映射地址是总览页公网地址的来源。
 
+### Task 4: STUN 页
+
+`/network/stun`。`stun` 服务的配置（服务器、传输、超时、尝试次数）与「探测」：`/api/stun/probe-{preview,execute,result,cancel}`；结果里的映射地址是总览页公网地址的来源。
+
+**实现说明（2026-12-24，已完成）**：
+- 配置走通用预览-确认-执行；payload 保留 UDP 传输的「省略」拼写（显式与省略哈希不同，`keepUDP` 规则照搬）；表单校验镜像服务端（端口 1024–65535 且不得为管理端口、超时 500–3000、次数 1–3、TCP 恰为 1）。
+- 探测走专用四端点：`probe-preview {name}` → 确认对话框（说明向哪个服务器发一次绑定请求）→ `probe-execute` → 每 700ms 轮询 `probe-result` 直至结束；成功后与会话内上一次观测比较（首次/相同/变了），失败按服务端错误码翻译（stun_timeout、stun_server_error 等十种）。结果未知如实提示，不自动重发。
+- 页面读回不加 `/api/state`：探测结果直接来自 probe-result 的作业，比较对象存会话内存。
+- 手机宽度的 STUN 服务器列收起，路由移到名称下方；按钮（探测/编辑）在手机上隐藏（与转发页同一约定）。
+- 测试：模型 7 个 + 页面 6 个（含两次探测的相同/变了比较、失败按码翻译）；真实浏览器 + 本地最小 STUN 服务器（RFC 5389 Binding，`.cache/tmp/happy-stun-server.py`，离线与在线自测通过）验证：建号 → 建配置 → 两次探测（探测完成 → 地址变了——每次探测新临时端口，真实如此）；390 宽度核对。
+
 ### Task 5: Cloudflare Tunnel 页
 
 `/network/cloudflare`。`/api/cloudflared/status` 与 `prepare/*`、`live/*` 两组预览—执行—回执；`live/*` 要求 HTTPS。

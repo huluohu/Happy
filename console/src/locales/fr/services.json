@@ -31,6 +31,16 @@
     "cloudflare_dns_invalid": "La configuration de l’enregistrement Cloudflare n’est pas acceptable.",
     "cloudflare_dns_target_conflict": "Un autre enregistrement pointe déjà vers le même enregistrement Cloudflare.",
     "auto_check_unavailable": "La vérification planifiée est indisponible pour le moment.",
-    "auto_check_busy": "La vérification planifiée est occupée. Réessayez plus tard."
+    "auto_check_busy": "La vérification planifiée est occupée. Réessayez plus tard.",
+    "stun_invalid": "Cette configuration STUN n’est pas acceptable. Vérifiez les champs.",
+    "stun_limit": "Le nombre maximal de configurations STUN est atteint.",
+    "stun_disabled": "Cette configuration est désactivée ; activez-la avant de sonder.",
+    "stun_timeout": "Le serveur n’a pas répondu.",
+    "stun_protocol": "La réponse du serveur ne suit pas le protocole.",
+    "stun_auth_unsupported": "Le serveur exige une authentification, ce qui n’est pas pris en charge ici.",
+    "stun_redirect_unsupported": "Le serveur exige une redirection, ce qui n’est pas pris en charge ici.",
+    "stun_invalid_response": "La réponse du serveur ne peut pas être analysée.",
+    "stun_server_error": "Le serveur a signalé une erreur.",
+    "stun_config_changed": "La configuration a changé pendant le sondage. Sondez à nouveau."
   }
 }

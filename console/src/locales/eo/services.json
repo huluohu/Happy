@@ -31,6 +31,16 @@
     "cloudflare_dns_invalid": "La agordo de la Cloudflare-registro ne estas akceptebla.",
     "cloudflare_dns_target_conflict": "Alia registro jam montras al la saman Cloudflare-registron.",
     "auto_check_unavailable": "La planita kontrolo ne disponeblas nun.",
-    "auto_check_busy": "La planita kontrolo estas okupata. Reprovu poste."
+    "auto_check_busy": "La planita kontrolo estas okupata. Reprovu poste.",
+    "stun_invalid": "Ĉi tiu STUN-agordo ne estas akceptebla. Kontrolu la kampojn.",
+    "stun_limit": "La instanco atingis sian nombron da STUN-agordoj.",
+    "stun_disabled": "Ĉi tiu agordo estas malŝaltita; ŝaltu ĝin antaŭ ol sondi.",
+    "stun_timeout": "La servilo ne respondis.",
+    "stun_protocol": "La respondo de la servilo ne sekvas la protokolon.",
+    "stun_auth_unsupported": "La servilo postulas aŭtentigon, kio ne estas subtenata ĉi tie.",
+    "stun_redirect_unsupported": "La servilo postulas aldirektigon, kio ne estas subtenata ĉi tie.",
+    "stun_invalid_response": "La respondo de la servilo ne estas analysebla.",
+    "stun_server_error": "La servilo signalis eraron.",
+    "stun_config_changed": "La agordo ŝanĝiĝis dum la sondado. Sondadu denove."
   }
 }

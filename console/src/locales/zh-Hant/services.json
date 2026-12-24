@@ -31,6 +31,16 @@
     "cloudflare_dns_invalid": "Cloudflare 記錄的設定不符合要求。",
     "cloudflare_dns_target_conflict": "另一條記錄已指向同一個 Cloudflare 記錄。",
     "auto_check_unavailable": "定時核對暫時不可用。",
-    "auto_check_busy": "定時核對正忙，請稍後再試。"
+    "auto_check_busy": "定時核對正忙，請稍後再試。",
+    "stun_invalid": "這條 STUN 設定不符合要求，請檢查各欄位。",
+    "stun_limit": "STUN 設定數量已達上限。",
+    "stun_disabled": "這條設定已停用，先啟用再探測。",
+    "stun_timeout": "伺服器沒有應答。",
+    "stun_protocol": "伺服器的應答不符合協定。",
+    "stun_auth_unsupported": "伺服器要求身份驗證，這裡不支援。",
+    "stun_redirect_unsupported": "伺服器要求重定向，這裡不支援。",
+    "stun_invalid_response": "伺服器的應答無法解析。",
+    "stun_server_error": "伺服器報告了錯誤。",
+    "stun_config_changed": "設定在探測期間變了，請重新探測。"
   }
 }

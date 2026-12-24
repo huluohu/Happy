@@ -211,5 +211,80 @@
       "enabled": "啟用",
       "actions": "操作"
     }
+  },
+  "stun": {
+    "title": "STUN",
+    "description": "向本機的 STUN 伺服器發一次繫結請求，看看自己的公網位址。",
+    "add": "新建設定",
+    "readonly": "你只能查看 STUN 設定；新建與修改需要管理員。",
+    "empty": "還沒有 STUN 設定。",
+    "createTitle": "新建 STUN 設定",
+    "editTitle": "編輯 {name}",
+    "editorDescription": "STUN 伺服器在本機；管理連接埠不能當 STUN 伺服器用。",
+    "field": {
+      "name": "名稱",
+      "server": "STUN 伺服器",
+      "host": "位址",
+      "port": "連接埠",
+      "transport": "傳輸",
+      "timeoutMs": "每次逾時（毫秒）",
+      "attempts": "嘗試次數",
+      "enabled": "啟用"
+    },
+    "hint": {
+      "timeoutMs": "500–3000。",
+      "attempts": "1–3。",
+      "attemptsTcp": "TCP 只允許 1 次。"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線與連字號，最長 48 個字元。",
+      "name_taken": "已有同名的服務。",
+      "port_invalid": "連接埠須在 1024–65535 之間。",
+      "management_target": "STUN 伺服器不能是管理入口本身。",
+      "timeout_invalid": "逾時須在 500–3000 毫秒之間。",
+      "attempts_invalid": "嘗試次數不在允許範圍。"
+    },
+    "probe": {
+      "now": "立即探測",
+      "title": "探測 {name}？",
+      "body": "向 {server}（{transport}）發送一次繫結請求，看它看到的位址。",
+      "confirm": "探測",
+      "first": "探測完成：本機在伺服器的位址是 {address}。",
+      "same": "與上次相同：{address}。",
+      "changed": "位址變了：{before} → {after}。",
+      "unknown": "探測的結果還不知道。請稍後再試，不要盲目重發。",
+      "failed": "探測沒有完成。"
+    },
+    "review": {
+      "createTitle": "新建這條設定？",
+      "editTitle": "修改 {name}？",
+      "enableTitle": "啟用 {name}？",
+      "disableTitle": "停用 {name}？"
+    },
+    "change": {
+      "name": "名稱",
+      "server": "STUN 伺服器",
+      "transport": "傳輸",
+      "timeoutMs": "每次逾時",
+      "attempts": "嘗試次數",
+      "enabled": "啟用",
+      "on": "開",
+      "off": "關"
+    },
+    "result": {
+      "applied": "已套用。",
+      "failed": "沒有套用成功。",
+      "unknown": "結果還不知道。請核對列表裡的目前狀態，再決定是否重試。"
+    },
+    "column": {
+      "name": "名稱",
+      "server": "STUN 伺服器",
+      "transport": "傳輸",
+      "status": "狀態",
+      "enabled": "啟用",
+      "actions": "操作"
+    },
+    "edit": "編輯",
+    "switch": "啟用 {name}"
   }
 }

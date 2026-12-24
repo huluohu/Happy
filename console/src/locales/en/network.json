@@ -211,5 +211,80 @@
       "enabled": "Enabled",
       "actions": "Actions"
     }
+  },
+  "stun": {
+    "title": "STUN",
+    "description": "Send one binding request to a STUN server on this machine and see your own public address.",
+    "add": "New configuration",
+    "readonly": "You can only view STUN configurations; creating and changing them takes an administrator.",
+    "empty": "No STUN configurations yet.",
+    "createTitle": "New STUN configuration",
+    "editTitle": "Edit {name}",
+    "editorDescription": "The STUN server is on this machine; the management port cannot double as one.",
+    "field": {
+      "name": "Name",
+      "server": "STUN server",
+      "host": "Address",
+      "port": "Port",
+      "transport": "Transport",
+      "timeoutMs": "Timeout per attempt (ms)",
+      "attempts": "Attempts",
+      "enabled": "Enabled"
+    },
+    "hint": {
+      "timeoutMs": "500–3000.",
+      "attempts": "1–3.",
+      "attemptsTcp": "TCP allows exactly 1."
+    },
+    "problem": {
+      "name_invalid": "The name must start with a letter or digit, use only letters, digits, underscores and hyphens, and be at most 48 characters.",
+      "name_taken": "A service with this name already exists.",
+      "port_invalid": "The port must be between 1024 and 65535.",
+      "management_target": "The STUN server cannot be the management address itself.",
+      "timeout_invalid": "The timeout must be between 500 and 3000 milliseconds.",
+      "attempts_invalid": "The number of attempts is out of range."
+    },
+    "probe": {
+      "now": "Probe now",
+      "title": "Probe {name}?",
+      "body": "Sends one binding request to {server} ({transport}) to see the address it observes.",
+      "confirm": "Probe",
+      "first": "Probe finished: this machine's address at the server is {address}.",
+      "same": "Same as last time: {address}.",
+      "changed": "The address changed: {before} → {after}.",
+      "unknown": "The probe's outcome is not known. Try again later; do not resend blindly.",
+      "failed": "The probe did not finish."
+    },
+    "review": {
+      "createTitle": "Create this configuration?",
+      "editTitle": "Change {name}?",
+      "enableTitle": "Enable {name}?",
+      "disableTitle": "Disable {name}?"
+    },
+    "change": {
+      "name": "Name",
+      "server": "STUN server",
+      "transport": "Transport",
+      "timeoutMs": "Timeout",
+      "attempts": "Attempts",
+      "enabled": "Enabled",
+      "on": "On",
+      "off": "Off"
+    },
+    "result": {
+      "applied": "Applied.",
+      "failed": "It was not applied.",
+      "unknown": "The outcome is not known. Check the current state in the list before trying again."
+    },
+    "column": {
+      "name": "Name",
+      "server": "STUN server",
+      "transport": "Transport",
+      "status": "Status",
+      "enabled": "Enabled",
+      "actions": "Actions"
+    },
+    "edit": "Edit",
+    "switch": "Enable {name}"
   }
 }

@@ -211,5 +211,80 @@
       "enabled": "Ŝaltita",
       "actions": "Agoj"
     }
+  },
+  "stun": {
+    "title": "STUN",
+    "description": "Sendu unu ligilan peton al STUN-servilo de ĉi tiu maŝino kaj vidu vian propran publikan adreson.",
+    "add": "Nova agordo",
+    "readonly": "Vi povas nur rigardi STUN-agordojn; krei kaj ŝanĝi ilin bezonas administranton.",
+    "empty": "Ankoraŭ neniu STUN-agordo.",
+    "createTitle": "Nova STUN-agordo",
+    "editTitle": "Redakti {name}",
+    "editorDescription": "La STUN-servilo estas sur ĉi tiu maŝino; la administra pordo ne povas servi kiel tia.",
+    "field": {
+      "name": "Nomo",
+      "server": "STUN-servilo",
+      "host": "Adreso",
+      "port": "Pordo",
+      "transport": "Transporto",
+      "timeoutMs": "Tempolimo por provo (ms)",
+      "attempts": "Provoj",
+      "enabled": "Ŝaltita"
+    },
+    "hint": {
+      "timeoutMs": "500–3000.",
+      "attempts": "1–3.",
+      "attemptsTcp": "TCP permesas precize 1."
+    },
+    "problem": {
+      "name_invalid": "La nomo devas komenci per litero aŭ cifero, uzi nur literojn, ciferojn, substrekojn kaj streketojn, kaj havi maksimume 48 signojn.",
+      "name_taken": "Servo kun ĉi tiu nomo jam ekzistas.",
+      "port_invalid": "La pordo devas esti inter 1024 kaj 65535.",
+      "management_target": "La STUN-servilo ne povas esti la administra adreso mem.",
+      "timeout_invalid": "La tempolimo devas esti inter 500 kaj 3000 milisekundoj.",
+      "attempts_invalid": "La nombro da provoj estas ekster la permesata amplekso."
+    },
+    "probe": {
+      "now": "Sondi nun",
+      "title": "Sondi {name}?",
+      "body": "Sendas unu ligilan peton al {server} ({transport}) por vidi la adreson, kiun ĝi observas.",
+      "confirm": "Sondi",
+      "first": "Sondado finis: la adreso de ĉi tiu maŝino ĉe la servilo estas {address}.",
+      "same": "Sama kiel la antaŭa fojo: {address}.",
+      "changed": "La adreso ŝanĝiĝis: {before} → {after}.",
+      "unknown": "La rezulto de la sondado ne estas konata. Reprovu poste; ne sendu blinde.",
+      "failed": "La sondado ne finis."
+    },
+    "review": {
+      "createTitle": "Krei ĉi tiun agordon?",
+      "editTitle": "Ŝanĝi {name}?",
+      "enableTitle": "Ŝalti {name}?",
+      "disableTitle": "Malŝalti {name}?"
+    },
+    "change": {
+      "name": "Nomo",
+      "server": "STUN-servilo",
+      "transport": "Transporto",
+      "timeoutMs": "Tempolimo",
+      "attempts": "Provoj",
+      "enabled": "Ŝaltita",
+      "on": "Ŝaltita",
+      "off": "Malŝaltita"
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "failed": "Ĝi ne estis aplikita.",
+      "unknown": "La rezulto ne estas konata. Kontrolu la nunan staton en la listo antaŭ ol reprovi."
+    },
+    "column": {
+      "name": "Nomo",
+      "server": "STUN-servilo",
+      "transport": "Transporto",
+      "status": "Stato",
+      "enabled": "Ŝaltita",
+      "actions": "Agoj"
+    },
+    "edit": "Redakti",
+    "switch": "Ŝalti {name}"
   }
 }

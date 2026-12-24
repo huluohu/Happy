@@ -211,5 +211,80 @@
       "enabled": "Activé",
       "actions": "Actions"
     }
+  },
+  "stun": {
+    "title": "STUN",
+    "description": "Envoie une requête de liaison à un serveur STUN de cette machine pour voir ta propre adresse publique.",
+    "add": "Nouvelle configuration",
+    "readonly": "Vous ne pouvez que consulter les configurations STUN ; en créer ou en modifier demande un administrateur.",
+    "empty": "Aucune configuration STUN pour l’instant.",
+    "createTitle": "Nouvelle configuration STUN",
+    "editTitle": "Modifier {name}",
+    "editorDescription": "Le serveur STUN est sur cette machine ; le port de gestion ne peut pas en tenir lieu.",
+    "field": {
+      "name": "Nom",
+      "server": "Serveur STUN",
+      "host": "Adresse",
+      "port": "Port",
+      "transport": "Transport",
+      "timeoutMs": "Délai par essai (ms)",
+      "attempts": "Essais",
+      "enabled": "Activé"
+    },
+    "hint": {
+      "timeoutMs": "500–3000.",
+      "attempts": "1 à 3.",
+      "attemptsTcp": "TCP n’autorise qu’1."
+    },
+    "problem": {
+      "name_invalid": "Le nom doit commencer par une lettre ou un chiffre, n’utiliser que des lettres, des chiffres, des tirets bas et des traits d’union, et faire au plus 48 caractères.",
+      "name_taken": "Un service porte déjà ce nom.",
+      "port_invalid": "Le port doit être entre 1024 et 65535.",
+      "management_target": "Le serveur STUN ne peut pas être l’adresse de gestion elle-même.",
+      "timeout_invalid": "Le délai doit être entre 500 et 3000 millisecondes.",
+      "attempts_invalid": "Le nombre d’essais est hors de la plage autorisée."
+    },
+    "probe": {
+      "now": "Sonder",
+      "title": "Sonder {name} ?",
+      "body": "Envoie une requête de liaison à {server} ({transport}) pour voir l’adresse qu’il observe.",
+      "confirm": "Sonder",
+      "first": "Sondage terminé : l’adresse de cette machine chez le serveur est {address}.",
+      "same": "Identique à la fois précédente : {address}.",
+      "changed": "L’adresse a changé : {before} → {after}.",
+      "unknown": "Le résultat du sondage est inconnu. Réessayez plus tard ; ne renvoyez pas aveuglément.",
+      "failed": "Le sondage n’a pas abouti."
+    },
+    "review": {
+      "createTitle": "Créer cette configuration ?",
+      "editTitle": "Modifier {name} ?",
+      "enableTitle": "Activer {name} ?",
+      "disableTitle": "Désactiver {name} ?"
+    },
+    "change": {
+      "name": "Nom",
+      "server": "Serveur STUN",
+      "transport": "Transport",
+      "timeoutMs": "Délai",
+      "attempts": "Essais",
+      "enabled": "Activé",
+      "on": "Oui",
+      "off": "Non"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "failed": "Cela n’a pas été appliqué.",
+      "unknown": "Le résultat est inconnu. Vérifiez l’état actuel dans la liste avant de réessayer."
+    },
+    "column": {
+      "name": "Nom",
+      "server": "Serveur STUN",
+      "transport": "Transport",
+      "status": "État",
+      "enabled": "Activé",
+      "actions": "Actions"
+    },
+    "edit": "Modifier",
+    "switch": "Activer {name}"
   }
 }

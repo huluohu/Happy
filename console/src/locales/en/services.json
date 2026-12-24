@@ -31,6 +31,16 @@
     "cloudflare_dns_invalid": "The Cloudflare record's configuration is not acceptable.",
     "cloudflare_dns_target_conflict": "Another record already points at the same Cloudflare record.",
     "auto_check_unavailable": "The scheduled check is unavailable right now.",
-    "auto_check_busy": "The scheduled check is busy. Try again later."
+    "auto_check_busy": "The scheduled check is busy. Try again later.",
+    "stun_invalid": "This STUN configuration is not acceptable. Check the fields.",
+    "stun_limit": "The instance has reached its number of STUN configurations.",
+    "stun_disabled": "This configuration is disabled; enable it before probing.",
+    "stun_timeout": "The server did not answer.",
+    "stun_protocol": "The server's answer does not follow the protocol.",
+    "stun_auth_unsupported": "The server demands authentication, which is not supported here.",
+    "stun_redirect_unsupported": "The server demands a redirect, which is not supported here.",
+    "stun_invalid_response": "The server's answer cannot be parsed.",
+    "stun_server_error": "The server reported an error.",
+    "stun_config_changed": "The configuration changed during the probe. Probe again."
   }
 }
