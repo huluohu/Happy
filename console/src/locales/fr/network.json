@@ -84,5 +84,132 @@
       "failed": "Cela n’a pas été appliqué.",
       "unknown": "Le résultat est inconnu. Vérifiez l’état actuel dans la liste avant de réessayer."
     }
+  },
+  "ddns": {
+    "title": "DDNS",
+    "description": "Garder un nom pointant ici : le fournisseur de test local, ou un enregistrement Cloudflare.",
+    "add": "Nouvel enregistrement",
+    "readonly": "Vous ne pouvez que consulter les enregistrements DNS ; en créer ou en modifier demande un administrateur.",
+    "empty": "Aucun enregistrement DNS pour l’instant.",
+    "provider": {
+      "fixture": "Test local",
+      "cloudflare": "Cloudflare"
+    },
+    "createTitle": "Nouvel enregistrement DNS",
+    "editTitle": "Modifier {name}",
+    "editorDescription": "L’enregistrement appartient à cette instance ; une fois activé, il maintient lui-même le nom pointant ici.",
+    "fixtureNote": "Le fournisseur de test local n’est pas un vrai DNS : c’est un service HTTP que vous démarrez vous-même, pour répéter la synchronisation et la relecture.",
+    "cloudflareNote": "La référence d’identifiants désigne des identifiants Cloudflare importés sur cette machine ; seule l’identité de l’enregistrement est stockée ici, jamais un secret.",
+    "sync": {
+      "now": "Synchroniser",
+      "title": "Synchroniser {name} ?",
+      "body": "Envoie le contenu de l’enregistrement à votre propre fournisseur de test, une fois.",
+      "record": "L’enregistrement {domain} sera synchronisé selon la configuration actuelle.",
+      "confirm": "Synchroniser",
+      "done": "Synchronisé. Vous pouvez vérifier ce que le fournisseur détient réellement.",
+      "verified": "Vérifié : l’enregistrement du fournisseur correspond à la configuration.",
+      "verifyFailed": "La vérification a échoué : l’enregistrement du fournisseur diffère de la configuration.",
+      "verifyUnknown": "Le résultat de la vérification est inconnu. Réessayez plus tard.",
+      "unknown": "Le résultat de la synchronisation est inconnu. Vérifiez l’enregistrement du fournisseur avant de réessayer.",
+      "failed": "La synchronisation n’a pas abouti.",
+      "verify": "Vérifier"
+    },
+    "cloudflare": {
+      "now": "Mettre à jour",
+      "title": "Mettre à jour {name} ?",
+      "body": "Lit une fois le contenu actuel de l’enregistrement sur Cloudflare, puis décide s’il faut le changer.",
+      "readAt": "Contenu actuel de {name} :",
+      "noOp": "L’enregistrement vaut déjà {address} ; rien à changer.",
+      "confirm": "Mettre à jour",
+      "updated": "Mis à jour ; Cloudflare détient désormais {address}.",
+      "mismatch": "Après la mise à jour, l’enregistrement lit {address}, ce qui diffère de la cible. Vérifiez avant de réessayer.",
+      "unknown": "Le résultat de la mise à jour est inconnu. Vérifiez l’enregistrement sur Cloudflare plus tard ; ne réessayez pas aveuglément."
+    },
+    "check": {
+      "open": "Vérification planifiée",
+      "title": "Vérification planifiée pour {name}",
+      "explain": "Au moment convenu, une vérification planifiée lit le DNS une fois et note ce qu’elle a vu ; elle ne s’applique qu’aux enregistrements Cloudflare et ne modifie jamais l’enregistrement.",
+      "state": "État",
+      "state_scheduled": "Planifiée",
+      "state_checking": "En cours",
+      "state_idle": "Non planifiée",
+      "state_failed": "Échec de la dernière vérification",
+      "due": "Prochaine vérification : {time}",
+      "completed": "La dernière vérification ({time}) a vu",
+      "offer": "Elle vérifiera l’enregistrement {record} ({type}) à {time} (UTC).",
+      "enable": "Activer",
+      "discard": "Abandonner",
+      "cancel": "Annuler la planification"
+    },
+    "field": {
+      "provider": "Fournisseur",
+      "name": "Nom",
+      "endpoint": "Adresse du fournisseur",
+      "endpointHost": "Adresse du fournisseur",
+      "endpointPort": "Port",
+      "domain": "Domaine",
+      "address": "Contenu de l’enregistrement",
+      "ipv4": "Adresse IPv4",
+      "ipv6": "Adresse IPv6",
+      "ttl": "TTL (s)",
+      "credentialRef": "Référence d’identifiants",
+      "recordIDs": "Identité de l’enregistrement",
+      "zoneId": "Zone ID",
+      "recordId": "Record ID",
+      "recordName": "Nom d’enregistrement",
+      "recordType": "Type",
+      "content": "Contenu",
+      "enabled": "Activé"
+    },
+    "problem": {
+      "name_invalid": "Le nom doit commencer par une lettre ou un chiffre, n’utiliser que des lettres, des chiffres, des tirets bas et des traits d’union, et faire au plus 48 caractères.",
+      "name_taken": "Un service porte déjà ce nom.",
+      "port_invalid": "Le port doit être entre 1024 et 65535.",
+      "management_target": "L’adresse du fournisseur ne peut pas être l’adresse de gestion elle-même.",
+      "domain_invalid": "Le domaine doit comporter au moins deux segments de lettres minuscules, de chiffres et de traits d’union.",
+      "address_required": "Remplissez au moins une adresse IPv4 ou IPv6.",
+      "address_invalid": "L’adresse est mal formée ; utilisez l’écriture canonique.",
+      "ttl_invalid": "Le TTL doit être entre 60 et 86400 secondes.",
+      "credential_invalid": "La référence d’identifiants doit commencer par une minuscule et n’utiliser que des minuscules, des chiffres et des traits d’union, au plus 32 caractères.",
+      "id_invalid": "Doit être 32 caractères hexadécimaux minuscules.",
+      "record_invalid": "Le nom d’enregistrement doit déjà être en minuscules et être un domaine valide.",
+      "content_invalid": "Le contenu doit être une adresse canonique de la famille du type d’enregistrement."
+    },
+    "review": {
+      "createTitle": "Créer cet enregistrement ?",
+      "editTitle": "Modifier {name} ?",
+      "enableTitle": "Activer {name} ?",
+      "disableTitle": "Désactiver {name} ?"
+    },
+    "change": {
+      "name": "Nom",
+      "provider": "Fournisseur",
+      "endpoint": "Adresse du fournisseur",
+      "domain": "Domaine",
+      "address": "Contenu",
+      "ttl": "TTL",
+      "enabled": "Activé",
+      "credentialRef": "Référence d’identifiants",
+      "recordName": "Nom d’enregistrement",
+      "content": "Contenu",
+      "on": "Oui",
+      "off": "Non"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "failed": "Cela n’a pas été appliqué.",
+      "unknown": "Le résultat est inconnu. Vérifiez l’état actuel dans la liste avant de réessayer."
+    },
+    "edit": "Modifier",
+    "switch": "Activer {name}",
+    "column": {
+      "name": "Nom",
+      "provider": "Fournisseur",
+      "points": "Pointe vers",
+      "address": "Contenu",
+      "status": "État",
+      "enabled": "Activé",
+      "actions": "Actions"
+    }
   }
 }

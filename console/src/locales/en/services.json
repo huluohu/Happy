@@ -22,6 +22,15 @@
     "plan_expired": "This confirmation has expired. Submit the change again.",
     "unavailable": "Happy cannot save configuration right now. Try again later.",
     "outcome_unknown": "The outcome of the last submission is not known. Refresh, check the current state, then decide whether to try again.",
-    "target_unreachable": "The target is not reachable. Start the service on the target port first, then enable."
+    "target_unreachable": "The target is not reachable. Start the service on the target port first, then enable.",
+    "ddns_invalid": "This DNS record's configuration is not acceptable. Check the fields.",
+    "ddns_limit": "The instance has reached its number of DNS records.",
+    "ddns_disabled": "This record is disabled; enable it before syncing.",
+    "ddns_unavailable": "This DNS record cannot be found.",
+    "ddns_reconcile_required": "The last sync's outcome is not known. Check it before syncing again.",
+    "cloudflare_dns_invalid": "The Cloudflare record's configuration is not acceptable.",
+    "cloudflare_dns_target_conflict": "Another record already points at the same Cloudflare record.",
+    "auto_check_unavailable": "The scheduled check is unavailable right now.",
+    "auto_check_busy": "The scheduled check is busy. Try again later."
   }
 }

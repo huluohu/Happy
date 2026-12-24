@@ -84,5 +84,132 @@
       "failed": "施之未成。",
       "unknown": "後果未知。請察表中今況，而後決其復試與否。"
     }
+  },
+  "ddns": {
+    "title": "DDNS",
+    "description": "使域名恆指於此：本地試用之供方，或 Cloudflare 之錄。",
+    "add": "新立記錄",
+    "readonly": "爾惟可觀 DNS 之錄；立與改，須司理為之。",
+    "empty": "未有 DNS 之錄。",
+    "provider": {
+      "fixture": "本地試用",
+      "cloudflare": "Cloudflare"
+    },
+    "createTitle": "新立 DNS 記錄",
+    "editTitle": "纂 {name}",
+    "editorDescription": "記錄屬此實例；啟用則自保其指向。",
+    "fixtureNote": "本地試用之供方非真 DNS：乃爾自起之 HTTP 服務，以演同步與核對。",
+    "cloudflareNote": "憑據之號指本機已納之 Cloudflare API 憑據；此處惟存記錄之識，不存其鑰。",
+    "sync": {
+      "now": "即刻同步",
+      "title": "同步 {name}？",
+      "body": "以錄之內容致爾自設之供方，僅一次。",
+      "record": "記錄 {domain} 將依今設而同步。",
+      "confirm": "同步",
+      "done": "已同步。可核供方實錄之內容。",
+      "verified": "已核：供方之錄與設相合。",
+      "verifyFailed": "核之未合：供方之錄與設相異。",
+      "verifyUnknown": "核之果未可知，請稍後復試。",
+      "unknown": "同步之果未可知。請先核供方之錄，而後決其復試與否。",
+      "failed": "同步未成。",
+      "verify": "核之"
+    },
+    "cloudflare": {
+      "now": "即刻更新",
+      "title": "更新 {name}？",
+      "body": "先一讀 Cloudflare 之今錄，而後決其改與否。",
+      "readAt": "記錄 {name} 今之內容：",
+      "noOp": "錄已是 {address}，無庸改。",
+      "confirm": "更新",
+      "updated": "已更新，Cloudflare 之錄乃 {address}。",
+      "mismatch": "更新後讀回者 {address}，與標的不合。請核而後試。",
+      "unknown": "更新之果未可知。請稍後核 Cloudflare 之錄，勿遽重試。"
+    },
+    "check": {
+      "open": "屆時核對",
+      "title": "{name} 之屆時核對",
+      "explain": "屆時核對者，至期一讀 DNS，誌其所見；惟施於 Cloudflare 之錄，不改其錄。",
+      "state": "況",
+      "state_scheduled": "已排",
+      "state_checking": "核中",
+      "state_idle": "未排",
+      "state_failed": "前核未合",
+      "due": "下次核對：{time}",
+      "completed": "前核（{time}）所見",
+      "offer": "將核記錄 {record}（{type}），時在 {time}（UTC）。",
+      "enable": "啟之",
+      "discard": "棄之",
+      "cancel": "罷其排"
+    },
+    "field": {
+      "provider": "供方",
+      "name": "名",
+      "endpoint": "供方之址",
+      "endpointHost": "供方之址",
+      "endpointPort": "埠",
+      "domain": "域名",
+      "address": "錄之內容",
+      "ipv4": "IPv4 之址",
+      "ipv6": "IPv6 之址",
+      "ttl": "TTL（秒）",
+      "credentialRef": "憑據之號",
+      "recordIDs": "記錄之識",
+      "zoneId": "Zone ID",
+      "recordId": "Record ID",
+      "recordName": "錄名",
+      "recordType": "錄之類",
+      "content": "錄之內容",
+      "enabled": "啟用"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "management_target": "供方之址不可為管理之門。",
+      "domain_invalid": "域名須兩段以上，用小寫字母、數字與連號。",
+      "address_required": "IPv4 與 IPv6，至少填一。",
+      "address_invalid": "址之格式不合，當用規範之寫。",
+      "ttl_invalid": "TTL 當在六十至八萬六千四百秒之間。",
+      "credential_invalid": "憑據之號當以小寫字母為首，惟用小寫字母、數字與連號，至長三十二字。",
+      "id_invalid": "當為三十二位小寫十六進。",
+      "record_invalid": "錄名當為已小寫之正域名。",
+      "content_invalid": "錄之內容當與其類同族，且合規範。"
+    },
+    "review": {
+      "createTitle": "新立此錄？",
+      "editTitle": "改 {name}？",
+      "enableTitle": "啟用 {name}？",
+      "disableTitle": "廢 {name}？"
+    },
+    "change": {
+      "name": "名",
+      "provider": "供方",
+      "endpoint": "供方之址",
+      "domain": "域名",
+      "address": "錄之內容",
+      "ttl": "TTL",
+      "enabled": "啟用",
+      "credentialRef": "憑據之號",
+      "recordName": "錄名",
+      "content": "錄之內容",
+      "on": "啟",
+      "off": "廢"
+    },
+    "result": {
+      "applied": "已施。",
+      "failed": "施之未成。",
+      "unknown": "後果未知。請察表中今況，而後決其復試與否。"
+    },
+    "edit": "纂之",
+    "switch": "啟用 {name}",
+    "column": {
+      "name": "名",
+      "provider": "供方",
+      "points": "所指",
+      "address": "錄之內容",
+      "status": "況",
+      "enabled": "啟用",
+      "actions": "行"
+    }
   }
 }

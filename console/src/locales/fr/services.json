@@ -22,6 +22,15 @@
     "plan_expired": "Cette confirmation a expiré. Soumettez à nouveau la modification.",
     "unavailable": "Happy ne peut pas enregistrer la configuration pour le moment. Réessayez plus tard.",
     "outcome_unknown": "Le résultat du dernier envoi est inconnu. Actualisez, vérifiez l’état actuel, puis décidez s’il faut réessayer.",
-    "target_unreachable": "La cible n’est pas joignable. Démarrez d’abord le service sur le port cible, puis activez."
+    "target_unreachable": "La cible n’est pas joignable. Démarrez d’abord le service sur le port cible, puis activez.",
+    "ddns_invalid": "La configuration de cet enregistrement DNS n’est pas acceptable. Vérifiez les champs.",
+    "ddns_limit": "Le nombre maximal d’enregistrements DNS est atteint.",
+    "ddns_disabled": "Cet enregistrement est désactivé ; activez-le avant de synchroniser.",
+    "ddns_unavailable": "Cet enregistrement DNS est introuvable.",
+    "ddns_reconcile_required": "Le résultat de la dernière synchronisation est inconnu. Vérifiez avant de resynchroniser.",
+    "cloudflare_dns_invalid": "La configuration de l’enregistrement Cloudflare n’est pas acceptable.",
+    "cloudflare_dns_target_conflict": "Un autre enregistrement pointe déjà vers le même enregistrement Cloudflare.",
+    "auto_check_unavailable": "La vérification planifiée est indisponible pour le moment.",
+    "auto_check_busy": "La vérification planifiée est occupée. Réessayez plus tard."
   }
 }

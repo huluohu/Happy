@@ -84,5 +84,132 @@
       "failed": "It was not applied.",
       "unknown": "The outcome is not known. Check the current state in the list before trying again."
     }
+  },
+  "ddns": {
+    "title": "DDNS",
+    "description": "Keep a name pointing here: the local test provider, or a Cloudflare record.",
+    "add": "New record",
+    "readonly": "You can only view DNS records; creating and changing them takes an administrator.",
+    "empty": "No DNS records yet.",
+    "provider": {
+      "fixture": "Local test",
+      "cloudflare": "Cloudflare"
+    },
+    "createTitle": "New DNS record",
+    "editTitle": "Edit {name}",
+    "editorDescription": "The record belongs to this instance; when enabled it keeps the name pointing here by itself.",
+    "fixtureNote": "The local test provider is not real DNS: it is an HTTP service you start yourself, to rehearse syncing and readback.",
+    "cloudflareNote": "The credential reference names Cloudflare API credentials imported on this machine; only the record's identity is stored here, never a secret.",
+    "sync": {
+      "now": "Sync now",
+      "title": "Sync {name}?",
+      "body": "Sends the record's content to your own test provider, once.",
+      "record": "The record {domain} will be synced as configured.",
+      "confirm": "Sync",
+      "done": "Synced. You can check what the provider actually holds.",
+      "verified": "Checked: the provider's record matches the configuration.",
+      "verifyFailed": "The check did not pass: the provider's record differs from the configuration.",
+      "verifyUnknown": "The check's outcome is not known. Try again later.",
+      "unknown": "The sync's outcome is not known. Check the provider's record before trying again.",
+      "failed": "The sync did not finish.",
+      "verify": "Check"
+    },
+    "cloudflare": {
+      "now": "Update now",
+      "title": "Update {name}?",
+      "body": "Reads the record's current content on Cloudflare once, then decides whether to change it.",
+      "readAt": "The current content of {name}:",
+      "noOp": "The record is already {address}; nothing to change.",
+      "confirm": "Update",
+      "updated": "Updated; Cloudflare now holds {address}.",
+      "mismatch": "After the update the record reads {address}, which differs from the target. Check it before retrying.",
+      "unknown": "The update's outcome is not known. Check the record on Cloudflare later; do not retry blindly."
+    },
+    "check": {
+      "open": "Scheduled check",
+      "title": "Scheduled check for {name}",
+      "explain": "At the agreed time a scheduled check reads DNS once and notes what it saw; it applies to Cloudflare records only and never changes the record.",
+      "state": "State",
+      "state_scheduled": "Scheduled",
+      "state_checking": "Checking",
+      "state_idle": "Not scheduled",
+      "state_failed": "Last check failed",
+      "due": "Next check: {time}",
+      "completed": "Last check ({time}) saw",
+      "offer": "It will check the record {record} ({type}) at {time} (UTC).",
+      "enable": "Enable",
+      "discard": "Discard",
+      "cancel": "Cancel the schedule"
+    },
+    "field": {
+      "provider": "Provider",
+      "name": "Name",
+      "endpoint": "Provider address",
+      "endpointHost": "Provider address",
+      "endpointPort": "Port",
+      "domain": "Domain",
+      "address": "Record content",
+      "ipv4": "IPv4 address",
+      "ipv6": "IPv6 address",
+      "ttl": "TTL (s)",
+      "credentialRef": "Credential reference",
+      "recordIDs": "Record identity",
+      "zoneId": "Zone ID",
+      "recordId": "Record ID",
+      "recordName": "Record name",
+      "recordType": "Record type",
+      "content": "Record content",
+      "enabled": "Enabled"
+    },
+    "problem": {
+      "name_invalid": "The name must start with a letter or digit, use only letters, digits, underscores and hyphens, and be at most 48 characters.",
+      "name_taken": "A service with this name already exists.",
+      "port_invalid": "The port must be between 1024 and 65535.",
+      "management_target": "The provider address cannot be the management address itself.",
+      "domain_invalid": "The domain must have at least two labels of lowercase letters, digits and hyphens.",
+      "address_required": "Fill at least one of IPv4 and IPv6.",
+      "address_invalid": "The address is malformed; use the canonical spelling.",
+      "ttl_invalid": "The TTL must be between 60 and 86400 seconds.",
+      "credential_invalid": "The credential reference must start with a lowercase letter and use only lowercase letters, digits and hyphens, at most 32 characters.",
+      "id_invalid": "Must be 32 lowercase hexadecimal characters.",
+      "record_invalid": "The record name must already be lowercase and a valid domain.",
+      "content_invalid": "The record content must be a canonical address of the record type's family."
+    },
+    "review": {
+      "createTitle": "Create this record?",
+      "editTitle": "Change {name}?",
+      "enableTitle": "Enable {name}?",
+      "disableTitle": "Disable {name}?"
+    },
+    "change": {
+      "name": "Name",
+      "provider": "Provider",
+      "endpoint": "Provider address",
+      "domain": "Domain",
+      "address": "Record content",
+      "ttl": "TTL",
+      "enabled": "Enabled",
+      "credentialRef": "Credential reference",
+      "recordName": "Record name",
+      "content": "Record content",
+      "on": "On",
+      "off": "Off"
+    },
+    "result": {
+      "applied": "Applied.",
+      "failed": "It was not applied.",
+      "unknown": "The outcome is not known. Check the current state in the list before trying again."
+    },
+    "edit": "Edit",
+    "switch": "Enable {name}",
+    "column": {
+      "name": "Name",
+      "provider": "Provider",
+      "points": "Points at",
+      "address": "Record content",
+      "status": "Status",
+      "enabled": "Enabled",
+      "actions": "Actions"
+    }
   }
 }

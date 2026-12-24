@@ -22,6 +22,15 @@
     "plan_expired": "這次確認已經失效，請重新提交。",
     "unavailable": "大喜暫時不能儲存設定，請稍後重試。",
     "outcome_unknown": "上一次提交的結果還不知道。請先重新整理，核對目前狀態，再決定是否重試。",
-    "target_unreachable": "目標連不上。請先啟動目標連接埠上的服務，再啟用。"
+    "target_unreachable": "目標連不上。請先啟動目標連接埠上的服務，再啟用。",
+    "ddns_invalid": "這條 DNS 記錄的設定不符合要求，請檢查各欄位。",
+    "ddns_limit": "DNS 記錄數量已達上限。",
+    "ddns_disabled": "這條記錄已停用，先啟用再同步。",
+    "ddns_unavailable": "找不到這條 DNS 記錄。",
+    "ddns_reconcile_required": "上次同步的結果還不知道。請先核對，再同步。",
+    "cloudflare_dns_invalid": "Cloudflare 記錄的設定不符合要求。",
+    "cloudflare_dns_target_conflict": "另一條記錄已指向同一個 Cloudflare 記錄。",
+    "auto_check_unavailable": "定時核對暫時不可用。",
+    "auto_check_busy": "定時核對正忙，請稍後再試。"
   }
 }

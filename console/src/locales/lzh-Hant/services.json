@@ -22,6 +22,15 @@
     "plan_expired": "此確認已失效，請復呈之。",
     "unavailable": "大喜暫不能存其設，請稍後復試。",
     "outcome_unknown": "前所呈者，後果未知。請先復閱，察其今狀，而後決其復試與否。",
-    "target_unreachable": "標埠不通。請先起標埠上之服務，而後啟之。"
+    "target_unreachable": "標埠不通。請先起標埠上之服務，而後啟之。",
+    "ddns_invalid": "此 DNS 之錄未合於法，請察其項。",
+    "ddns_limit": "DNS 之錄已盈。",
+    "ddns_disabled": "此錄已廢，先啟而後同步。",
+    "ddns_unavailable": "未得此 DNS 之錄。",
+    "ddns_reconcile_required": "前同步之果未可知。請先核，而後同步。",
+    "cloudflare_dns_invalid": "Cloudflare 之錄未合於法。",
+    "cloudflare_dns_target_conflict": "他錄已指同一 Cloudflare 之錄。",
+    "auto_check_unavailable": "屆時核對暫不可用。",
+    "auto_check_busy": "屆時核對方忙，請稍後復試。"
   }
 }

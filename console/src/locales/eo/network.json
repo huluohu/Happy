@@ -84,5 +84,132 @@
       "failed": "Ĝi ne estis aplikita.",
       "unknown": "La rezulto ne estas konata. Kontrolu la nunan staton en la listo antaŭ ol reprovi."
     }
+  },
+  "ddns": {
+    "title": "DDNS",
+    "description": "Teni nomon montranta ĉi tien: la loka testa provizanto, aŭ Cloudflare-registro.",
+    "add": "Nova registro",
+    "readonly": "Vi povas nur rigardi DNS-registrojn; krei kaj ŝanĝi ilin bezonas administranton.",
+    "empty": "Ankoraŭ neniu DNS-registro.",
+    "provider": {
+      "fixture": "Loka testo",
+      "cloudflare": "Cloudflare"
+    },
+    "createTitle": "Nova DNS-registro",
+    "editTitle": "Redakti {name}",
+    "editorDescription": "La registro apartenas al ĉi tiu instanco; ŝaltite ĝi mem tenas la nomon montrantan ĉi tien.",
+    "fixtureNote": "La loka testa provizanto ne estas vera DNS: ĝi estas HTTP-servo, kiun vi mem lanĉas, por ekzerci sinkronigon kaj relegon.",
+    "cloudflareNote": "La akenca referenco nomas Cloudflare-API-akreditojn importitajn sur ĉi tiu maŝino; nur la identeco de la registro estas konservata ĉi tie, neniam sekreto.",
+    "sync": {
+      "now": "Sinkronigi nun",
+      "title": "Sinkronigi {name}?",
+      "body": "Sendas la enhavon de la registro al via propra testa provizanto, unu fojon.",
+      "record": "La registro {domain} sinkroniĝos laŭ la nuna agordo.",
+      "confirm": "Sinkronigi",
+      "done": "Sinkronigita. Vi povas kontroli kion la provizanto reale havas.",
+      "verified": "Kontrolita: la registro de la provizanto kongruas kun la agordo.",
+      "verifyFailed": "La kontrolo ne trapasis: la registro de la provizanto diferas de la agordo.",
+      "verifyUnknown": "La rezulto de la kontrolo ne estas konata. Reprovu poste.",
+      "unknown": "La rezulto de la sinkronigo ne estas konata. Kontrolu la registron de la provizanto antaŭ ol reprovi.",
+      "failed": "La sinkronigo ne finis.",
+      "verify": "Kontroli"
+    },
+    "cloudflare": {
+      "now": "Ĝisdatigi nun",
+      "title": "Ĝisdatigi {name}?",
+      "body": "Legas unufoje la nunan enhavon de la registro ĉe Cloudflare, kaj poste decidas ĉu ŝanĝi ĝin.",
+      "readAt": "La nuna enhavo de {name}:",
+      "noOp": "La registro jam estas {address}; nenio ŝanĝiendas.",
+      "confirm": "Ĝisdatigi",
+      "updated": "Ĝisdatigita; Cloudflare nun havas {address}.",
+      "mismatch": "Post la ĝisdatigo la registro legas {address}, kio diferas de la celo. Kontrolu ĝin antaŭ ol reprovi.",
+      "unknown": "La rezulto de la ĝisdatigo ne estas konata. Kontrolu la registron ĉe Cloudflare poste; ne reprovu blinde."
+    },
+    "check": {
+      "open": "Planita kontrolo",
+      "title": "Planita kontrolo por {name}",
+      "explain": "Je la interkonsentita tempo planita kontrolo legas DNS unufoje kaj notas kion ĝi vidis; ĝi validas nur por Cloudflare-registroj kaj neniam ŝanĝas la registron.",
+      "state": "Stato",
+      "state_scheduled": "Planita",
+      "state_checking": "Kontrolata",
+      "state_idle": "Ne planita",
+      "state_failed": "La lasta kontrolo malsukcesis",
+      "due": "Sekva kontrolo: {time}",
+      "completed": "La lasta kontrolo ({time}) vidis",
+      "offer": "Ĝi kontrolos la registron {record} ({type}) je {time} (UTC).",
+      "enable": "Ŝalti",
+      "discard": "Forĵeti",
+      "cancel": "Nuligi la planon"
+    },
+    "field": {
+      "provider": "Provizanto",
+      "name": "Nomo",
+      "endpoint": "Adreso de la provizanto",
+      "endpointHost": "Adreso de la provizanto",
+      "endpointPort": "Pordo",
+      "domain": "Domajno",
+      "address": "Enhavo de la registro",
+      "ipv4": "IPv4-adreso",
+      "ipv6": "IPv6-adreso",
+      "ttl": "TTL (s)",
+      "credentialRef": "Akenca referenco",
+      "recordIDs": "Identeco de la registro",
+      "zoneId": "Zone ID",
+      "recordId": "Record ID",
+      "recordName": "Registronomo",
+      "recordType": "Registrotipo",
+      "content": "Enhavo",
+      "enabled": "Ŝaltita"
+    },
+    "problem": {
+      "name_invalid": "La nomo devas komenci per litero aŭ cifero, uzi nur literojn, ciferojn, substrekojn kaj streketojn, kaj havi maksimume 48 signojn.",
+      "name_taken": "Servo kun ĉi tiu nomo jam ekzistas.",
+      "port_invalid": "La pordo devas esti inter 1024 kaj 65535.",
+      "management_target": "La adreso de la provizanto ne povas esti la administra adreso mem.",
+      "domain_invalid": "La domajno devas havi almenaŭ du partojn de minusklejaj literoj, ciferoj kaj streketoj.",
+      "address_required": "Plenigu almenaŭ unu el IPv4 kaj IPv6.",
+      "address_invalid": "La adreso estas misformita; uzu la kanonan skribon.",
+      "ttl_invalid": "La TTL devas esti inter 60 kaj 86400 sekundoj.",
+      "credential_invalid": "La akenca referenco devas komenci per minuskla litero kaj uzi nur minusklejn literojn, ciferojn kaj streketojn, maksimume 32 signojn.",
+      "id_invalid": "Devas esti 32 minuskle deksesumaj signoj.",
+      "record_invalid": "La registronomo devas jam esti minuskle kaj esti valida domajno.",
+      "content_invalid": "La enhavo devas esti kanona adreso de la familia de la registrotipo."
+    },
+    "review": {
+      "createTitle": "Krei ĉi tiun registron?",
+      "editTitle": "Ŝanĝi {name}?",
+      "enableTitle": "Ŝalti {name}?",
+      "disableTitle": "Malŝalti {name}?"
+    },
+    "change": {
+      "name": "Nomo",
+      "provider": "Provizanto",
+      "endpoint": "Adreso de la provizanto",
+      "domain": "Domajno",
+      "address": "Enhavo",
+      "ttl": "TTL",
+      "enabled": "Ŝaltita",
+      "credentialRef": "Akenca referenco",
+      "recordName": "Registronomo",
+      "content": "Enhavo",
+      "on": "Ŝaltita",
+      "off": "Malŝaltita"
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "failed": "Ĝi ne estis aplikita.",
+      "unknown": "La rezulto ne estas konata. Kontrolu la nunan staton en la listo antaŭ ol reprovi."
+    },
+    "edit": "Redakti",
+    "switch": "Ŝalti {name}",
+    "column": {
+      "name": "Nomo",
+      "provider": "Provizanto",
+      "points": "Montras al",
+      "address": "Enhavo",
+      "status": "Stato",
+      "enabled": "Ŝaltita",
+      "actions": "Agoj"
+    }
   }
 }

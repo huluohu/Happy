@@ -64,6 +64,17 @@
 
 `/network/ddns`。两类记录：`fixture-v1` 的测试提供方与 `cloudflare-v1` 的 Cloudflare DNS（凭据引用、区域、记录）；「立即更新」走 `/api/ddns/cloudflare/{descriptor,preview,execute,receipt,read-current}`（`execute` 的 `confirm` 是计划 ID，返回 202）；只读巡检走 `/api/ddns/read-check/*`。
 
+### Task 3: DDNS 页
+
+`/network/ddns`。两类记录：`fixture-v1` 的测试提供方与 `cloudflare-v1` 的 Cloudflare DNS（凭据引用、区域、记录）；「立即更新」走 `/api/ddns/cloudflare/{descriptor,preview,execute,receipt,read-current}`（`execute` 的 `confirm` 是计划 ID，返回 202）；只读巡检走 `/api/ddns/read-check/*`。
+
+**实现说明（2026-12-24，已完成）**：
+- 列表列出两类记录（提供方、指向、记录内容、状态、开关）；`parseRecord` 严格解析（provider、recordType 只认已知值），表单校验镜像服务端规则（fixture 的端点/域名/双族地址/TTL、Cloudflare 的凭据引用/32 位十六进制 ID/小写记录名/同族规范地址）；payload 按 ddns 的「恰好形状」规则只带这四个键。
+- 「立即同步」：`/api/ddns/fixture-preview` → 确认对话框（一次性发送的说明）→ 通用 execute → 成功后提示可核对，核对走 `/api/ddns/verify-fixture`；「立即更新」：`preview {readConsent:true}` → 无改动（noOp）时按钮禁用，有改动显示前→后 → `execute {confirm: planId}`（丢答复时用同一 key 取回执，不重发）→ `read-current` 显示读回内容与是否与目标一致。
+- 定时核对只对 Cloudflare 记录显示——`PrepareDDNSCheck` 需要 Cloudflare 凭据做真实 DNS 读，fixture 记录永远 `auto_check_unavailable`（真实浏览器核对发现，按钮原先对两类记录都显示）。
+- 手机宽度的指向/记录内容两列收起，路由移到名称下方——与转发页同一修法（首轮 390 宽度把端点挤成竖排字符）。
+- 测试：模型 8 个 + 页面 6 个；真实浏览器 + 本地 fixture 提供方（实现 happy-ddns-fixture-v1 协议的最小 HTTP 服务，见 `.cache/tmp/happy-ddns-fixture.py`）验证：建号 → 建记录 → 同步（提供方日志 hello/apply/receipts/records 全见到）→ 核对「一致」；390 宽度核对。
+
 ### Task 4: STUN 页
 
 `/network/stun`。`stun` 服务的配置（服务器、传输、超时、尝试次数）与「探测」：`/api/stun/probe-{preview,execute,result,cancel}`；结果里的映射地址是总览页公网地址的来源。

@@ -50,6 +50,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "shell.nav.overview" },
       },
       {
+        path: "network/ddns",
+        name: "ddns",
+        component: () => import("../features/network/DdnsPage.vue"),
+        meta: { title: "network.ddns.title" },
+      },
+      {
         path: "network/forwarding",
         name: "forwarding",
         component: () => import("../features/network/ForwardingPage.vue"),

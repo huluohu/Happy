@@ -22,6 +22,15 @@
     "plan_expired": "Ĉi tiu konfirmo eksvalidiĝis. Sendu la ŝanĝon denove.",
     "unavailable": "Happy ne povas konservi agordon nun. Reprovu poste.",
     "outcome_unknown": "La rezulto de la lasta sendo ne estas konata. Refreŝigu, kontrolu la nunan staton, kaj poste decidiu ĉu reprovi.",
-    "target_unreachable": "La celo ne estas atingebla. Unu lanĉu la servon ĉe la cela pordo, poste ŝaltu."
+    "target_unreachable": "La celo ne estas atingebla. Unu lanĉu la servon ĉe la cela pordo, poste ŝaltu.",
+    "ddns_invalid": "La agordo de ĉi tiu DNS-registro ne estas akceptebla. Kontrolu la kampojn.",
+    "ddns_limit": "La instanco atingis sian nombron da DNS-registroj.",
+    "ddns_disabled": "Ĉi tiu registro estas malŝaltita; ŝaltu ĝin antaŭ ol sinkronigi.",
+    "ddns_unavailable": "Ĉi tiu DNS-registro ne estas trovebla.",
+    "ddns_reconcile_required": "La rezulto de la lasta sinkronigo ne estas konata. Kontrolu ĝin antaŭ ol resinkronigi.",
+    "cloudflare_dns_invalid": "La agordo de la Cloudflare-registro ne estas akceptebla.",
+    "cloudflare_dns_target_conflict": "Alia registro jam montras al la saman Cloudflare-registron.",
+    "auto_check_unavailable": "La planita kontrolo ne disponeblas nun.",
+    "auto_check_busy": "La planita kontrolo estas okupata. Reprovu poste."
   }
 }

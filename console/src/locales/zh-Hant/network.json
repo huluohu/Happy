@@ -84,5 +84,132 @@
       "failed": "沒有套用成功。",
       "unknown": "結果還不知道。請核對列表裡的目前狀態，再決定是否重試。"
     }
+  },
+  "ddns": {
+    "title": "DDNS",
+    "description": "讓一個網域名稱始終指向這裡的位址：本地測試提供方或 Cloudflare 記錄。",
+    "add": "新建記錄",
+    "readonly": "你只能查看 DNS 記錄；新建與修改需要管理員。",
+    "empty": "還沒有 DNS 記錄。",
+    "provider": {
+      "fixture": "本地測試",
+      "cloudflare": "Cloudflare"
+    },
+    "createTitle": "新建 DNS 記錄",
+    "editTitle": "編輯 {name}",
+    "editorDescription": "記錄屬於這個實例；啟用後由它自己保持網域指向。",
+    "fixtureNote": "本地測試提供方不是真實 DNS：它是一個你自己啟動的 HTTP 服務，用於演練同步與核對。",
+    "cloudflareNote": "憑據參照指向在本機已匯入的 Cloudflare API 憑據；這裡只保存記錄標識，不保存金鑰。",
+    "sync": {
+      "now": "立即同步",
+      "title": "同步 {name}？",
+      "body": "把記錄內容傳給你自己的測試提供方，一次。",
+      "record": "記錄 {domain} 將按目前設定同步。",
+      "confirm": "同步",
+      "done": "已同步。可核對提供方實際記錄的內容。",
+      "verified": "已核對：提供方的記錄與設定一致。",
+      "verifyFailed": "核對沒有通過：提供方的記錄與設定不一致。",
+      "verifyUnknown": "核對的結果還不知道，請稍後重試。",
+      "unknown": "同步的結果還不知道。請先核對提供方記錄，再決定是否重試。",
+      "failed": "同步沒有完成。",
+      "verify": "核對"
+    },
+    "cloudflare": {
+      "now": "立即更新",
+      "title": "更新 {name}？",
+      "body": "先讀取 Cloudflare 上的目前記錄（一次讀），再決定是否改。",
+      "readAt": "記錄 {name} 的目前內容：",
+      "noOp": "記錄已是 {address}，不需要改。",
+      "confirm": "更新",
+      "updated": "已更新，Cloudflare 上的記錄是 {address}。",
+      "mismatch": "更新後讀回的內容是 {address}，與目標不一致。請核對後再試。",
+      "unknown": "更新的結果還不知道。請稍後核對 Cloudflare 上的記錄，不要盲目重試。"
+    },
+    "check": {
+      "open": "定時核對",
+      "title": "{name} 的定時核對",
+      "explain": "定時核對會在約定時間讀一次 DNS，把看到的記下來；只用於 Cloudflare 記錄，不改記錄。",
+      "state": "狀態",
+      "state_scheduled": "已排定",
+      "state_checking": "核對中",
+      "state_idle": "未排定",
+      "state_failed": "上次核對失敗",
+      "due": "下次核對：{time}",
+      "completed": "上次核對（{time}）看到",
+      "offer": "將核對記錄 {record}（{type}），時間 {time}（UTC）。",
+      "enable": "啟用",
+      "discard": "放棄",
+      "cancel": "取消排定"
+    },
+    "field": {
+      "provider": "提供方",
+      "name": "名稱",
+      "endpoint": "提供方位址",
+      "endpointHost": "提供方位址",
+      "endpointPort": "連接埠",
+      "domain": "網域名稱",
+      "address": "記錄內容",
+      "ipv4": "IPv4 位址",
+      "ipv6": "IPv6 位址",
+      "ttl": "TTL（秒）",
+      "credentialRef": "憑據參照",
+      "recordIDs": "記錄標識",
+      "zoneId": "Zone ID",
+      "recordId": "Record ID",
+      "recordName": "記錄名",
+      "recordType": "記錄類型",
+      "content": "記錄內容",
+      "enabled": "啟用"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線與連字號，最長 48 個字元。",
+      "name_taken": "已有同名的服務。",
+      "port_invalid": "連接埠須在 1024–65535 之間。",
+      "management_target": "提供方位址不能是管理入口本身。",
+      "domain_invalid": "網域名稱須是不少於兩段的小寫字母、數字與連字號。",
+      "address_required": "IPv4 與 IPv6 至少填一個。",
+      "address_invalid": "位址格式不對，須用規範寫法。",
+      "ttl_invalid": "TTL 須在 60–86400 秒之間。",
+      "credential_invalid": "憑據參照須以小寫字母開頭，只能用小寫字母、數字與連字號，最長 32 個字元。",
+      "id_invalid": "須是 32 位小寫十六進位。",
+      "record_invalid": "記錄名須是已是小寫的合法網域。",
+      "content_invalid": "記錄內容須與記錄類型同族的規範位址。"
+    },
+    "review": {
+      "createTitle": "新建這條記錄？",
+      "editTitle": "修改 {name}？",
+      "enableTitle": "啟用 {name}？",
+      "disableTitle": "停用 {name}？"
+    },
+    "change": {
+      "name": "名稱",
+      "provider": "提供方",
+      "endpoint": "提供方位址",
+      "domain": "網域名稱",
+      "address": "記錄內容",
+      "ttl": "TTL",
+      "enabled": "啟用",
+      "credentialRef": "憑據參照",
+      "recordName": "記錄名",
+      "content": "記錄內容",
+      "on": "開",
+      "off": "關"
+    },
+    "result": {
+      "applied": "已套用。",
+      "failed": "沒有套用成功。",
+      "unknown": "結果還不知道。請核對列表裡的目前狀態，再決定是否重試。"
+    },
+    "edit": "編輯",
+    "switch": "啟用 {name}",
+    "column": {
+      "name": "名稱",
+      "provider": "提供方",
+      "points": "指向",
+      "address": "記錄內容",
+      "status": "狀態",
+      "enabled": "啟用",
+      "actions": "操作"
+    }
   }
 }
