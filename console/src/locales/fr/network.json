@@ -377,5 +377,201 @@
       "unavailable": "Le composant de tunnel est indisponible pour le moment. Réessayez plus tard.",
       "invalid": "Cette configuration n’est pas acceptable. Vérifiez les champs."
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "Les rôles de cette machine dans un réseau frp : le relais, le connecteur, le visiteur, la paire nommée, le STCP géré et les connecteurs TCP ordinaires.",
+    "readonly": "La gestion FRP est réservée aux administrateurs.",
+    "httpsRequired": "La gestion FRP n'est ouverte qu'en HTTPS.",
+    "peer": {
+      "title": "Cette machine",
+      "native": "Superviseur local {mode}",
+      "absent": "Pas encore d'état du pair."
+    },
+    "role": {
+      "relay": "Relais",
+      "relaySecondary": "Relais B",
+      "connector": "Connecteur",
+      "connectorSecondary": "Connecteur B",
+      "visitor": "Visiteur",
+      "visitorSecondary": "Visiteur B"
+    },
+    "roles": {
+      "title": "Rôles",
+      "absent": "Cette instance n'a pas ce rôle configuré.",
+      "unavailable": "Indisponible pour l'instant.",
+      "configure": "Configurer",
+      "start": "Démarrer",
+      "stop": "Arrêter",
+      "revoke": "Révoquer",
+      "clear": "Effacer",
+      "editorTitle": "Configurer {role}",
+      "editorDescription": "Enregistrer laisse le rôle où il est ; seul le démarrage le met au travail."
+    },
+    "column": {
+      "role": "Rôle",
+      "endpoint": "Points d'accès",
+      "state": "État",
+      "actions": "Actions",
+      "slot": "Emplacement",
+      "host": "Hôte",
+      "name": "Nom",
+      "route": "Paires de ports"
+    },
+    "profile": {
+      "relayIP": "Adresse du relais",
+      "relayPort": "Port du relais",
+      "visitorPort": "Port visiteur",
+      "visitorPortHint": "Où le visiteur écoute sur 127.0.0.1.",
+      "targetPort": "Port cible",
+      "targetPortHint": "Où le connecteur envoie le trafic, sur 127.0.0.1.",
+      "ca": "Certificat CA",
+      "certificate": "Certificat",
+      "privateKey": "Clé privée",
+      "token": "Jeton",
+      "visitorSecret": "Secret visiteur",
+      "serviceName": "Nom de service partagé",
+      "probeSHA256": "Empreinte de sonde (SHA-256)"
+    },
+    "problem": {
+      "required": "Ce champ est requis.",
+      "port": "Le port doit être entre 1024 et 65535.",
+      "id": "L'ID de service commence par une minuscule et ne garde que minuscules, chiffres et tirets, 24 caractères au plus."
+    },
+    "confirm": {
+      "startTitle": "Démarrer {role} ?",
+      "startBody": "Il travaillera avec les identifiants enregistrés.",
+      "stopTitle": "Arrêter {role} ?",
+      "stopBody": "Les connexions en cours seront coupées.",
+      "clearTitle": "Effacer la configuration de {role} ?",
+      "clearBody": "Les identifiants enregistrés sont supprimés ; la prochaine utilisation repart d'un formulaire vide.",
+      "revokeTitle": "Révoquer {role} ?",
+      "revokeBody": "Le jeton et les deux secrets de service sont retirés avec lui ; le rôle revient à non configuré."
+    },
+    "result": {
+      "saved": "La configuration de {role} est enregistrée.",
+      "start": "{role} démarre.",
+      "stop": "{role} s'est arrêté.",
+      "clear": "La configuration de {role} est effacée.",
+      "revoke": "{role} est révoqué.",
+      "stopMismatch": "Le reçu de l'arrêt ne correspond pas à la demande ; rafraîchissez et vérifiez l'état réel.",
+      "namedRetired": "{host} est retiré, ses identifiants avec lui.",
+      "namedStarted": "L'emplacement {slot} démarre."
+    },
+    "named": {
+      "title": "Paire nommée",
+      "absent": "Cette instance n'a pas de paire nommée configurée.",
+      "retire": "Retirer",
+      "retireTitle": "Retirer cet emplacement ?",
+      "retireBody": "Le retrait ne vise que l'emplacement ci-dessous ; l'autre continue.",
+      "retireSlot": "Retiré",
+      "retireKeep": "Conservé"
+    },
+    "stcp": {
+      "title": "STCP géré",
+      "absent": "Cette instance n'a pas de STCP géré configuré.",
+      "enroll": "Inscrire",
+      "retire": "Retirer",
+      "prepareHint": "Première préparation : nommez les deux services, puis l'adresse et le port cibles.",
+      "first": "Nom du premier service",
+      "second": "Nom du second service",
+      "target": "Adresse cible",
+      "port": "Port",
+      "prepare": "Préparer",
+      "confirm": {
+        "enroll": "La paire de services sera créée et inscrite.",
+        "start": "L'écoute STCP gérée démarrera.",
+        "retire": "L'un des deux services sera retiré ; le relais continue.",
+        "prepare": "La paire sera préparée avec les noms et la cible venant d'être donnés."
+      },
+      "confirmTitle": {
+        "enroll": "Inscrire le STCP géré ?",
+        "start": "Démarrer le STCP géré ?",
+        "retire": "Retirer le STCP géré ?"
+      },
+      "done": {
+        "enroll": "Le STCP géré est inscrit.",
+        "start": "Le STCP géré démarre.",
+        "retire": "Le STCP géré est retiré."
+      }
+    },
+    "ordinary": {
+      "title": "Connecteurs TCP ordinaires",
+      "empty": "Pas encore de connecteur TCP ordinaire.",
+      "reviewTitle": {
+        "start": "Démarrer {id} ?",
+        "stop": "Arrêter {id} ?"
+      },
+      "reviewBody": {
+        "start": "Il se connectera au relais par la paire de ports approuvée.",
+        "stop": "Il cessera de se connecter ; la paire de ports sur le relais n'est plus disponible."
+      },
+      "done": {
+        "start": "{id} démarre.",
+        "stop": "{id} s'est arrêté."
+      }
+    },
+    "config": {
+      "title": {
+        "add": "Nouveau connecteur",
+        "edit": "Modifier le connecteur",
+        "remove": "Retirer le connecteur"
+      },
+      "add": "Nouveau",
+      "remove": "Retirer",
+      "busy": "Un connecteur en cours doit s'arrêter avant de changer.",
+      "blocked": "Le registre est indisponible pour l'instant.",
+      "id": "ID de service",
+      "idHint": "Commence par une minuscule, 24 caractères au plus.",
+      "label": "Nom",
+      "grant": "Paire de ports",
+      "grantChoose": "Choisir une paire de ports approuvée",
+      "done": {
+        "add": "Le connecteur est créé.",
+        "edit": "Le connecteur est enregistré.",
+        "remove": "Le connecteur est retiré."
+      }
+    },
+    "error": {
+      "forbidden": "La gestion FRP est réservée aux administrateurs en HTTPS.",
+      "invalid": "La forme de la demande n'est pas bonne ; rafraîchissez et réessayez.",
+      "conflict": "L'état a changé ; rafraîchissez et réessayez.",
+      "unconfigured": "Cette instance n'a pas ce rôle configuré.",
+      "active": "Le rôle travaille ; arrêtez-le avant de le changer.",
+      "port_in_use": "Un autre rôle tient déjà cette adresse et ce port.",
+      "storage_failed": "Cette machine ne peut pas stocker ce profil.",
+      "retired_key": "Ces identifiants sont retirés et ne peuvent plus servir.",
+      "retirement_limit": "Le registre des retraits est proche de sa limite ; nettoyez-le d'abord.",
+      "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
+      "control_refused": "Le contrôle géré a refusé ; rafraîchissez et réessayez.",
+      "named_refused": "La paire nommée a refusé ; rafraîchissez et réessayez.",
+      "config_unavailable": "Cette instance ne peut pas approuver des connecteurs en ligne.",
+      "native_absent": "Le superviseur local n'est pas activé."
+    },
+    "state": {
+      "starting": "Démarre",
+      "running": "En marche",
+      "stopping": "S'arrête",
+      "stopped": "Arrêté",
+      "revoked": "Révoqué",
+      "failed": "En échec",
+      "unconfigured": "Non configuré",
+      "retired": "Retiré",
+      "unavailable": "Indisponible",
+      "probe-match": "Joignable",
+      "probe-failed": "Injoignable",
+      "unknown": "Inconnu",
+      "new": "À inscrire",
+      "enrolled": "Inscrit",
+      "resume": "Reprenable",
+      "bound": "En marche",
+      "unconfirmed": "Non confirmé",
+      "recorded": "Consigné",
+      "preview": "En aperçu",
+      "prepare": "À préparer",
+      "review": "Non confirmé",
+      "prepared": "Préparé",
+      "refused": "Refusé"
+    }
   }
 }

@@ -377,5 +377,201 @@
       "unavailable": "隧道之件暫不可用，請稍後復試。",
       "invalid": "此設未合於法，請察其項。"
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "本機於 frp 網之諸職：中繼、連接、存取、命名埠對、託管 STCP 與尋常 TCP。",
+    "readonly": "FRP 之掌，惟管理員得問。",
+    "httpsRequired": "FRP 之管理諸門，惟 HTTPS 開之。",
+    "peer": {
+      "title": "本機之況",
+      "native": "本機之守 {mode}",
+      "absent": "未有本機之況。"
+    },
+    "role": {
+      "relay": "中繼",
+      "relaySecondary": "中繼之乙",
+      "connector": "連接",
+      "connectorSecondary": "連接之乙",
+      "visitor": "存取",
+      "visitorSecondary": "存取之乙"
+    },
+    "roles": {
+      "title": "接入諸職",
+      "absent": "此機未有此接入。",
+      "unavailable": "暫不可得。",
+      "configure": "配置",
+      "start": "啟",
+      "stop": "止",
+      "revoke": "廢",
+      "clear": "削",
+      "editorTitle": "配置{role}",
+      "editorDescription": "存之而服不動；啟之方行。"
+    },
+    "column": {
+      "role": "職",
+      "endpoint": "端",
+      "state": "況",
+      "actions": "行",
+      "slot": "槽",
+      "host": "機",
+      "name": "名",
+      "route": "埠對"
+    },
+    "profile": {
+      "relayIP": "中繼之址",
+      "relayPort": "中繼之埠",
+      "visitorPort": "存取之埠",
+      "visitorPortHint": "存取聽於 127.0.0.1 之埠。",
+      "targetPort": "標的之埠",
+      "targetPortHint": "連接送流於 127.0.0.1 之此埠。",
+      "ca": "CA 之證",
+      "certificate": "證",
+      "privateKey": "密鑰",
+      "token": "信物",
+      "visitorSecret": "存取之密",
+      "serviceName": "共用服務之名",
+      "probeSHA256": "探之紋（SHA-256）"
+    },
+    "problem": {
+      "required": "此項必填。",
+      "port": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "id": "服務之號當以小寫字母為首，至長二十四字。"
+    },
+    "confirm": {
+      "startTitle": "啟{role}乎？",
+      "startBody": "將按所存之憑而行。",
+      "stopTitle": "止{role}乎？",
+      "stopBody": "所連將斷。",
+      "clearTitle": "削{role}之配置乎？",
+      "clearBody": "所存之憑將去；再用須重書。",
+      "revokeTitle": "廢{role}乎？",
+      "revokeBody": "信物與兩端之密並廢，職歸未配置。"
+    },
+    "result": {
+      "saved": "{role}之配置已存。",
+      "start": "{role}已啟。",
+      "stop": "{role}已止。",
+      "clear": "{role}之配置已削。",
+      "revoke": "{role}已廢。",
+      "stopMismatch": "止之回執不應其請；請復閱其況。",
+      "namedRetired": "{host} 已廢，其憑並廢。",
+      "namedStarted": "槽 {slot} 已啟。"
+    },
+    "named": {
+      "title": "命名埠對",
+      "absent": "此機未有命名埠對。",
+      "retire": "廢之",
+      "retireTitle": "廢此槽乎？",
+      "retireBody": "廢止及於此槽；彼槽仍行。",
+      "retireSlot": "所廢",
+      "retireKeep": "所留"
+    },
+    "stcp": {
+      "title": "託管 STCP",
+      "absent": "此機未有託管 STCP。",
+      "enroll": "登之",
+      "retire": "廢之",
+      "prepareHint": "初備：名其二服，指其標的與埠。",
+      "first": "第一服之名",
+      "second": "第二服之名",
+      "target": "標的之址",
+      "port": "埠",
+      "prepare": "備之",
+      "confirm": {
+        "enroll": "將生本機之服對而登之。",
+        "start": "將啟託管之聽。",
+        "retire": "將廢其一；中繼仍行。",
+        "prepare": "將如其名與標的備之。"
+      },
+      "confirmTitle": {
+        "enroll": "登託管 STCP 乎？",
+        "start": "啟託管 STCP 乎？",
+        "retire": "廢託管 STCP 乎？"
+      },
+      "done": {
+        "enroll": "託管 STCP 已登。",
+        "start": "託管 STCP 已啟。",
+        "retire": "託管 STCP 已廢。"
+      }
+    },
+    "ordinary": {
+      "title": "尋常 TCP 連接",
+      "empty": "未有尋常 TCP 連接。",
+      "reviewTitle": {
+        "start": "啟 {id} 乎？",
+        "stop": "止 {id} 乎？"
+      },
+      "reviewBody": {
+        "start": "將按所核之埠對連於中繼。",
+        "stop": "將止其連；中繼上此埠對不可復用。"
+      },
+      "done": {
+        "start": "{id} 已啟。",
+        "stop": "{id} 已止。"
+      }
+    },
+    "config": {
+      "title": {
+        "add": "新立連接",
+        "edit": "纂連接",
+        "remove": "去連接"
+      },
+      "add": "新立",
+      "remove": "去之",
+      "busy": "行之者，先止方可改。",
+      "blocked": "核准之庫暫不可得。",
+      "id": "服務之號",
+      "idHint": "小寫字母為首，至長二十四字。",
+      "label": "名",
+      "grant": "埠對",
+      "grantChoose": "擇一已核之埠對",
+      "done": {
+        "add": "連接已立。",
+        "edit": "連接已存。",
+        "remove": "連接已去。"
+      }
+    },
+    "error": {
+      "forbidden": "FRP 之掌，惟 HTTPS 下之管理員得問。",
+      "invalid": "所請之形不合；復試之。",
+      "conflict": "其況已變；復試之。",
+      "unconfigured": "此機未有此接入。",
+      "active": "其職方行，先止後改。",
+      "port_in_use": "他職已居此址此埠。",
+      "storage_failed": "本機不能藏此配置。",
+      "retired_key": "此憑已廢，不可復用。",
+      "retirement_limit": "廢錄近上限；先清之。",
+      "outcome_unknown": "果未知：復閱其況。",
+      "control_refused": "託管之掌卻之；復試之。",
+      "named_refused": "命名埠對卻之；復試之。",
+      "config_unavailable": "此機不能線上核准連接。",
+      "native_absent": "本機之守未啟。"
+    },
+    "state": {
+      "starting": "啟中",
+      "running": "行中",
+      "stopping": "止中",
+      "stopped": "已止",
+      "revoked": "已廢",
+      "failed": "有失",
+      "unconfigured": "未配置",
+      "retired": "已廢",
+      "unavailable": "不可得",
+      "probe-match": "可達",
+      "probe-failed": "不可達",
+      "unknown": "未知",
+      "new": "待登",
+      "enrolled": "已登",
+      "resume": "可復",
+      "bound": "行中",
+      "unconfirmed": "待認",
+      "recorded": "已錄",
+      "preview": "覽中",
+      "prepare": "待備",
+      "review": "待認",
+      "prepared": "已備",
+      "refused": "見卻"
+    }
   }
 }

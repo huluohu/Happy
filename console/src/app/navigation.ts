@@ -27,7 +27,7 @@ export const navigation: NavGroup[] = [
       { key: "forwarding", icon: "arrowLeftRight", to: { name: "forwarding" } },
       { key: "stun", icon: "radio", to: { name: "stun" } },
       { key: "cloudflare", icon: "cloud", to: { name: "cloudflare-tunnel" } },
-      { key: "frp", icon: "route" },
+      { key: "frp", icon: "route", to: { name: "frp" } },
     ],
   },
   {

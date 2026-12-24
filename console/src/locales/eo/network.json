@@ -377,5 +377,201 @@
       "unavailable": "La tunela komponanto ne disponeblas nun. Reprovu poste.",
       "invalid": "Ĉi tiu agordo ne estas akceptebla. Kontrolu la kampojn."
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "La roloj de ĉi tiu maŝino en frp-reto: la relajso, la konektilo, la vizitanto, la nomita paro, la prizorgata STCP kaj la ordinaraj TCP-konektiloj.",
+    "readonly": "FRP-mastrumado estas nur por administrantoj.",
+    "httpsRequired": "La FRP-mastruma surfaco malfermiĝas nur per HTTPS.",
+    "peer": {
+      "title": "Ĉi tiu maŝino",
+      "native": "Loka kontrolanto {mode}",
+      "absent": "Ankoraŭ ne stato de la samulo."
+    },
+    "role": {
+      "relay": "Relajso",
+      "relaySecondary": "Relajso B",
+      "connector": "Konektilo",
+      "connectorSecondary": "Konektilo B",
+      "visitor": "Vizitanto",
+      "visitorSecondary": "Vizitanto B"
+    },
+    "roles": {
+      "title": "Roloj",
+      "absent": "Ĉi tiu instalaĵo ne havas tian rolon konfiguritan.",
+      "unavailable": "Nuntempe nedisponebla.",
+      "configure": "Agordi",
+      "start": "Startigi",
+      "stop": "Haltigi",
+      "revoke": "Nuligi",
+      "clear": "Forviŝi",
+      "editorTitle": "Agordi {role}",
+      "editorDescription": "Konservado lasas la rolon kie ĝi estas; nur startigo metas ĝin labori."
+    },
+    "column": {
+      "role": "Rolo",
+      "endpoint": "Alirpunktoj",
+      "state": "Stato",
+      "actions": "Agoj",
+      "slot": "Fendo",
+      "host": "Gastiganto",
+      "name": "Nomo",
+      "route": "Portparoj"
+    },
+    "profile": {
+      "relayIP": "Relajsa adreso",
+      "relayPort": "Relajsa porto",
+      "visitorPort": "Vizitanta porto",
+      "visitorPortHint": "Kie la vizitanto aŭskultas sur 127.0.0.1.",
+      "targetPort": "Cela porto",
+      "targetPortHint": "Kie la konektilo sendas la trafon, sur 127.0.0.1.",
+      "ca": "CA-atesto",
+      "certificate": "Atesto",
+      "privateKey": "Privata ŝlosilo",
+      "token": "Ĵetono",
+      "visitorSecret": "Vizitanta sekreto",
+      "serviceName": "Kunhavigita servnomo",
+      "probeSHA256": "Sonda fingropremo (SHA-256)"
+    },
+    "problem": {
+      "required": "Ĉi tiu kampo devas esti plenigita.",
+      "port": "La porto devas esti inter 1024 kaj 65535.",
+      "id": "La servidentigilo komenciĝas per minusklelo kaj uzas nur minusklelojn, ciferojn kaj streketojn, ĝis 24 signoj."
+    },
+    "confirm": {
+      "startTitle": "Startigi {role}?",
+      "startBody": "Ĝi laboros per la konservitaj akreditaĵoj.",
+      "stopTitle": "Haltigi {role}?",
+      "stopBody": "Konektoj subvoje estos tranĉitaj.",
+      "clearTitle": "Forviŝi la profilon de {role}?",
+      "clearBody": "La konservitaj akreditaĵoj foriĝos; la sekva uzo komencos per malplena formularo.",
+      "revokeTitle": "Nuligi {role}?",
+      "revokeBody": "La ĵetono kaj ambaŭ servsekretoj retiriĝas kun ĝi; la rolo revenas al neagordita."
+    },
+    "result": {
+      "saved": "La profilo de {role} estas konservita.",
+      "start": "{role} startas.",
+      "stop": "{role} haltis.",
+      "clear": "La profilo de {role} estas forviŝita.",
+      "revoke": "{role} estas nuligita.",
+      "stopMismatch": "La ricevilo de la haltigo ne respondas al la ĵusa peto; refreŝigu kaj kontrolu la realan staton.",
+      "namedRetired": "{host} estas retirita, kun ĝiaj akreditaĵoj.",
+      "namedStarted": "La fendo {slot} startas."
+    },
+    "named": {
+      "title": "Nomita paro",
+      "absent": "Ĉi tiu instalaĵo ne havas nomitan paron konfiguritan.",
+      "retire": "Retiri",
+      "retireTitle": "Retiri ĉi tiun fendon?",
+      "retireBody": "La retiro tuŝas nur la fendon sube; la alia plu laboras.",
+      "retireSlot": "Retirata",
+      "retireKeep": "Konservata"
+    },
+    "stcp": {
+      "title": "Prizorgata STCP",
+      "absent": "Ĉi tiu instalaĵo ne havas prizorgatan STCP konfiguritan.",
+      "enroll": "Inskribi",
+      "retire": "Retiri",
+      "prepareHint": "Unua preparo: nomu la du servojn kaj nomu la celan adreson kaj porton.",
+      "first": "Nomo de la unua servo",
+      "second": "Nomo de la dua servo",
+      "target": "Cela adreso",
+      "port": "Porto",
+      "prepare": "Prepari",
+      "confirm": {
+        "enroll": "La servoparo kreiĝos kaj inskribiĝos.",
+        "start": "La aŭskulto de la prizorgata STCP startos.",
+        "retire": "Unu el la du servoj retiros; la relajso plu laboros.",
+        "prepare": "La paro prepariĝos per la ĵus donitaj nomoj kaj celo."
+      },
+      "confirmTitle": {
+        "enroll": "Inskribi la prizorgatan STCP?",
+        "start": "Startigi la prizorgatan STCP?",
+        "retire": "Retiri la prizorgatan STCP?"
+      },
+      "done": {
+        "enroll": "La prizorgata STCP estas enskribita.",
+        "start": "La prizorgata STCP startas.",
+        "retire": "La prizorgata STCP estas retirita."
+      }
+    },
+    "ordinary": {
+      "title": "Ordinaraj TCP-konektiloj",
+      "empty": "Ankoraŭ ne ordinaraj TCP-konektiloj.",
+      "reviewTitle": {
+        "start": "Startigi {id}?",
+        "stop": "Haltigi {id}?"
+      },
+      "reviewBody": {
+        "start": "Ĝi konektos al la relajso per la aprobita portoparo.",
+        "stop": "Ĝi ĉesos konekti; la portoparo sur la relajso ne plu disponeblas."
+      },
+      "done": {
+        "start": "{id} startas.",
+        "stop": "{id} haltis."
+      }
+    },
+    "config": {
+      "title": {
+        "add": "Nova konektilo",
+        "edit": "Redakti konektilon",
+        "remove": "Retiri konektilon"
+      },
+      "add": "Nova",
+      "remove": "Retiri",
+      "busy": "Kuranta konektilo devas halti antaŭ ol ĝi ŝanĝiĝas.",
+      "blocked": "La registro nuntempe nedisponeblas.",
+      "id": "Servidentigilo",
+      "idHint": "Komenciĝas per minusklelo, ĝis 24 signoj.",
+      "label": "Nomo",
+      "grant": "Portoparo",
+      "grantChoose": "Elekti aprobitan portoparon",
+      "done": {
+        "add": "La konektilo estas kreita.",
+        "edit": "La konektilo estas konservita.",
+        "remove": "La konektilo estas retirita."
+      }
+    },
+    "error": {
+      "forbidden": "FRP-mastrumado estas nur por administrantoj per HTTPS.",
+      "invalid": "La formo de la peto ne ĝustas; refreŝigu kaj reprovu.",
+      "conflict": "La stato ŝanĝiĝis; refreŝigu kaj reprovu.",
+      "unconfigured": "Ĉi tiu instalaĵo ne havas tian rolon konfiguritan.",
+      "active": "La rolo laboras; haltigu ĝin antaŭ ol ŝanĝi ĝin.",
+      "port_in_use": "Alia rolo jam tenas ĉi tiun adreson kaj porton.",
+      "storage_failed": "Ĉi tiu maŝino ne povas konservi la profilon.",
+      "retired_key": "Ĉi tiuj akreditaĵoj retiriĝis kaj ne plu uzeblas.",
+      "retirement_limit": "La retira registro proksimas sian limon; purigu ĝin unue.",
+      "outcome_unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton.",
+      "control_refused": "La prizorgata kontrolo rifuzis; refreŝigu kaj reprovu.",
+      "named_refused": "La nomita paro rifuzis; refreŝigu kaj reprovu.",
+      "config_unavailable": "Ĉi tiu instalaĵo ne povas aprobi konektilojn rete.",
+      "native_absent": "La loka kontrolanto ne estas enŝaltita."
+    },
+    "state": {
+      "starting": "Startanta",
+      "running": "Kuranta",
+      "stopping": "Haltanta",
+      "stopped": "Haltita",
+      "revoked": "Nuligita",
+      "failed": "Malsukcesa",
+      "unconfigured": "Neagordita",
+      "retired": "Retirita",
+      "unavailable": "Nedisponebla",
+      "probe-match": "Atingebla",
+      "probe-failed": "Neatingebla",
+      "unknown": "Nekonata",
+      "new": "Atendas enskribon",
+      "enrolled": "Enskribita",
+      "resume": "Reprenebla",
+      "bound": "Kuranta",
+      "unconfirmed": "Nekonfirmita",
+      "recorded": "Registrita",
+      "preview": "Antaŭrigardata",
+      "prepare": "Atendas preparon",
+      "review": "Nekonfirmita",
+      "prepared": "Preparita",
+      "refused": "Rifuzita"
+    }
   }
 }

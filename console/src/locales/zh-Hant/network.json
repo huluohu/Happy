@@ -377,5 +377,201 @@
       "unavailable": "隧道元件暫時不可用，請稍後重試。",
       "invalid": "這條設定不符合要求，請檢查各欄位。"
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "本機在 frp 網路裡的角色與接入：中繼、連接、存取、命名埠對、託管 STCP 與普通 TCP。",
+    "readonly": "FRP 的管理只對管理員開放。",
+    "httpsRequired": "FRP 的管理介面只在 HTTPS 下開放。",
+    "peer": {
+      "title": "本機狀態",
+      "native": "本機守護 {mode}",
+      "absent": "還沒有本機狀態。"
+    },
+    "role": {
+      "relay": "中繼端",
+      "relaySecondary": "中繼端 B",
+      "connector": "連接端",
+      "connectorSecondary": "連接端 B",
+      "visitor": "存取端",
+      "visitorSecondary": "存取端 B"
+    },
+    "roles": {
+      "title": "接入角色",
+      "absent": "這個實例沒有配置這類接入。",
+      "unavailable": "暫時不可用。",
+      "configure": "配置",
+      "start": "啟動",
+      "stop": "停止",
+      "revoke": "撤銷",
+      "clear": "清除",
+      "editorTitle": "配置{role}",
+      "editorDescription": "儲存後服務停在原地；啟動才會開始工作。"
+    },
+    "column": {
+      "role": "角色",
+      "endpoint": "端點",
+      "state": "狀態",
+      "actions": "操作",
+      "slot": "槽位",
+      "host": "主機",
+      "name": "名稱",
+      "route": "埠對"
+    },
+    "profile": {
+      "relayIP": "中繼位址",
+      "relayPort": "中繼埠",
+      "visitorPort": "存取埠",
+      "visitorPortHint": "存取端在 127.0.0.1 上監聽的埠。",
+      "targetPort": "目標埠",
+      "targetPortHint": "連接端把流量送到 127.0.0.1 的這個埠。",
+      "ca": "CA 憑證",
+      "certificate": "憑證",
+      "privateKey": "私鑰",
+      "token": "權杖",
+      "visitorSecret": "存取密鑰",
+      "serviceName": "共享服務名",
+      "probeSHA256": "探測指紋（SHA-256）"
+    },
+    "problem": {
+      "required": "這一項必填。",
+      "port": "埠須在 1024–65535 之間。",
+      "id": "服務 ID 須以小寫字母開頭，只能用小寫字母、數字和連字號，最長 24 個字元。"
+    },
+    "confirm": {
+      "startTitle": "啟動{role}？",
+      "startBody": "將按儲存的憑據開始工作。",
+      "stopTitle": "停止{role}？",
+      "stopBody": "正在進行的連線會斷開。",
+      "clearTitle": "清除{role}的配置？",
+      "clearBody": "儲存的憑據將刪除；下次使用須重新填寫。",
+      "revokeTitle": "撤銷{role}？",
+      "revokeBody": "權杖與兩端服務密鑰一併作廢，角色回到未配置。"
+    },
+    "result": {
+      "saved": "{role}的配置已儲存。",
+      "start": "{role}已開始啟動。",
+      "stop": "{role}已停止。",
+      "clear": "{role}的配置已清除。",
+      "revoke": "{role}已撤銷。",
+      "stopMismatch": "停止的回執對不上剛才的請求；請重新整理後確認實際狀態。",
+      "namedRetired": "{host} 已停用，憑據已作廢。",
+      "namedStarted": "槽位 {slot} 已開始啟動。"
+    },
+    "named": {
+      "title": "命名埠對",
+      "absent": "這個實例沒有配置命名埠對。",
+      "retire": "停用",
+      "retireTitle": "停用這個槽位？",
+      "retireBody": "停用只作用於下面這個槽位；另一個槽位繼續工作。",
+      "retireSlot": "停用",
+      "retireKeep": "保留"
+    },
+    "stcp": {
+      "title": "託管 STCP",
+      "absent": "這個實例沒有配置託管 STCP。",
+      "enroll": "登記",
+      "retire": "停用",
+      "prepareHint": "首次準備：給兩個服務命名，並指明目標位址與埠。",
+      "first": "第一個服務名",
+      "second": "第二個服務名",
+      "target": "目標位址",
+      "port": "埠",
+      "prepare": "準備",
+      "confirm": {
+        "enroll": "將產生本機的服務對並登記。",
+        "start": "將啟動託管 STCP 的監聽。",
+        "retire": "將停用其中一個服務；中繼繼續工作。",
+        "prepare": "將按剛才的名字與目標準備服務對。"
+      },
+      "confirmTitle": {
+        "enroll": "登記託管 STCP？",
+        "start": "啟動託管 STCP？",
+        "retire": "停用託管 STCP？"
+      },
+      "done": {
+        "enroll": "託管 STCP 已登記。",
+        "start": "託管 STCP 已開始啟動。",
+        "retire": "託管 STCP 已停用。"
+      }
+    },
+    "ordinary": {
+      "title": "普通 TCP 連接端",
+      "empty": "還沒有普通 TCP 連接端。",
+      "reviewTitle": {
+        "start": "啟動 {id}？",
+        "stop": "停止 {id}？"
+      },
+      "reviewBody": {
+        "start": "將按已核准的埠對開始連接中繼。",
+        "stop": "將停止連接；中繼上這個埠對不再可用。"
+      },
+      "done": {
+        "start": "{id} 已開始啟動。",
+        "stop": "{id} 已停止。"
+      }
+    },
+    "config": {
+      "title": {
+        "add": "新建連接端",
+        "edit": "編輯連接端",
+        "remove": "移除連接端"
+      },
+      "add": "新建",
+      "remove": "移除",
+      "busy": "執行中的連接端要先停止才能修改。",
+      "blocked": "核准庫暫時不可用。",
+      "id": "服務 ID",
+      "idHint": "小寫字母開頭，24 個字元以內。",
+      "label": "名稱",
+      "grant": "埠對",
+      "grantChoose": "選擇一個已核准的埠對",
+      "done": {
+        "add": "連接端已新建。",
+        "edit": "連接端已儲存。",
+        "remove": "連接端已移除。"
+      }
+    },
+    "error": {
+      "forbidden": "FRP 的管理只對 HTTPS 下的管理員開放。",
+      "invalid": "請求的形狀不對，請重新整理後重試。",
+      "conflict": "狀態已經變了；請重新整理後重試。",
+      "unconfigured": "這個實例沒有配置這類接入。",
+      "active": "角色正在工作，先停止再改。",
+      "port_in_use": "另一個角色已用這個位址與埠。",
+      "storage_failed": "本機存不下這份配置。",
+      "retired_key": "這份憑據已作廢，不能再用。",
+      "retirement_limit": "作廢記錄接近上限；請先清理。",
+      "outcome_unknown": "結果未知：請重新整理後確認實際狀態。",
+      "control_refused": "託管控制拒絕了這次操作；請重新整理後重試。",
+      "named_refused": "命名埠對拒絕了這次操作；請重新整理後重試。",
+      "config_unavailable": "這個實例不支援線上核准連接端。",
+      "native_absent": "本機守護沒有啟用。"
+    },
+    "state": {
+      "starting": "啟動中",
+      "running": "執行中",
+      "stopping": "停止中",
+      "stopped": "已停止",
+      "revoked": "已撤銷",
+      "failed": "出錯",
+      "unconfigured": "未配置",
+      "retired": "已停用",
+      "unavailable": "不可用",
+      "probe-match": "可達",
+      "probe-failed": "不可達",
+      "unknown": "未知",
+      "new": "待登記",
+      "enrolled": "已登記",
+      "resume": "可恢復",
+      "bound": "執行中",
+      "unconfirmed": "待確認",
+      "recorded": "已記錄",
+      "preview": "預覽中",
+      "prepare": "待準備",
+      "review": "待確認",
+      "prepared": "已準備",
+      "refused": "被拒絕"
+    }
   }
 }

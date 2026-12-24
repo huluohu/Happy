@@ -377,5 +377,201 @@
       "unavailable": "隧道组件暂时不可用，请稍后重试。",
       "invalid": "这条配置不符合要求，请检查各字段。"
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "本机在 frp 网络里的角色与接入：中继、连接、访问、命名端口对、托管 STCP 与普通 TCP。",
+    "readonly": "FRP 的管理只对管理员开放。",
+    "httpsRequired": "FRP 的管理接口只在 HTTPS 下开放。",
+    "peer": {
+      "title": "本机状态",
+      "native": "本机守护 {mode}",
+      "absent": "还没有本机状态。"
+    },
+    "role": {
+      "relay": "中继端",
+      "relaySecondary": "中继端 B",
+      "connector": "连接端",
+      "connectorSecondary": "连接端 B",
+      "visitor": "访问端",
+      "visitorSecondary": "访问端 B"
+    },
+    "roles": {
+      "title": "接入角色",
+      "absent": "这个实例没有配置这类接入。",
+      "unavailable": "暂时不可用。",
+      "configure": "配置",
+      "start": "启动",
+      "stop": "停止",
+      "revoke": "撤销",
+      "clear": "清除",
+      "editorTitle": "配置{role}",
+      "editorDescription": "保存后服务停在原地；启动才会开始工作。"
+    },
+    "column": {
+      "role": "角色",
+      "endpoint": "端点",
+      "state": "状态",
+      "actions": "操作",
+      "slot": "槽位",
+      "host": "主机",
+      "name": "名称",
+      "route": "端口对"
+    },
+    "profile": {
+      "relayIP": "中继地址",
+      "relayPort": "中继端口",
+      "visitorPort": "访问端口",
+      "visitorPortHint": "访问端在 127.0.0.1 上监听的端口。",
+      "targetPort": "目标端口",
+      "targetPortHint": "连接端把流量送到 127.0.0.1 的这个端口。",
+      "ca": "CA 证书",
+      "certificate": "证书",
+      "privateKey": "私钥",
+      "token": "令牌",
+      "visitorSecret": "访问密钥",
+      "serviceName": "共享服务名",
+      "probeSHA256": "探测指纹（SHA-256）"
+    },
+    "problem": {
+      "required": "这一项必填。",
+      "port": "端口须在 1024–65535 之间。",
+      "id": "服务 ID 须以小写字母开头，只能用小写字母、数字和连字符，最长 24 个字符。"
+    },
+    "confirm": {
+      "startTitle": "启动{role}？",
+      "startBody": "将按保存的凭据开始工作。",
+      "stopTitle": "停止{role}？",
+      "stopBody": "正在进行的连接会断开。",
+      "clearTitle": "清除{role}的配置？",
+      "clearBody": "保存的凭据将删除；下次使用须重新填写。",
+      "revokeTitle": "撤销{role}？",
+      "revokeBody": "令牌与两端服务密钥一并作废，角色回到未配置。"
+    },
+    "result": {
+      "saved": "{role}的配置已保存。",
+      "start": "{role}已开始启动。",
+      "stop": "{role}已停止。",
+      "clear": "{role}的配置已清除。",
+      "revoke": "{role}已撤销。",
+      "stopMismatch": "停止的回执对不上刚才的请求；请刷新后确认实际状态。",
+      "namedRetired": "{host} 已停用，凭据已作废。",
+      "namedStarted": "槽位 {slot} 已开始启动。"
+    },
+    "named": {
+      "title": "命名端口对",
+      "absent": "这个实例没有配置命名端口对。",
+      "retire": "停用",
+      "retireTitle": "停用这个槽位？",
+      "retireBody": "停用只作用于下面这个槽位；另一个槽位继续工作。",
+      "retireSlot": "停用",
+      "retireKeep": "保留"
+    },
+    "stcp": {
+      "title": "托管 STCP",
+      "absent": "这个实例没有配置托管 STCP。",
+      "enroll": "登记",
+      "retire": "停用",
+      "prepareHint": "首次准备：给两个服务命名，并指明目标地址与端口。",
+      "first": "第一个服务名",
+      "second": "第二个服务名",
+      "target": "目标地址",
+      "port": "端口",
+      "prepare": "准备",
+      "confirm": {
+        "enroll": "将生成本机的服务对并登记。",
+        "start": "将启动托管 STCP 的监听。",
+        "retire": "将停用其中一个服务；中继继续工作。",
+        "prepare": "将按刚才的名字与目标准备服务对。"
+      },
+      "confirmTitle": {
+        "enroll": "登记托管 STCP？",
+        "start": "启动托管 STCP？",
+        "retire": "停用托管 STCP？"
+      },
+      "done": {
+        "enroll": "托管 STCP 已登记。",
+        "start": "托管 STCP 已开始启动。",
+        "retire": "托管 STCP 已停用。"
+      }
+    },
+    "ordinary": {
+      "title": "普通 TCP 连接端",
+      "empty": "还没有普通 TCP 连接端。",
+      "reviewTitle": {
+        "start": "启动 {id}？",
+        "stop": "停止 {id}？"
+      },
+      "reviewBody": {
+        "start": "将按已核准的端口对开始连接中继。",
+        "stop": "将停止连接；中继上这个端口对不再可用。"
+      },
+      "done": {
+        "start": "{id} 已开始启动。",
+        "stop": "{id} 已停止。"
+      }
+    },
+    "config": {
+      "title": {
+        "add": "新建连接端",
+        "edit": "编辑连接端",
+        "remove": "移除连接端"
+      },
+      "add": "新建",
+      "remove": "移除",
+      "busy": "运行中的连接端要先停止才能修改。",
+      "blocked": "核准库暂时不可用。",
+      "id": "服务 ID",
+      "idHint": "小写字母开头，24 个字符以内。",
+      "label": "名称",
+      "grant": "端口对",
+      "grantChoose": "选择一个已核准的端口对",
+      "done": {
+        "add": "连接端已新建。",
+        "edit": "连接端已保存。",
+        "remove": "连接端已移除。"
+      }
+    },
+    "error": {
+      "forbidden": "FRP 的管理只对 HTTPS 下的管理员开放。",
+      "invalid": "请求的形状不对，请刷新后重试。",
+      "conflict": "状态已经变了；请刷新后重试。",
+      "unconfigured": "这个实例没有配置这类接入。",
+      "active": "角色正在工作，先停止再改。",
+      "port_in_use": "另一个角色已用这个地址与端口。",
+      "storage_failed": "本机存不下这份配置。",
+      "retired_key": "这份凭据已作废，不能再用。",
+      "retirement_limit": "作废记录接近上限；请先清理。",
+      "outcome_unknown": "结果未知：请刷新后确认实际状态。",
+      "control_refused": "托管控制拒绝了这次操作；请刷新后重试。",
+      "named_refused": "命名端口对拒绝了这次操作；请刷新后重试。",
+      "config_unavailable": "这个实例不支持在线核准连接端。",
+      "native_absent": "本机守护没有启用。"
+    },
+    "state": {
+      "starting": "启动中",
+      "running": "运行中",
+      "stopping": "停止中",
+      "stopped": "已停止",
+      "revoked": "已撤销",
+      "failed": "出错",
+      "unconfigured": "未配置",
+      "retired": "已停用",
+      "unavailable": "不可用",
+      "probe-match": "可达",
+      "probe-failed": "不可达",
+      "unknown": "未知",
+      "new": "待登记",
+      "enrolled": "已登记",
+      "resume": "可恢复",
+      "bound": "运行中",
+      "unconfirmed": "待确认",
+      "recorded": "已记录",
+      "preview": "预览中",
+      "prepare": "待准备",
+      "review": "待确认",
+      "prepared": "已准备",
+      "refused": "被拒绝"
+    }
   }
 }

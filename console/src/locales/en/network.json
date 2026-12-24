@@ -377,5 +377,201 @@
       "unavailable": "The tunnel component is unavailable right now. Try again later.",
       "invalid": "This configuration is not acceptable. Check the fields."
     }
+  },
+  "frp": {
+    "title": "FRP",
+    "description": "This machine's parts in an frp network: the relay, the connector, the visitor, the named pair, the managed STCP pair and the ordinary TCP connectors.",
+    "readonly": "FRP management is for administrators only.",
+    "httpsRequired": "FRP's management surface is only open over HTTPS.",
+    "peer": {
+      "title": "This machine",
+      "native": "Local supervisor {mode}",
+      "absent": "No peer status yet."
+    },
+    "role": {
+      "relay": "Relay",
+      "relaySecondary": "Relay B",
+      "connector": "Connector",
+      "connectorSecondary": "Connector B",
+      "visitor": "Visitor",
+      "visitorSecondary": "Visitor B"
+    },
+    "roles": {
+      "title": "Roles",
+      "absent": "This instance has no such role configured.",
+      "unavailable": "Unavailable right now.",
+      "configure": "Configure",
+      "start": "Start",
+      "stop": "Stop",
+      "revoke": "Revoke",
+      "clear": "Clear",
+      "editorTitle": "Configure {role}",
+      "editorDescription": "Saving keeps the role where it is; only starting puts it to work."
+    },
+    "column": {
+      "role": "Role",
+      "endpoint": "Endpoints",
+      "state": "State",
+      "actions": "Actions",
+      "slot": "Slot",
+      "host": "Host",
+      "name": "Name",
+      "route": "Ports"
+    },
+    "profile": {
+      "relayIP": "Relay address",
+      "relayPort": "Relay port",
+      "visitorPort": "Visitor port",
+      "visitorPortHint": "Where the visitor listens on 127.0.0.1.",
+      "targetPort": "Target port",
+      "targetPortHint": "Where the connector sends the traffic, on 127.0.0.1.",
+      "ca": "CA certificate",
+      "certificate": "Certificate",
+      "privateKey": "Private key",
+      "token": "Token",
+      "visitorSecret": "Visitor secret",
+      "serviceName": "Shared service name",
+      "probeSHA256": "Probe fingerprint (SHA-256)"
+    },
+    "problem": {
+      "required": "This field is required.",
+      "port": "The port must be between 1024 and 65535.",
+      "id": "The service ID starts with a lowercase letter and keeps to lowercase letters, digits and hyphens, 24 characters at most."
+    },
+    "confirm": {
+      "startTitle": "Start {role}?",
+      "startBody": "It will work with the credentials as saved.",
+      "stopTitle": "Stop {role}?",
+      "stopBody": "Connections under way will be cut.",
+      "clearTitle": "Clear {role}'s profile?",
+      "clearBody": "The saved credentials are deleted; the next use starts from an empty form.",
+      "revokeTitle": "Revoke {role}?",
+      "revokeBody": "The token and both service secrets are retired with it; the role returns to unconfigured."
+    },
+    "result": {
+      "saved": "{role}'s profile is saved.",
+      "start": "{role} is starting.",
+      "stop": "{role} has stopped.",
+      "clear": "{role}'s profile is cleared.",
+      "revoke": "{role} is revoked.",
+      "stopMismatch": "The stop's receipt does not match the request just made; refresh and check the real state.",
+      "namedRetired": "{host} is retired, its credentials with it.",
+      "namedStarted": "Slot {slot} is starting."
+    },
+    "named": {
+      "title": "Named pair",
+      "absent": "This instance has no named pair configured.",
+      "retire": "Retire",
+      "retireTitle": "Retire this slot?",
+      "retireBody": "Retirement reaches only the slot below; the other keeps working.",
+      "retireSlot": "Retire",
+      "retireKeep": "Keep"
+    },
+    "stcp": {
+      "title": "Managed STCP",
+      "absent": "This instance has no managed STCP configured.",
+      "enroll": "Enroll",
+      "retire": "Retire",
+      "prepareHint": "First preparation: name the two services and name the target address and port.",
+      "first": "First service name",
+      "second": "Second service name",
+      "target": "Target address",
+      "port": "Port",
+      "prepare": "Prepare",
+      "confirm": {
+        "enroll": "The service pair will be created and enrolled.",
+        "start": "The managed STCP listener will start.",
+        "retire": "One of the two services will be retired; the relay keeps working.",
+        "prepare": "The pair will be prepared with the names and target just given."
+      },
+      "confirmTitle": {
+        "enroll": "Enroll the managed STCP?",
+        "start": "Start the managed STCP?",
+        "retire": "Retire the managed STCP?"
+      },
+      "done": {
+        "enroll": "The managed STCP is enrolled.",
+        "start": "The managed STCP is starting.",
+        "retire": "The managed STCP is retired."
+      }
+    },
+    "ordinary": {
+      "title": "Ordinary TCP connectors",
+      "empty": "No ordinary TCP connectors yet.",
+      "reviewTitle": {
+        "start": "Start {id}?",
+        "stop": "Stop {id}?"
+      },
+      "reviewBody": {
+        "start": "It will connect to the relay over the approved port pair.",
+        "stop": "It will stop connecting; the port pair on the relay is no longer available."
+      },
+      "done": {
+        "start": "{id} is starting.",
+        "stop": "{id} has stopped."
+      }
+    },
+    "config": {
+      "title": {
+        "add": "New connector",
+        "edit": "Edit connector",
+        "remove": "Remove connector"
+      },
+      "add": "New",
+      "remove": "Remove",
+      "busy": "A running connector has to stop before it can change.",
+      "blocked": "The registry is unavailable right now.",
+      "id": "Service ID",
+      "idHint": "Starts with a lowercase letter, 24 characters at most.",
+      "label": "Name",
+      "grant": "Port pair",
+      "grantChoose": "Choose an approved port pair",
+      "done": {
+        "add": "The connector is created.",
+        "edit": "The connector is saved.",
+        "remove": "The connector is removed."
+      }
+    },
+    "error": {
+      "forbidden": "FRP management is for administrators over HTTPS only.",
+      "invalid": "The request's shape is not right; refresh and try again.",
+      "conflict": "The state has moved on; refresh and try again.",
+      "unconfigured": "This instance has no such role configured.",
+      "active": "The role is working; stop it before changing it.",
+      "port_in_use": "Another role already holds this address and port.",
+      "storage_failed": "This machine cannot store the profile.",
+      "retired_key": "These credentials are retired and cannot be used again.",
+      "retirement_limit": "The retirement ledger is near its limit; clear it first.",
+      "outcome_unknown": "The outcome is unknown; refresh and check the real state.",
+      "control_refused": "The managed control refused this; refresh and try again.",
+      "named_refused": "The named pair refused this; refresh and try again.",
+      "config_unavailable": "This instance cannot approve connectors online.",
+      "native_absent": "The local supervisor is not enabled."
+    },
+    "state": {
+      "starting": "Starting",
+      "running": "Running",
+      "stopping": "Stopping",
+      "stopped": "Stopped",
+      "revoked": "Revoked",
+      "failed": "Failed",
+      "unconfigured": "Unconfigured",
+      "retired": "Retired",
+      "unavailable": "Unavailable",
+      "probe-match": "Reachable",
+      "probe-failed": "Unreachable",
+      "unknown": "Unknown",
+      "new": "Awaiting enrollment",
+      "enrolled": "Enrolled",
+      "resume": "Resumable",
+      "bound": "Running",
+      "unconfirmed": "Unconfirmed",
+      "recorded": "Recorded",
+      "preview": "Previewing",
+      "prepare": "Awaiting preparation",
+      "review": "Unconfirmed",
+      "prepared": "Prepared",
+      "refused": "Refused"
+    }
   }
 }
