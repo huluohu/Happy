@@ -18,6 +18,10 @@ const setupOperation = "identity.setup"
 // place: the running process keeps serving and setup closes for good.
 // Services are left as they are, because the owner is watching the instance
 // while this runs, unlike the command-line initialization of a stopped one.
+//
+// A deployment that mounts a user-files directory beside the application
+// (SetupMediaRoot) gets it as the owner's folder library. An error beside a
+// non-zero Account means the owner exists and only the library is missing.
 func (g *Gateway) InitializeIdentity(d SetupDraft, password string) (identity.Account, error) {
 	displayName := strings.TrimSpace(d.DisplayName)
 	if displayName == "" {
@@ -37,21 +41,34 @@ func (g *Gateway) InitializeIdentity(d SetupDraft, password string) (identity.Ac
 		return identity.Account{}, fail("identity_invalid")
 	}
 	owner := book.Accounts()[0]
+	epoch, e := g.commitIdentity(owner, &book)
+	if e != nil {
+		return identity.Account{}, e
+	}
+	if g.setupMediaRoot == "" {
+		return owner, nil
+	}
+	return owner, g.enrollSetupMedia(owner, epoch)
+}
+
+// commitIdentity writes the first owner under the state lock and returns the
+// identity epoch the owner's library will be bound to.
+func (g *Gateway) commitIdentity(owner identity.Account, book *identity.Book) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case g.closed:
-		return identity.Account{}, fail("closed")
+		return "", fail("closed")
 	case g.state.Identity != nil:
-		return identity.Account{}, fail("identity_initialized")
+		return "", fail("identity_initialized")
 	case g.state.WriteBlocked:
-		return identity.Account{}, fail("recovery_required")
+		return "", fail("recovery_required")
 	}
 	next := clone(g.state)
 	if next.Schema < 3 {
 		next.Schema = 3
 	}
-	next.Identity = &book
+	next.Identity = book
 	// The digest covers the public fields only, never the password.
 	raw, _ := json.Marshal(struct{ ID, Username, DisplayName string }{owner.ID, owner.Username, owner.DisplayName})
 	digest := sha256.Sum256(raw)
@@ -60,10 +77,10 @@ func (g *Gateway) InitializeIdentity(d SetupDraft, password string) (identity.Ac
 	next.Jobs = append(next.Jobs, job)
 	next.Audit = append(next.Audit, Audit{JobID: job.ID, Actor: job.Actor, Action: job.Operation, Digest: job.Digest, Status: job.Status, At: at})
 	if len(next.Jobs) > 10000 || len(next.Audit) > 20000 {
-		return identity.Account{}, fail("capacity")
+		return "", fail("capacity")
 	}
 	if e := stateCapacity(next); e != nil {
-		return identity.Account{}, e
+		return "", e
 	}
-	return owner, g.enrollLocked(next)
+	return book.Epoch(), g.enrollLocked(next)
 }

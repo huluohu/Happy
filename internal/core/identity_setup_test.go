@@ -215,3 +215,57 @@ func TestInitializeIdentitySurvivesReopen(t *testing.T) {
 	_, e = reopened.InitializeIdentity(SetupDraft{Username: "bob"}, setupPassword)
 	code(t, e, "identity_initialized")
 }
+
+func TestInitializeIdentityTreatsAnAbsentMediaRootAsNothingMounted(t *testing.T) {
+	g, path := openSetupTest(t)
+	g.setupMediaRoot = filepath.Join(filepath.Dir(path), "absent")
+	owner, e := g.InitializeIdentity(SetupDraft{Username: "alice"}, setupPassword)
+	if e != nil || owner.ID == "" {
+		t.Fatal("an absent user-files directory changed setup", owner.ID, e)
+	}
+	if _, e := os.Lstat(filepath.Join(filepath.Dir(path), ownedFolderRegistrationName)); !os.IsNotExist(e) {
+		t.Fatal("setup registered a library without a mounted directory")
+	}
+}
+
+// The directory is there but is not a separate mount: the owner is created
+// and the failure is reported beside the account, never instead of it.
+func TestInitializeIdentityReportsAMediaRootThatIsNotAMount(t *testing.T) {
+	root := t.TempDir()
+	if e := os.Chmod(root, 0700); e != nil {
+		t.Fatal(e)
+	}
+	path, media := filepath.Join(root, "state.json"), filepath.Join(root, "files")
+	if e := os.Mkdir(media, 0700); e != nil {
+		t.Fatal(e)
+	}
+	policy, e := identity.BuiltinPolicy()
+	if e != nil {
+		t.Fatal(e)
+	}
+	g, e := OpenWithOptions(path, OpenOptions{PasswordPolicy: policy, SetupMediaRoot: media})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer g.Close()
+	owner, e := g.InitializeIdentity(SetupDraft{Username: "alice"}, setupPassword)
+	if owner.ID == "" {
+		t.Fatal("a unusable user-files directory prevented the first owner", e)
+	}
+	code(t, e, "folders_media_mount_unavailable")
+	if g.AuthenticationMode() != "local-account" {
+		t.Fatal("setup stayed open", g.AuthenticationMode())
+	}
+	if p, e := g.AuthenticateIdentity("alice", setupPassword, "session"); e != nil || p.Role != "owner" {
+		t.Fatal("the owner created beside the failure cannot sign in", e)
+	}
+	for _, name := range []string{ownedFolderRegistrationName, ownedFolderRootName} {
+		if _, e := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(e) {
+			t.Fatal("a refused enrollment published", name)
+		}
+	}
+	names, e := os.ReadDir(media)
+	if e != nil || len(names) != 0 {
+		t.Fatal("a refused enrollment touched the user-files directory", e)
+	}
+}

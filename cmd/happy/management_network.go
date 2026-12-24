@@ -15,6 +15,9 @@ type managementPolicy struct {
 	oidcCredentials  *core.OIDCCredentials
 	address, network string
 	privateBlocked   bool
+	// setupMediaRoot is the user-files directory the first owner's setup
+	// enrolls; empty when the deployment mounts none.
+	setupMediaRoot string
 }
 
 // Check actual socket endpoints before HTTP parses attacker-controlled headers.

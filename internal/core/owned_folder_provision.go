@@ -60,35 +60,33 @@ func (c *LocalIdentity) enrollOwnedFolders(ctx context.Context, ownerInput, medi
 	return c.enrollOwnedFoldersOnce(ctx, ownerInput, mediaRoot, profile, confirm, nil)
 }
 
-func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, mediaRoot, profile string, confirm func(LocalFolderEnrollmentPlan) bool, receipt *string) error {
-	if c == nil || c.localIdentityData == nil || confirm == nil || ctx.Err() != nil {
-		return fail("folders_enrollment_cancelled")
-	}
-	g := c.g
+// enrollmentSite examines the mount and defines the check that every step
+// of an enrollment repeats under the state lock.
+func (c *LocalIdentity) enrollmentSite(mediaRoot, profile string) (os.FileInfo, func(*os.File) error, func() error, error) {
 	var approvedMount os.FileInfo
 	var pin func(*os.File) error
 	if profile != "" {
 		if profile != ownedFolderLargeMediaV1 || mediaRoot == "" {
-			return fail("folders_media_mount_unavailable")
+			return nil, nil, nil, fail("folders_media_mount_unavailable")
 		}
 		var e error
 		pin, e = ownedFolderNativeMediaPin(c.directory, mediaRoot)
 		if e != nil {
-			return e
+			return nil, nil, nil, e
 		}
 	}
 	if mediaRoot != "" {
 		var e error
 		approvedMount, e = checkMountedFolderRoot(c.directory, mediaRoot)
 		if e != nil {
-			return e
+			return nil, nil, nil, e
 		}
 	}
 	check := func() error {
 		if e := c.checkLocked(); e != nil {
 			return e
 		}
-		if c.pending != nil || string(c.marker) != identityMarker || g.state.Identity == nil || g.state.WriteBlocked {
+		if c.pending != nil || string(c.marker) != identityMarker || c.g.state.Identity == nil || c.g.state.WriteBlocked {
 			return fail("folders_enrollment_unavailable")
 		}
 		if !c.folderRegistrationStagesClear("") {
@@ -111,9 +109,20 @@ func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, 
 		}
 		return nil
 	}
-	g.mu.Lock()
-	err := check()
-	g.mu.Unlock()
+	return approvedMount, pin, check, nil
+}
+
+func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, mediaRoot, profile string, confirm func(LocalFolderEnrollmentPlan) bool, receipt *string) error {
+	if c == nil || c.localIdentityData == nil || confirm == nil || ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
+	_, _, check, err := c.enrollmentSite(mediaRoot, profile)
+	if err != nil {
+		return err
+	}
+	c.g.mu.Lock()
+	err = check()
+	c.g.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -135,12 +144,34 @@ func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, 
 	if nameErr != nil || passErr != nil || username == "" || password == "" {
 		return fail("folders_owner_input_invalid")
 	}
-	p, err := g.AuthenticateIdentity(username, password, NewID())
+	p, err := c.g.AuthenticateIdentity(username, password, NewID())
 	password = ""
 	if err != nil || p.Role != "owner" || p.Scoped || p.IdentityEpoch == "" {
 		return fail("folders_owner_required")
 	}
-	b := ownedFolderRegistration{FolderBinding: fb.FolderBinding{Store: "fs-" + NewID()[:32], Owner: p.Actor, Epoch: p.IdentityEpoch, LargeMediaProfile: profile}, MediaRoot: mediaRoot}
+	return c.enrollFoldersAs(ctx, p.Actor, p.IdentityEpoch, func() error { return c.g.fileInitializationAuthorityLocked(p) }, mediaRoot, profile, confirm, receipt)
+}
+
+// enrollFoldersAs creates and publishes the first folder library for an owner
+// admitted elsewhere. Offline, the admission is the owner's verified password;
+// at setup it is the owner this process has just created. admit runs under the
+// state lock right before publication and fails once that admission is gone.
+func (c *LocalIdentity) enrollFoldersAs(ctx context.Context, owner, epoch string, admit func() error, mediaRoot, profile string, confirm func(LocalFolderEnrollmentPlan) bool, receipt *string) error {
+	if c == nil || c.localIdentityData == nil || confirm == nil || admit == nil || ctx.Err() != nil {
+		return fail("folders_enrollment_cancelled")
+	}
+	g := c.g
+	approvedMount, pin, check, err := c.enrollmentSite(mediaRoot, profile)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	err = check()
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	b := ownedFolderRegistration{FolderBinding: fb.FolderBinding{Store: "fs-" + NewID()[:32], Owner: owner, Epoch: epoch, LargeMediaProfile: profile}, MediaRoot: mediaRoot}
 	seed, err := fb.InitialFolderMedia(b.FolderBinding)
 	if err != nil {
 		return fail("folders_enrollment_unavailable")
@@ -158,7 +189,7 @@ func (c *LocalIdentity) enrollOwnedFoldersOnce(ctx context.Context, ownerInput, 
 
 	g.mu.Lock()
 	err = check()
-	if err == nil && (ctx.Err() != nil || !g.now().Before(plan.Expires) || g.fileInitializationAuthorityLocked(p) != nil) {
+	if err == nil && (ctx.Err() != nil || !g.now().Before(plan.Expires) || admit() != nil) {
 		err = fail("folders_enrollment_cancelled")
 	}
 	if err == nil {

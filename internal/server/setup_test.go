@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,5 +213,38 @@ func TestSetupIsGoneOnceAnOwnerExists(t *testing.T) {
 		if w.Code != 404 || len(w.Result().Cookies()) != 0 {
 			t.Fatal("the setup route still exists", method, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A user-files directory that cannot become a library does not keep the
+// first owner out: setup succeeds and signs them in, only the library is missing.
+func TestSetupSucceedsWithoutALibraryWhenTheMediaRootIsUnusable(t *testing.T) {
+	root := t.TempDir()
+	if e := os.Chmod(root, 0700); e != nil {
+		t.Fatal(e)
+	}
+	media := filepath.Join(root, "files")
+	if e := os.Mkdir(media, 0700); e != nil {
+		t.Fatal(e)
+	}
+	policy, e := identity.BuiltinPolicy()
+	if e != nil {
+		t.Fatal(e)
+	}
+	// An ordinary directory beside the state is not the separate mount a
+	// user-files disk is.
+	g, e := core.OpenWithOptions(filepath.Join(root, "state.json"), core.OpenOptions{PasswordPolicy: policy, SetupMediaRoot: media})
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(g.Close)
+	s := New(g, "127.0.0.1:16666", nil)
+	intent := setupIntent(t, s)
+	w := request(s, "POST", "/api/setup", setupBody(""), intent)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"ok":true}` || len(w.Result().Cookies()) != 1 {
+		t.Fatal("an unusable user-files directory prevented setup", w.Code, w.Body.String())
+	}
+	if profile := request(s, "GET", "/api/account/me", "", w.Result().Cookies()[0]); profile.Code != 200 {
+		t.Fatal("the first owner was not signed in", profile.Code)
 	}
 }

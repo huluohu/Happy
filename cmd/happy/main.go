@@ -57,6 +57,7 @@ func openGatewayWithPolicyCheck(path, policyPath string, check func(string) erro
 		options.ManagementNetwork = management[0].network
 		options.DockerManager = management[0].dockerManager
 		options.LocalAI = management[0].localAI
+		options.SetupMediaRoot = management[0].setupMediaRoot
 		if management[0].oidcCredentials != nil {
 			options.OIDCCredentials = management[0].oidcCredentials
 		}
@@ -1259,6 +1260,12 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	if dns01RenewalRequested && !mcpNativeLoopback(*listen, l.Addr().String(), *containerBind, *managementNetwork) {
 		return fmt.Errorf("dns01_renewal_requires_enrolled_https")
 	}
+	// The Compose files mount the user-files directory beside the application;
+	// the first owner's setup makes it their folder library.
+	deployment := managementPolicy{localAI: aiRunner, dockerManager: dockerManager, oidcCredentials: oidcCredentials, address: *listen, network: *managementNetwork, privateBlocked: *containerBind != "" && admission == nil}
+	if dockerContainerRequested {
+		deployment.setupMediaRoot = containerStoragePath
+	}
 	g, e := openGatewayWithPolicyCheck(filepath.Join(path, "state.json"), *policyPath, func(mode string) error {
 		if dns01RenewalRequested && mode != "local-account" {
 			return fmt.Errorf("dns01_renewal_requires_enrolled_https")
@@ -1276,7 +1283,7 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 			return fmt.Errorf("docker_owner_required")
 		}
 		return deviceAuthorizationAccountAdmission(*deviceAuthorization, mode)
-	}, managementPolicy{localAI: aiRunner, dockerManager: dockerManager, oidcCredentials: oidcCredentials, address: *listen, network: *managementNetwork, privateBlocked: *containerBind != "" && admission == nil})
+	}, deployment)
 	if e != nil {
 		return e
 	}

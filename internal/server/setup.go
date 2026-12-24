@@ -8,6 +8,7 @@ import (
 	"happy.local/happy/internal/core"
 	"happy.local/happy/internal/jsonbound"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -47,7 +48,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account, e := s.gateway.InitializeIdentity(core.SetupDraft{Username: input.username, DisplayName: input.displayName}, input.password)
-	if e != nil {
+	if e != nil && account.ID == "" {
 		if e.Error() == "identity_initialized" {
 			// Another request finished setup first.
 			problem(w, 404, "not_found")
@@ -55,6 +56,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		}
 		s.err(w, e)
 		return
+	}
+	if e != nil {
+		// The owner exists; only the mounted user-files directory is not
+		// their folder library. Say so without a path, and sign them in.
+		log.Printf("Happy: the first administrator was created, but the user-files directory was not enrolled as the folder library (%s).", e.Error())
 	}
 	id, e := newSessionToken()
 	if e != nil {

@@ -39,16 +39,19 @@ type Gateway struct {
 	autoDNSRearmReviews       [8]*autoDNSRearmPending                 // guarded by mu
 	autoDNSRearmLeases        [8]*autoDNSRearmLease                   // guarded by mu
 	enrolledFolderControl     sync.Mutex
-	cloudflareDNS             *cloudflareDNSController
-	mcp                       *mcpGrantStore
-	localAI                   *localAIController
-	cloudAI                   *cloudAIController
-	acme                      *acmeManagementController
-	terminal                  *terminalController
-	frontendDeviceRuntime     atomic.Pointer[frontendDeviceGate]
-	frontendDeviceUnknown     bool
-	deviceIdentity            *deviceIdentityRuntime
-	deviceIdentityWorkers     sync.WaitGroup
+	// setupMediaRoot is the user-files directory the first owner's setup
+	// enrolls; empty when the deployment mounts none.
+	setupMediaRoot        string
+	cloudflareDNS         *cloudflareDNSController
+	mcp                   *mcpGrantStore
+	localAI               *localAIController
+	cloudAI               *cloudAIController
+	acme                  *acmeManagementController
+	terminal              *terminalController
+	frontendDeviceRuntime atomic.Pointer[frontendDeviceGate]
+	frontendDeviceUnknown bool
+	deviceIdentity        *deviceIdentityRuntime
+	deviceIdentityWorkers sync.WaitGroup
 
 	passkeys           *passkey.Manager
 	passkeyConfig      passkey.Config
@@ -354,6 +357,7 @@ func OpenWithWOLAdapter(path string, options OpenOptions, adapter wolwire.Adapte
 	s.WriteBlocked = false
 	g := &Gateway{oidcCredentials: options.OIDCCredentials, wolAdapter: adapter, wolActive: map[string]*wolRun{}, wolStages: map[string]wolStage{}, managementHost: managementHost, managementPort: managementPort, accountPolicy: options.PasswordPolicy, ddnsReadBudget: make(chan struct{}, 2), certificateBudget: make(chan struct{}, 2), signerPairBudget: make(chan struct{}, 2), signerReferenceBudget: make(chan struct{}, 2), signerReferenceStages: map[string]*signerReferenceStage{}, ipdbPlans: map[string]*ipDatabase{}, ipdbActive: map[string]*ipDatabase{}, ipdbBudget: make(chan struct{}, 2), ipdbReadBudget: make(chan struct{}, 64), auditBudget: make(chan struct{}, 4), exportBudget: make(chan struct{}, 2), serviceConfigExportBudget: make(chan struct{}, 2), auditKey: sha256.Sum256([]byte(NewID())), connectionBudget: make(chan struct{}, 128), writer: fileStateWriter{path}, lock: lock, path: path, state: s, plans: map[string]Plan{}, forwards: map[string]*forward{}, runtime: map[string]string{}, now: time.Now}
 	g.basePolicy = options.PasswordPolicy
+	g.setupMediaRoot = options.SetupMediaRoot
 	g.settings = loadSettings(filepath.Dir(g.path), g.basePolicy)
 	g.accountPolicy = g.policyForSettings()
 	deviceGate, err := compileFrontendDeviceGate(s.FrontendDevices)

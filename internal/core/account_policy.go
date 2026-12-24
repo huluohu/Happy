@@ -34,6 +34,10 @@ type OpenOptions struct {
 	// StartupCheck is trusted in-process admission before migration, state
 	// rewrite or listener restoration. Never populated from HTTP/tool input.
 	StartupCheck func(authenticationMode string) error
+	// SetupMediaRoot is the user-files directory a container deployment mounts
+	// beside the application. The first owner's setup enrolls it as their
+	// folder library; an absent directory means nothing is mounted.
+	SetupMediaRoot string
 }
 
 func LoadAccountPolicy(path string) (*identity.PasswordPolicy, error) {

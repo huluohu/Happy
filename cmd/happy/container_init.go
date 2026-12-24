@@ -19,6 +19,10 @@ const containerInitCommand = "container-init"
 // The image's unprivileged service account.
 const containerServiceUID, containerServiceGID = 10001, 10001
 
+// containerStoragePath is where the Compose files mount the dedicated
+// user-files directory beside the application volume.
+const containerStoragePath = "/var/lib/happy-storage"
+
 var errContainerInitUsage = errors.New("container_init_usage")
 
 // containerInitRequested recognizes only the exact reserved command, wherever
