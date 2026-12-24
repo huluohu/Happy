@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "La servilo postulas aldirektigon, kio ne estas subtenata ĉi tie.",
     "stun_invalid_response": "La respondo de la servilo ne estas analysebla.",
     "stun_server_error": "La servilo signalis eraron.",
-    "stun_config_changed": "La agordo ŝanĝiĝis dum la sondado. Sondadu denove."
+    "stun_config_changed": "La agordo ŝanĝiĝis dum la sondado. Sondadu denove.",
+    "network_invalid": "La politiko de la privata reto ne validas.",
+    "network_management_policy_required": "Ĉi tiu deplojo havas mastruman reton; la privata reta regulo ne agordeblas tiel.",
+    "network_management_network_reserved": "La aŭskulta adreso aŭ fonta reto kovras la mastruman reton.",
+    "network_management_port_reserved": "La aŭskulta aŭ cela porto konfliktas kun la mastruma enirejo."
   }
 }

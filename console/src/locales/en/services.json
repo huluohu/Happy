@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "The server demands a redirect, which is not supported here.",
     "stun_invalid_response": "The server's answer cannot be parsed.",
     "stun_server_error": "The server reported an error.",
-    "stun_config_changed": "The configuration changed during the probe. Probe again."
+    "stun_config_changed": "The configuration changed during the probe. Probe again.",
+    "network_invalid": "The private-network policy is not valid.",
+    "network_management_policy_required": "This deployment has a management network, so the private-network rule cannot be configured this way.",
+    "network_management_network_reserved": "The listen address or a source network overlaps the management network.",
+    "network_management_port_reserved": "The listen or target port conflicts with the management entry."
   }
 }

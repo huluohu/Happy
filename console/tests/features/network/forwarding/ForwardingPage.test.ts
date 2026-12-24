@@ -250,6 +250,68 @@ describe("the forwarding page", () => {
     expect(asked(server, "/api/preview")).toBe(false);
   });
 
+  it("opens a rule onto the deployment network through review", async () => {
+    const lan = {
+      kind: "tcp",
+      name: "lan",
+      listen: "192.168.31.158:18130",
+      target: "192.168.31.9:19130",
+      enabled: false,
+      network: {
+        mode: "private-v1",
+        sourceCIDRs: ["192.168.31.0/24"],
+        targetCIDR: "192.168.31.0/24",
+      },
+    };
+    const { wrapper, server } = await show({
+      "/api/services": { ...listing(), canConfigurePrivateNetwork: true },
+      "/api/preview": plan(lan),
+      "/api/execute": job("succeeded"),
+    });
+    await button(wrapper, "新建转发").trigger("click");
+    await flushPromises();
+    const form = dialog()!;
+    // The loopback selects give way to typed private hosts.
+    expect(form.find('[name="forwarding-listen-host"]').exists()).toBe(false);
+    await form.find('[role="switch"]').trigger("click");
+    await flushPromises();
+    expect(form.text()).toContain("允许连接的来源网段");
+    await fill(form, {
+      "forwarding-name": "lan",
+      "forwarding-listen-host": "192.168.31.158",
+      "forwarding-listen-port": "18130",
+      "forwarding-target-host": "192.168.31.9",
+      "forwarding-target-port": "19130",
+      "forwarding-sources": "192.168.31.0/24",
+      "forwarding-network-target": "192.168.31.0/24",
+    });
+    expect(sentTo(server, "/api/preview", "POST")).toEqual(lan);
+    const review = dialog()!;
+    expect(review.text()).toContain("业务网络");
+    expect(review.text()).toContain("192.168.31.0/24 → 192.168.31.0/24");
+    server.table["/api/services"] = {
+      ...listing(),
+      canConfigurePrivateNetwork: true,
+      services: [...listing().services, lan],
+    };
+    await button(review, "应用").trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.text()).toContain("已应用。");
+  });
+
+  it("does not offer the deployment network when the instance says it is taken", async () => {
+    const { wrapper } = await show({
+      "/api/services": { ...listing(), privateNetworkBlocked: true },
+    });
+    await button(wrapper, "新建转发").trigger("click");
+    await flushPromises();
+    const form = dialog()!;
+    const change = form.find('[role="switch"]');
+    expect(change.attributes("disabled")).toBeDefined();
+    expect(form.text()).toContain("业务网络由部署侧管理");
+  });
+
   it("switches a rule on through the same review", async () => {
     const on = { ...game, enabled: true };
     const { wrapper, server } = await show({

@@ -41,14 +41,20 @@
       "limits": "Konektaj limoj",
       "maxConnections": "Maksimumaj konektoj",
       "idleSeconds": "Senaga tempolimo (s)",
-      "maxSessions": "Maksimumaj seancoj"
+      "maxSessions": "Maksimumaj seancoj",
+      "private": "Privata reto",
+      "sources": "Rajtitaj fontaj retoj",
+      "networkTarget": "Reto de la celo"
     },
     "hint": {
       "name": "1–48 signoj: literoj, ciferoj, substrekoj aŭ streketoj, komencante per litero aŭ cifero.",
       "limits": "Lasu malplena por uzi la defaŭlton.",
       "maxConnections": "1–64, defaŭlte {default}.",
       "idleSeconds": "1–300, defaŭlte {default}.",
-      "maxSessions": "1–32, defaŭlte {default}."
+      "maxSessions": "1–32, defaŭlte {default}.",
+      "privateOn": "La regulo aŭskultas sur privata adreso de ĉi tiu maŝino; nur aparatoj en la fontaj retoj povas konekti.",
+      "sources": "Perkome disigataj, 1–8 privataj retoj (ekz. 192.168.1.0/24).",
+      "networkTarget": "La cela adreso devas esti en ĉi tiu reto."
     },
     "problem": {
       "name_invalid": "La nomo devas komenci per litero aŭ cifero, uzi nur literojn, ciferojn, substrekojn kaj streketojn, kaj havi maksimume 48 signojn.",
@@ -56,7 +62,13 @@
       "port_invalid": "La pordo devas esti inter 1024 kaj 65535.",
       "same_endpoint": "La aŭskolto kaj la celo ne povas esti la sama adreso.",
       "management_target": "La aŭskolto kaj la celo ne povas esti la administra adreso mem.",
-      "limit_invalid": "Ekster la permesata amplekso."
+      "limit_invalid": "Ekster la permesata amplekso.",
+      "private_host_invalid": "Devas esti privata IPv4-adreso de ĉi tiu maŝino (10.x, 172.16–31.x, 192.168.x).",
+      "host_invalid": "Lokala regulo aŭskultas sur 127.0.0.1 aŭ ::1.",
+      "sources_invalid": "Devas esti 1–8 privataj retoj, ekz. 192.168.1.0/24.",
+      "sources_duplicate": "La fontaj retoj ripetiĝas.",
+      "network_target_invalid": "Devas esti privata reto, ekz. 192.168.1.0/24.",
+      "network_target_outside": "La cela adreso estas ekster ĉi tiu reto."
     },
     "review": {
       "createTitle": "Krei ĉi tiun plusendon?",
@@ -76,14 +88,16 @@
       "idleSeconds": "Senaga tempolimo (s)",
       "maxSessions": "Maksimumaj seancoj",
       "on": "Ŝaltita",
-      "off": "Malŝaltita"
+      "off": "Malŝaltita",
+      "network": "Privata reto"
     },
     "result": {
       "applied": "Aplikita.",
       "applying": "Aplikata…",
       "failed": "Ĝi ne estis aplikita.",
       "unknown": "La rezulto ne estas konata. Kontrolu la nunan staton en la listo antaŭ ol reprovi."
-    }
+    },
+    "privateBlocked": "La privata reto de ĉi tiu instalaĵo estas mastrumata de ĝia deplojo; privataj reguloj ne kreblas ĉi tie."
   },
   "ddns": {
     "title": "DDNS",

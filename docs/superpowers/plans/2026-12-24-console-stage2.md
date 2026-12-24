@@ -109,6 +109,13 @@
 
 `network` 策略（`private-v1`：来源网段、目标网段）。Task 2 里带此策略的规则只原样保留并标注，编辑仍进旧控制台。
 
+**实现说明（2026-12-24，已完成）**：
+- `/api/services` 增加 `privateNetworkBlocked` 与 `canConfigurePrivateNetwork`（与 /api/state 同名同义），页面据此开关表单里的「业务网络」区。
+- 表单的开关把规则在回环与私网两种拼法间切换：私网模式下监听/目标地址改为输入（须为本机内网 IPv4），多出「允许连接的来源网段」（1–8 个规范掩码的 RFC1918 前缀或 127.0.0.1/32，去重）与「目标所在网段」（目标地址须落在其中）。校验镜像 `internal/core/network_policy.go` 的形状规则，先行于服务端。
+- payload 开时携带 `network:{mode:"private-v1",sourceCIDRs,targetCIDR}`，关时删除该键（把一条私网规则改回普通规则可行）；变更复核把策略显示为一行「业务网络」（来源 → 目标网段），新建时无策略则不出现该行。
+- 服务端拒绝码 `network_invalid`、`network_management_policy_required`、`network_management_network_reserved`、`network_management_port_reserved` 在六语言补齐；开关在部署侧占用私网时禁用并说明。
+- 测试：模型 3 个新测（合法/非法前缀、去重、目标越界、payload 开关、变更行）；页面 2 个新测（私网建规则经复核、占用时开关禁用）；`TestServices` 系 Go 测试通过。真实浏览器验证：建 `lan-nas`（监听 192.168.31.158:18131 → 192.168.31.158:8081，来源/目标网段 192.168.31.0/24）→ 复核含「业务网络」行 → 应用 → 启用（服务端拨目标一次成功，8081 有假目标）→ 运行中；编辑态回填完整。
+
 ### Task 8: 收尾
 
 总览的「新建端口转发」指向新页面；相关文档里对旧页面的指涉；重建本地容器；按第一期的方式记录核对结果。

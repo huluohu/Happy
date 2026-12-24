@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "服务器要求重定向，这里不支持。",
     "stun_invalid_response": "服务器的应答无法解析。",
     "stun_server_error": "服务器报告了错误。",
-    "stun_config_changed": "配置在探测期间变了，请重新探测。"
+    "stun_config_changed": "配置在探测期间变了，请重新探测。",
+    "network_invalid": "业务网络策略不合法。",
+    "network_management_policy_required": "此部署划定了管理网络，业务网络规则不能这样配置。",
+    "network_management_network_reserved": "监听地址或来源网段与管理网络重叠。",
+    "network_management_port_reserved": "监听或目标端口与管理入口冲突。"
   }
 }

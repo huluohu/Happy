@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "伺求改道，此處不行。",
     "stun_invalid_response": "伺之應不可解。",
     "stun_server_error": "伺報有誤。",
-    "stun_config_changed": "探時其設已變，請復探。"
+    "stun_config_changed": "探時其設已變，請復探。",
+    "network_invalid": "業務網路之策不合於法。",
+    "network_management_policy_required": "部署既掌管理之網，業務網路之規不得如此。",
+    "network_management_network_reserved": "聽址或來源網段，與管理之網相疊。",
+    "network_management_port_reserved": "聽埠或標埠，與管理之門相衝。"
   }
 }

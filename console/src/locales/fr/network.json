@@ -41,14 +41,20 @@
       "limits": "Limites de connexion",
       "maxConnections": "Connexions au maximum",
       "idleSeconds": "Délai d’inactivité (s)",
-      "maxSessions": "Sessions au maximum"
+      "maxSessions": "Sessions au maximum",
+      "private": "Réseau privé",
+      "sources": "Réseaux sources autorisés",
+      "networkTarget": "Réseau de la cible"
     },
     "hint": {
       "name": "1 à 48 caractères : lettres, chiffres, tirets bas ou traits d’union, en commençant par une lettre ou un chiffre.",
       "limits": "Laissez vide pour utiliser la valeur par défaut.",
       "maxConnections": "1 à 64, par défaut {default}.",
       "idleSeconds": "1 à 300, par défaut {default}.",
-      "maxSessions": "1 à 32, par défaut {default}."
+      "maxSessions": "1 à 32, par défaut {default}.",
+      "privateOn": "La règle écoute sur une adresse privée de cette machine ; seuls les appareils des réseaux sources peuvent se connecter.",
+      "sources": "Séparés par des virgules, 1 à 8 réseaux privés (ex. 192.168.1.0/24).",
+      "networkTarget": "L'adresse de la cible doit être dans ce réseau."
     },
     "problem": {
       "name_invalid": "Le nom doit commencer par une lettre ou un chiffre, n’utiliser que des lettres, des chiffres, des tirets bas et des traits d’union, et faire au plus 48 caractères.",
@@ -56,7 +62,13 @@
       "port_invalid": "Le port doit être entre 1024 et 65535.",
       "same_endpoint": "L’écoute et la cible ne peuvent pas être la même adresse.",
       "management_target": "L’écoute et la cible ne peuvent pas être l’adresse de gestion elle-même.",
-      "limit_invalid": "Hors de la plage autorisée."
+      "limit_invalid": "Hors de la plage autorisée.",
+      "private_host_invalid": "Doit être une adresse IPv4 privée de cette machine (10.x, 172.16–31.x, 192.168.x).",
+      "host_invalid": "Une règle locale écoute sur 127.0.0.1 ou ::1.",
+      "sources_invalid": "Doit être 1 à 8 réseaux privés, tels que 192.168.1.0/24.",
+      "sources_duplicate": "Les réseaux sources se répètent.",
+      "network_target_invalid": "Doit être un réseau privé, tel que 192.168.1.0/24.",
+      "network_target_outside": "L'adresse de la cible est hors de ce réseau."
     },
     "review": {
       "createTitle": "Créer cette redirection ?",
@@ -76,14 +88,16 @@
       "idleSeconds": "Délai d’inactivité (s)",
       "maxSessions": "Sessions au maximum",
       "on": "Oui",
-      "off": "Non"
+      "off": "Non",
+      "network": "Réseau privé"
     },
     "result": {
       "applied": "Appliqué.",
       "applying": "Application en cours…",
       "failed": "Cela n’a pas été appliqué.",
       "unknown": "Le résultat est inconnu. Vérifiez l’état actuel dans la liste avant de réessayer."
-    }
+    },
+    "privateBlocked": "Le réseau privé de cette instance est géré par son déploiement : aucune règle privée ne peut être créée ici."
   },
   "ddns": {
     "title": "DDNS",

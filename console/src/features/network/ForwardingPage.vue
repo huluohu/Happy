@@ -62,6 +62,8 @@ const rules = computed(() => {
     appliedVersion: 0,
     writeBlocked: false,
     canWrite: true,
+    privateNetworkBlocked: false,
+    canConfigurePrivateNetwork: true,
     services: data.value?.services ?? [],
     runtime,
   }).map((rule) => ({ rule, runtime: runtime[rule.name] ?? "" }));
@@ -69,6 +71,11 @@ const rules = computed(() => {
 // An unrestricted owner may change the rules unless the instance cannot write.
 const writable = computed(
   () => !!data.value?.canWrite && !data.value.writeBlocked,
+);
+// Private-network rules need the deployment's approval to be free as well;
+// an editor only opens for an unrestricted owner, so false here means blocked.
+const canConfigurePrivate = computed(
+  () => writable.value && !!data.value?.canConfigurePrivateNetwork,
 );
 
 // ---- finding a rule ---------------------------------------------------------
@@ -231,6 +238,7 @@ const changeLabels = computed<Record<string, string>>(() => ({
   protocol: t("network.forwarding.change.protocol"),
   listen: t("network.forwarding.change.listen"),
   target: t("network.forwarding.change.target"),
+  network: t("network.forwarding.change.network"),
   enabled: t("network.forwarding.change.enabled"),
   maxConnections: t("network.forwarding.change.maxConnections"),
   idleSeconds: t("network.forwarding.change.idleSeconds"),
@@ -373,6 +381,29 @@ const problemOf = (field: Field) => {
   return key ? t(`network.forwarding.problem.${key}`) : undefined;
 };
 
+/**
+ * Moving a rule between the loopback and the deployment network clears the
+ * addresses that cannot follow: the other side spells them differently.
+ */
+function setPrivate(on: boolean): void {
+  const draft = editor.value?.draft;
+  if (!draft || draft.private === on) return;
+  draft.private = on;
+  if (on) {
+    if (loopbackHosts.includes(draft.listenHost as "127.0.0.1"))
+      draft.listenHost = "";
+    if (loopbackHosts.includes(draft.targetHost as "127.0.0.1"))
+      draft.targetHost = "";
+  } else {
+    if (!loopbackHosts.includes(draft.listenHost as "127.0.0.1"))
+      draft.listenHost = "127.0.0.1";
+    if (!loopbackHosts.includes(draft.targetHost as "127.0.0.1"))
+      draft.targetHost = "127.0.0.1";
+    draft.sources = "";
+    draft.networkTarget = "";
+  }
+}
+
 const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
@@ -505,7 +536,7 @@ async function submitEditor(): Promise<void> {
           <span v-else class="block max-w-full truncate font-medium">{{
             row.rule.name
           }}</span>
-          <span v-if="row.rule.privateNetwork" class="block text-xs text-muted">
+          <span v-if="row.rule.network" class="block text-xs text-muted">
             {{ t("network.forwarding.privateNetwork") }}
           </span>
           <span class="phone-only mt-1 block text-xs text-muted">
@@ -615,15 +646,90 @@ async function submitEditor(): Promise<void> {
             <option value="udp">UDP</option>
           </AppSelect>
         </AppField>
+        <!-- The deployment network: rules there name who may connect. -->
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-3">
+            <AppSwitch
+              :model-value="editor.draft.private"
+              :label="t('network.forwarding.field.private')"
+              :disabled="!canConfigurePrivate"
+              @update:model-value="setPrivate($event)"
+            />
+            <span class="text-[13px]">{{
+              t("network.forwarding.field.private")
+            }}</span>
+          </div>
+          <p v-if="!canConfigurePrivate" class="text-xs text-muted">
+            {{ t("network.forwarding.privateBlocked") }}
+          </p>
+          <p v-else-if="editor.draft.private" class="text-xs text-muted">
+            {{ t("network.forwarding.hint.privateOn") }}
+          </p>
+        </div>
+        <fieldset v-if="editor.draft.private" class="grid gap-4">
+          <legend class="sr-only">
+            {{ t("network.forwarding.field.private") }}
+          </legend>
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('network.forwarding.field.sources')"
+            :hint="t('network.forwarding.hint.sources')"
+            :error="problemOf('sources')"
+          >
+            <AppInput
+              :id="id"
+              v-model="editor.draft.sources"
+              name="forwarding-sources"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              class="font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('network.forwarding.field.networkTarget')"
+            :hint="t('network.forwarding.hint.networkTarget')"
+            :error="problemOf('networkTarget')"
+          >
+            <AppInput
+              :id="id"
+              v-model="editor.draft.networkTarget"
+              name="forwarding-network-target"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              class="font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+        </fieldset>
         <fieldset class="grid gap-4 sm:grid-cols-2">
           <legend class="sr-only">
             {{ t("network.forwarding.field.listenHost") }}
           </legend>
           <AppField
-            v-slot="{ id }"
+            v-slot="{ id, describedBy, invalid }"
             :label="t('network.forwarding.field.listenHost')"
+            :error="problemOf('listenHost')"
           >
+            <AppInput
+              v-if="editor.draft.private"
+              :id="id"
+              v-model="editor.draft.listenHost"
+              name="forwarding-listen-host"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              class="font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
             <AppSelect
+              v-else
               :id="id"
               v-model="editor.draft.listenHost"
               :label="t('network.forwarding.field.listenHost')"
@@ -656,10 +762,24 @@ async function submitEditor(): Promise<void> {
             {{ t("network.forwarding.field.targetHost") }}
           </legend>
           <AppField
-            v-slot="{ id }"
+            v-slot="{ id, describedBy, invalid }"
             :label="t('network.forwarding.field.targetHost')"
+            :error="problemOf('targetHost')"
           >
+            <AppInput
+              v-if="editor.draft.private"
+              :id="id"
+              v-model="editor.draft.targetHost"
+              name="forwarding-target-host"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              class="font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
             <AppSelect
+              v-else
               :id="id"
               v-model="editor.draft.targetHost"
               :label="t('network.forwarding.field.targetHost')"
@@ -790,7 +910,7 @@ async function submitEditor(): Promise<void> {
         <AppCheckbox v-model="editor.draft.enabled" name="forwarding-enabled">
           {{ t("network.forwarding.field.enabled") }}
         </AppCheckbox>
-        <AppAlert v-if="editor.original?.privateNetwork" tone="notice">
+        <AppAlert v-if="editor.original?.network" tone="notice">
           {{ t("network.forwarding.privateNetworkHint") }}
         </AppAlert>
         <p v-if="problemOf('form')" role="alert" class="text-[13px] text-bad">

@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "伺服器要求重定向，這裡不支援。",
     "stun_invalid_response": "伺服器的應答無法解析。",
     "stun_server_error": "伺服器報告了錯誤。",
-    "stun_config_changed": "設定在探測期間變了，請重新探測。"
+    "stun_config_changed": "設定在探測期間變了，請重新探測。",
+    "network_invalid": "業務網路之策不合法。",
+    "network_management_policy_required": "此部署劃定了管理網路，業務網路規則不能如此配置。",
+    "network_management_network_reserved": "聽址或來源網段與管理網路重疊。",
+    "network_management_port_reserved": "聽埠或標埠與管理之門相衝。"
   }
 }

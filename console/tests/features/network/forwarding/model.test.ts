@@ -69,7 +69,7 @@ describe("forwarding rules", () => {
       enabled: true,
       maxConnections: 0,
       idleSeconds: 0,
-      privateNetwork: false,
+      network: null,
     });
     expect(rules[1].protocol).toBe("tcp");
     expect(rules[2]).toMatchObject({
@@ -82,12 +82,90 @@ describe("forwarding rules", () => {
   it("keep the stored service, so what this page does not edit survives a change", () => {
     const withPolicy = {
       ...relay,
-      network: { mode: "private-v1", sourceCIDRs: ["10.0.0.0/8"] },
+      network: {
+        mode: "private-v1",
+        sourceCIDRs: ["10.0.0.0/8"],
+        targetCIDR: "10.0.0.0/8",
+      },
     };
     const rule = parseForwarding(withPolicy);
-    expect(rule.privateNetwork).toBe(true);
+    expect(rule.network).toEqual({
+      sources: ["10.0.0.0/8"],
+      target: "10.0.0.0/8",
+    });
     const edited = payload({ ...draftOf(rule), enabled: false }, rule);
     expect(edited).toEqual({ ...withPolicy, enabled: false });
+  });
+
+  it("accept a private-network draft that names real networks, and refuse the rest", () => {
+    const good: Parameters<typeof draftProblems>[0] = {
+      ...newDraft(),
+      name: "lan",
+      listenHost: "192.168.31.158",
+      listenPort: "18130",
+      targetHost: "192.168.31.9",
+      targetPort: "19130",
+      private: true,
+      sources: "192.168.31.0/24, 10.77.0.0/24",
+      networkTarget: "192.168.31.0/24",
+    };
+    expect(draftProblems(good, [], "127.0.0.1:16667")).toEqual({});
+    // A loopback host, a non-canonical prefix, a duplicate and a target
+    // outside its network are all refused before the server is asked.
+    expect(
+      draftProblems({ ...good, listenHost: "127.0.0.1" }, [], "x"),
+    ).toMatchObject({ listenHost: "private_host_invalid" });
+    expect(
+      draftProblems({ ...good, targetHost: "::1" }, [], "x"),
+    ).toMatchObject({ targetHost: "private_host_invalid" });
+    expect(
+      draftProblems({ ...good, sources: "192.168.31.0/8" }, [], "x"),
+    ).toMatchObject({ sources: "sources_invalid" });
+    expect(
+      draftProblems(
+        { ...good, sources: "10.77.0.0/24, 10.77.0.0/24" },
+        [],
+        "x",
+      ),
+    ).toMatchObject({ sources: "sources_duplicate" });
+    expect(
+      draftProblems({ ...good, networkTarget: "10.77.0.0/24" }, [], "x"),
+    ).toMatchObject({ networkTarget: "network_target_outside" });
+  });
+
+  it("send the private-network approval for review, and take it back off", () => {
+    const on = payload({
+      ...newDraft(),
+      name: "lan",
+      listenHost: "192.168.31.158",
+      listenPort: "18130",
+      targetHost: "192.168.31.9",
+      targetPort: "19130",
+      enabled: true,
+      private: true,
+      sources: "192.168.31.0/24",
+      networkTarget: "192.168.31.0/24",
+    });
+    expect(on.network).toEqual({
+      mode: "private-v1",
+      sourceCIDRs: ["192.168.31.0/24"],
+      targetCIDR: "192.168.31.0/24",
+    });
+    expect(on.listen).toBe("192.168.31.158:18130");
+    const off = payload({
+      ...newDraft(),
+      name: "local",
+      listenPort: "18131",
+      targetPort: "19131",
+      private: false,
+      sources: "leftover",
+      networkTarget: "leftover",
+    });
+    expect(off.network).toBeUndefined();
+    // The change review reads the approval as one row.
+    const before = parseForwarding(on);
+    const after = parseForwarding({ ...on, network: undefined });
+    expect(changes(before, after)).toMatchObject([{ field: "network" }]);
   });
 
   it("refuse a service of their kind that they cannot read", () => {
@@ -124,6 +202,9 @@ describe("the form", () => {
       maxConnections: "",
       idleSeconds: "",
       maxSessions: "",
+      private: false,
+      sources: "",
+      networkTarget: "",
     });
     expect(defaultLimits).toEqual({
       tcp: { maxConnections: 64, idleSeconds: 60 },
@@ -257,6 +338,9 @@ describe("the form", () => {
       maxConnections: "16",
       idleSeconds: "",
       maxSessions: "",
+      private: false,
+      sources: "",
+      networkTarget: "",
     });
     expect(
       draftOf(

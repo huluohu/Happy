@@ -41,14 +41,20 @@
       "limits": "連線之限",
       "maxConnections": "至多連數",
       "idleSeconds": "閒置逾時（秒）",
-      "maxSessions": "至多會數"
+      "maxSessions": "至多會數",
+      "private": "業務網路",
+      "sources": "許連之來源網段",
+      "networkTarget": "標址所在網段"
     },
     "hint": {
       "name": "一至四十八字：字母、數字、底線或連號，以字母或數字為首。",
       "limits": "虛則用其常。",
       "maxConnections": "一至六十四，常為 {default}。",
       "idleSeconds": "一至三百，常為 {default}。",
-      "maxSessions": "一至三十二，常為 {default}。"
+      "maxSessions": "一至三十二，常為 {default}。",
+      "privateOn": "規則將聽於本機內網之址；惟來源網段內之器得連。",
+      "sources": "以逗號隔之，內網網段一至八（如 192.168.1.0/24）。",
+      "networkTarget": "標址當在其中。"
     },
     "problem": {
       "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
@@ -56,7 +62,13 @@
       "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
       "same_endpoint": "所聽所標，不可同址。",
       "management_target": "所聽所標，皆不可為管理之門。",
-      "limit_invalid": "逾其所許之界。"
+      "limit_invalid": "逾其所許之界。",
+      "private_host_invalid": "當為本機內網 IPv4 之址。",
+      "host_invalid": "本機之規，惟用 127.0.0.1 或 ::1。",
+      "sources_invalid": "當為合法內網網段一至八，如 192.168.1.0/24。",
+      "sources_duplicate": "來源網段有重。",
+      "network_target_invalid": "當為合法內網網段，如 192.168.1.0/24。",
+      "network_target_outside": "標址不在其內。"
     },
     "review": {
       "createTitle": "新立此轉送？",
@@ -76,14 +88,16 @@
       "idleSeconds": "閒置逾時（秒）",
       "maxSessions": "至多會數",
       "on": "啟",
-      "off": "廢"
+      "off": "廢",
+      "network": "業務網路"
     },
     "result": {
       "applied": "已施。",
       "applying": "方施…",
       "failed": "施之未成。",
       "unknown": "後果未知。請察表中今況，而後決其復試與否。"
-    }
+    },
+    "privateBlocked": "業務網路歸部署所掌，此處不得新立。"
   },
   "ddns": {
     "title": "DDNS",

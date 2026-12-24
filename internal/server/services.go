@@ -20,6 +20,8 @@ func (s *Server) services(w http.ResponseWriter, r *http.Request, p core.Princip
 	}
 	write(w, 200, struct {
 		core.ServicesView
-		CanWrite bool `json:"canWrite"`
-	}{view, writeCapability(p)})
+		CanWrite                   bool `json:"canWrite"`
+		PrivateNetworkBlocked      bool `json:"privateNetworkBlocked"`
+		CanConfigurePrivateNetwork bool `json:"canConfigurePrivateNetwork"`
+	}{view, writeCapability(p), s.gateway.PrivateNetworkBlocked(), s.gateway.CanConfigurePrivateNetwork(p)})
 }

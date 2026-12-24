@@ -13,6 +13,12 @@ export interface ServicesState {
   writeBlocked: boolean;
   /** The asking member is an unrestricted owner, as on /api/state. */
   canWrite: boolean;
+  /**
+   * The deployment's private network is spoken for by another policy, and the
+   * asking member may open rules onto it. Absent answers mean no and no.
+   */
+  privateNetworkBlocked: boolean;
+  canConfigurePrivateNetwork: boolean;
   services: StoredSpec[];
   /** How a service is doing, by name. No entry means nothing runs for it. */
   runtime: Record<string, string>;
@@ -66,6 +72,8 @@ export function parseServicesState(value: unknown): ServicesState {
     appliedVersion: value.appliedVersion,
     writeBlocked: value.writeBlocked,
     canWrite: value.canWrite,
+    privateNetworkBlocked: value.privateNetworkBlocked === true,
+    canConfigurePrivateNetwork: value.canConfigurePrivateNetwork === true,
     services: value.services.map(named),
     runtime,
   };
@@ -196,6 +204,14 @@ export function serviceProblem(error: unknown): string {
       "services.error.tcp_policy_change_requires_stop",
     invalid_udp_policy: "services.error.invalid_udp_policy",
     management_target_denied: "services.error.management_target_denied",
+    // The rule's private-network approval is malformed or does not hold.
+    network_invalid: "services.error.network_invalid",
+    network_management_policy_required:
+      "services.error.network_management_policy_required",
+    network_management_network_reserved:
+      "services.error.network_management_network_reserved",
+    network_management_port_reserved:
+      "services.error.network_management_port_reserved",
     // Enabling a rule dials its target once; nothing else retries it.
     target_unreachable: "services.error.target_unreachable",
     capacity: "services.error.capacity",

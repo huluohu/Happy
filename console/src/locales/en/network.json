@@ -41,14 +41,20 @@
       "limits": "Connection limits",
       "maxConnections": "Maximum connections",
       "idleSeconds": "Idle timeout (s)",
-      "maxSessions": "Maximum sessions"
+      "maxSessions": "Maximum sessions",
+      "private": "Private network",
+      "sources": "Allowed source networks",
+      "networkTarget": "Target network"
     },
     "hint": {
       "name": "1–48 characters: letters, digits, underscores or hyphens, starting with a letter or digit.",
       "limits": "Leave empty to use the default.",
       "maxConnections": "1–64, default {default}.",
       "idleSeconds": "1–300, default {default}.",
-      "maxSessions": "1–32, default {default}."
+      "maxSessions": "1–32, default {default}.",
+      "privateOn": "The rule listens on one of this machine's private addresses; only devices in the source networks may connect.",
+      "sources": "Comma-separated, 1–8 private networks (such as 192.168.1.0/24).",
+      "networkTarget": "The target address must sit inside this network."
     },
     "problem": {
       "name_invalid": "The name must start with a letter or digit, use only letters, digits, underscores and hyphens, and be at most 48 characters.",
@@ -56,7 +62,13 @@
       "port_invalid": "The port must be between 1024 and 65535.",
       "same_endpoint": "The listener and the target cannot be the same address.",
       "management_target": "The listener and the target cannot be the management address itself.",
-      "limit_invalid": "Out of the allowed range."
+      "limit_invalid": "Out of the allowed range.",
+      "private_host_invalid": "Must be a private IPv4 address of this machine (10.x, 172.16–31.x, 192.168.x).",
+      "host_invalid": "A local rule listens on 127.0.0.1 or ::1.",
+      "sources_invalid": "Must be 1–8 private networks, such as 192.168.1.0/24.",
+      "sources_duplicate": "The source networks repeat.",
+      "network_target_invalid": "Must be a private network, such as 192.168.1.0/24.",
+      "network_target_outside": "The target address is outside this network."
     },
     "review": {
       "createTitle": "Create this forwarding?",
@@ -76,14 +88,16 @@
       "idleSeconds": "Idle timeout (s)",
       "maxSessions": "Maximum sessions",
       "on": "On",
-      "off": "Off"
+      "off": "Off",
+      "network": "Private network"
     },
     "result": {
       "applied": "Applied.",
       "applying": "Applying…",
       "failed": "It was not applied.",
       "unknown": "The outcome is not known. Check the current state in the list before trying again."
-    }
+    },
+    "privateBlocked": "This instance's private network is managed by its deployment, so no private rules can be created here."
   },
   "ddns": {
     "title": "DDNS",

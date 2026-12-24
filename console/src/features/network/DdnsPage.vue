@@ -77,6 +77,8 @@ const list = computed<DDNSRecord[]>(() => {
     appliedVersion: state.appliedVersion,
     writeBlocked: state.writeBlocked,
     canWrite: state.canWrite,
+    privateNetworkBlocked: state.privateNetworkBlocked,
+    canConfigurePrivateNetwork: state.canConfigurePrivateNetwork,
     services: state.services,
     runtime: state.runtime,
   });

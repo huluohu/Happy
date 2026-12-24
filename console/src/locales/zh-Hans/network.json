@@ -41,14 +41,20 @@
       "limits": "连接限制",
       "maxConnections": "最大连接数",
       "idleSeconds": "空闲超时（秒）",
-      "maxSessions": "最大会话数"
+      "maxSessions": "最大会话数",
+      "private": "业务网络",
+      "sources": "允许连接的来源网段",
+      "networkTarget": "目标所在网段"
     },
     "hint": {
       "name": "1–48 个字符：字母、数字、下划线或连字符，以字母或数字开头。",
       "limits": "留空用默认值。",
       "maxConnections": "1–64，默认 {default}。",
       "idleSeconds": "1–300，默认 {default}。",
-      "maxSessions": "1–32，默认 {default}。"
+      "maxSessions": "1–32，默认 {default}。",
+      "privateOn": "规则将监听在本机的内网地址上；只有来源网段里的设备能连。",
+      "sources": "逗号分隔，1–8 个内网网段（如 192.168.1.0/24）。",
+      "networkTarget": "目标地址必须落在这个网段内。"
     },
     "problem": {
       "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
@@ -56,7 +62,13 @@
       "port_invalid": "端口须在 1024–65535 之间。",
       "same_endpoint": "监听和目标不能是同一个地址。",
       "management_target": "监听或目标不能是管理入口本身。",
-      "limit_invalid": "超出允许的范围。"
+      "limit_invalid": "超出允许的范围。",
+      "private_host_invalid": "须是本机的内网 IPv4 地址（10.x、172.16–31.x、192.168.x）。",
+      "host_invalid": "本机规则只能用 127.0.0.1 或 ::1。",
+      "sources_invalid": "须是 1–8 个合法的内网网段，如 192.168.1.0/24。",
+      "sources_duplicate": "来源网段有重复。",
+      "network_target_invalid": "须是合法的内网网段，如 192.168.1.0/24。",
+      "network_target_outside": "目标地址不在这个网段内。"
     },
     "review": {
       "createTitle": "新建这条转发？",
@@ -76,14 +88,16 @@
       "idleSeconds": "空闲超时（秒）",
       "maxSessions": "最大会话数",
       "on": "开",
-      "off": "关"
+      "off": "关",
+      "network": "业务网络"
     },
     "result": {
       "applied": "已应用。",
       "applying": "正在应用…",
       "failed": "没有应用成功。",
       "unknown": "结果还不知道。请核对列表里的当前状态，再决定是否重试。"
-    }
+    },
+    "privateBlocked": "这个实例的业务网络由部署侧管理，这里不能新建私网规则。"
   },
   "ddns": {
     "title": "DDNS",

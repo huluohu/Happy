@@ -25,6 +25,8 @@ const state = {
   appliedVersion: 0,
   writeBlocked: false,
   canWrite: true,
+  privateNetworkBlocked: false,
+  canConfigurePrivateNetwork: true,
   services: [relay],
   runtime: { relay: "stopped" },
 };
@@ -34,6 +36,14 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the service list", () => {
   it("reads what the server sends and keeps every field of a service", () => {
     expect(parseServicesState(state)).toEqual(state);
+    // A deployment whose private network is spoken for says so; a list
+    // without the flags is an older answer and means no to both.
+    expect(
+      parseServicesState({ ...state, privateNetworkBlocked: true }),
+    ).toEqual({ ...state, privateNetworkBlocked: true });
+    expect(
+      parseServicesState({ ...state, canConfigurePrivateNetwork: false }),
+    ).toEqual({ ...state, canConfigurePrivateNetwork: false });
     // A service's own fields are not interpreted: a page sends back what it did not edit.
     expect(
       parseServicesState({

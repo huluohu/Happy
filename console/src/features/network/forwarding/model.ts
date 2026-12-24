@@ -6,7 +6,7 @@ export type Protocol = "tcp" | "udp";
 export interface Forwarding {
   name: string;
   protocol: Protocol;
-  /** `host:port`, where the host is 127.0.0.1 or [::1]. */
+  /** `host:port`, where the host is 127.0.0.1, [::1], or a private IPv4. */
   listen: string;
   target: string;
   enabled: boolean;
@@ -14,8 +14,11 @@ export interface Forwarding {
   maxConnections: number;
   idleSeconds: number;
   maxSessions: number;
-  /** A private-network policy rides on this rule. This page keeps it and does not edit it. */
-  privateNetwork: boolean;
+  /**
+   * The private-network approval this rule carries: who may connect, and the
+   * network the target sits in. Null is the plain loopback rule.
+   */
+  network: { sources: string[]; target: string } | null;
   /** The service as stored, so a change sends back everything this page leaves alone. */
   spec: StoredSpec;
 }
@@ -38,6 +41,35 @@ const limit = (value: unknown): number => {
   throw new Error("forwarding_invalid");
 };
 
+/**
+ * The private-network approval as stored: a policy the server has already
+ * validated, so what survives parsing is what the page shows and sends back.
+ */
+export function networkOf(spec: StoredSpec): Forwarding["network"] {
+  const policy = spec.network;
+  if (policy === undefined || policy === null) return null;
+  if (
+    typeof policy !== "object" ||
+    (policy as Record<string, unknown>).mode !== "private-v1"
+  ) {
+    throw new Error("forwarding_invalid");
+  }
+  const value = policy as Record<string, unknown>;
+  const sources = value.sourceCIDRs;
+  if (
+    !Array.isArray(sources) ||
+    sources.length < 1 ||
+    sources.some((s) => typeof s !== "string") ||
+    typeof value.targetCIDR !== "string"
+  ) {
+    throw new Error("forwarding_invalid");
+  }
+  return {
+    sources: sources as string[],
+    target: value.targetCIDR,
+  };
+}
+
 export function parseForwarding(spec: StoredSpec): Forwarding {
   if (
     !isForwarding(spec) ||
@@ -59,7 +91,7 @@ export function parseForwarding(spec: StoredSpec): Forwarding {
       protocol === "udp" ? spec.udpIdleSeconds : spec.tcpIdleSeconds,
     ),
     maxSessions: limit(spec.udpMaxSessions),
-    privateNetwork: spec.network !== undefined && spec.network !== null,
+    network: networkOf(spec),
     spec,
   };
 }
@@ -80,6 +112,15 @@ export interface ForwardingDraft {
   maxConnections: string;
   idleSeconds: string;
   maxSessions: string;
+  /**
+   * The private-network approval the form edits: whether the rule listens on
+   * the deployment network at all, who may connect, and where the target sits.
+   */
+  private: boolean;
+  /** The source prefixes as typed, separated by commas. */
+  sources: string;
+  /** The target's network, as one prefix. */
+  networkTarget: string;
 }
 
 /** What an empty limit field means. */
@@ -103,6 +144,9 @@ export function newDraft(): ForwardingDraft {
     maxConnections: "",
     idleSeconds: "",
     maxSessions: "",
+    private: false,
+    sources: "",
+    networkTarget: "",
   };
 }
 
@@ -130,6 +174,9 @@ export function draftOf(rule: Forwarding): ForwardingDraft {
       rule.protocol === "tcp" ? String(rule.maxConnections || "") : "",
     idleSeconds: String(rule.idleSeconds || ""),
     maxSessions: rule.protocol === "udp" ? String(rule.maxSessions || "") : "",
+    private: rule.network !== null,
+    sources: rule.network?.sources.join(", ") ?? "",
+    networkTarget: rule.network?.target ?? "",
   };
 }
 
@@ -137,6 +184,10 @@ export type Field =
   | "name"
   | "listenPort"
   | "targetPort"
+  | "listenHost"
+  | "targetHost"
+  | "sources"
+  | "networkTarget"
   | "form"
   | "maxConnections"
   | "idleSeconds"
@@ -153,6 +204,56 @@ const validPort = (port: number | null): port is number =>
 const within = (text: string, low: number, high: number): boolean =>
   text === "" ||
   (/^\d{1,4}$/.test(text) && Number(text) >= low && Number(text) <= high);
+
+// ---- private networks --------------------------------------------------------
+
+/** Reads a canonical dotted IPv4; leading zeros are not the server's spelling. */
+function ipv4Number(text: string): number | undefined {
+  const parts = text.split(".");
+  if (
+    parts.length !== 4 ||
+    parts.some((p) => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255)
+  ) {
+    return undefined;
+  }
+  return parts.reduce((a, p) => (a * 256 + Number(p)) >>> 0, 0);
+}
+
+const isPrivate = (n: number): boolean =>
+  n >>> 24 === 10 || n >>> 20 === 2753 || n >>> 16 === 49320;
+
+/** A private IPv4 host as the server spells it: canonical, wholly RFC1918. */
+function privateHost(text: string): number | undefined {
+  const n = ipv4Number(text);
+  return n !== undefined && isPrivate(n) ? n : undefined;
+}
+
+/**
+ * A source or target network: a masked canonical RFC1918 prefix, or the
+ * loopback exception the server admits alongside them. Same shape, or no.
+ */
+function privatePrefix(text: string): boolean {
+  const [ip, bits, ...extra] = text.split("/");
+  const n = ipv4Number(ip ?? "");
+  if (extra.length || n === undefined || !/^(0|[1-9]\d?)$/.test(bits ?? ""))
+    return false;
+  const size = 2 ** (32 - Number(bits));
+  if (n % size !== 0) return false;
+  return text === "127.0.0.1/32" || (isPrivate(n) && isPrivate(n + size - 1));
+}
+
+/** Whether a private host sits inside a private prefix. */
+function prefixHolds(prefixText: string, host: string): boolean {
+  const [ip, bits] = prefixText.split("/");
+  const start = ipv4Number(ip ?? "");
+  const address = privateHost(host);
+  if (start === undefined || address === undefined) return false;
+  const size = 2 ** (32 - Number(bits));
+  return address >= start && address < start + size;
+}
+
+const sourceList = (text: string): string[] =>
+  text.split(",").map((s) => s.trim());
 
 /**
  * What the server would refuse, seen before it is asked. `taken` holds the
@@ -172,6 +273,37 @@ export function draftProblems(
   const targetPort = portOf(draft.targetPort);
   if (!validPort(listenPort)) found.listenPort = "port_invalid";
   if (!validPort(targetPort)) found.targetPort = "port_invalid";
+  if (draft.private) {
+    // On the deployment network both ends are private IPv4 hosts, the
+    // sources are named by prefix, and the target sits inside its network.
+    if (privateHost(draft.listenHost) === undefined)
+      found.listenHost = "private_host_invalid";
+    if (privateHost(draft.targetHost) === undefined)
+      found.targetHost = "private_host_invalid";
+    const sources = sourceList(draft.sources);
+    if (
+      sources.length < 1 ||
+      sources.length > 8 ||
+      sources.some((s) => !s || !privatePrefix(s))
+    ) {
+      found.sources = "sources_invalid";
+    } else if (new Set(sources).size !== sources.length) {
+      found.sources = "sources_duplicate";
+    }
+    if (!privatePrefix(draft.networkTarget)) {
+      found.networkTarget = "network_target_invalid";
+    } else if (
+      !found.targetHost &&
+      !prefixHolds(draft.networkTarget, draft.targetHost)
+    ) {
+      found.networkTarget = "network_target_outside";
+    }
+  } else {
+    if (!loopbackHosts.includes(draft.listenHost as "127.0.0.1"))
+      found.listenHost = "host_invalid";
+    if (!loopbackHosts.includes(draft.targetHost as "127.0.0.1"))
+      found.targetHost = "host_invalid";
+  }
   if (validPort(listenPort) && validPort(targetPort)) {
     if (draft.listenHost === draft.targetHost && listenPort === targetPort) {
       found.form = "same_endpoint";
@@ -225,13 +357,22 @@ export function payload(
     if (draft.maxSessions !== "")
       spec.udpMaxSessions = Number(draft.maxSessions);
   }
-  return Object.assign(spec, {
+  delete spec.network;
+  const withNetwork: Record<string, unknown> = {
     kind: draft.protocol,
     name: draft.name,
     listen: endpoint(draft.listenHost, draft.listenPort),
     target: endpoint(draft.targetHost, draft.targetPort),
     enabled: draft.enabled,
-  }) as StoredSpec;
+  };
+  if (draft.private) {
+    withNetwork.network = {
+      mode: "private-v1",
+      sourceCIDRs: sourceList(draft.sources),
+      targetCIDR: draft.networkTarget.trim(),
+    };
+  }
+  return Object.assign(spec, withNetwork) as StoredSpec;
 }
 
 export type ChangeField =
@@ -239,6 +380,7 @@ export type ChangeField =
   | "protocol"
   | "listen"
   | "target"
+  | "network"
   | "enabled"
   | "maxConnections"
   | "idleSeconds"
@@ -257,6 +399,9 @@ function shown(rule: Forwarding): Record<ChangeField, string> {
     protocol: rule.protocol,
     listen: rule.listen,
     target: rule.target,
+    network: rule.network
+      ? `${rule.network.sources.join(", ")} → ${rule.network.target}`
+      : "",
     enabled: rule.enabled ? "on" : "off",
     maxConnections: String(
       rule.maxConnections || defaultLimits.tcp.maxConnections,
@@ -283,6 +428,7 @@ export function changes(
     "protocol",
     "listen",
     "target",
+    "network",
     "enabled",
     "maxConnections",
     "idleSeconds",
@@ -293,7 +439,11 @@ export function changes(
       ? order.filter((field) => field !== "maxSessions")
       : order.filter((field) => field !== "maxConnections");
   return fields
-    .filter((field) => was === null || was[field] !== now[field])
+    .filter((field) => {
+      // A rule born without a private network has nothing to say about one.
+      if (was === null) return field !== "network" || now.network !== "";
+      return was[field] !== now[field];
+    })
     .map((field) => ({
       field,
       before: was ? was[field] : "",

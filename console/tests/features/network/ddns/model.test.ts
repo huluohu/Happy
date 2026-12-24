@@ -52,6 +52,8 @@ function stateWith(...services: AnySpec[]): ServicesState {
     appliedVersion: 0,
     writeBlocked: false,
     canWrite: true,
+    privateNetworkBlocked: false,
+    canConfigurePrivateNetwork: true,
     services,
     runtime: {},
   };

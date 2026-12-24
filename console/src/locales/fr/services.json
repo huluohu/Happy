@@ -41,6 +41,10 @@
     "stun_redirect_unsupported": "Le serveur exige une redirection, ce qui n’est pas pris en charge ici.",
     "stun_invalid_response": "La réponse du serveur ne peut pas être analysée.",
     "stun_server_error": "Le serveur a signalé une erreur.",
-    "stun_config_changed": "La configuration a changé pendant le sondage. Sondez à nouveau."
+    "stun_config_changed": "La configuration a changé pendant le sondage. Sondez à nouveau.",
+    "network_invalid": "La politique de réseau privé n'est pas valide.",
+    "network_management_policy_required": "Ce déploiement a un réseau de gestion : la règle de réseau privé ne peut pas être configurée ainsi.",
+    "network_management_network_reserved": "L'adresse d'écoute ou un réseau source chevauche le réseau de gestion.",
+    "network_management_port_reserved": "Le port d'écoute ou de cible entre en conflit avec l'entrée de gestion."
   }
 }
