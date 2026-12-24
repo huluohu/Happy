@@ -578,8 +578,18 @@ const columns = computed<Column[]>(() => [
     phone: false,
   },
   // On a phone the route moves under the name; the wide columns step aside.
-  { key: "points", label: t("network.ddns.column.points"), width: "190px", phone: false },
-  { key: "address", label: t("network.ddns.column.address"), width: "150px", phone: false },
+  {
+    key: "points",
+    label: t("network.ddns.column.points"),
+    width: "190px",
+    phone: false,
+  },
+  {
+    key: "address",
+    label: t("network.ddns.column.address"),
+    width: "150px",
+    phone: false,
+  },
   { key: "status", label: t("network.ddns.column.status"), width: "96px" },
   { key: "enabled", label: t("network.ddns.column.enabled"), width: "64px" },
   {
