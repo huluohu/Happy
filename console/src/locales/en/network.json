@@ -512,11 +512,7 @@
       }
     },
     "config": {
-      "title": {
-        "add": "New connector",
-        "edit": "Edit connector",
-        "remove": "Remove connector"
-      },
+      "title": "Approved connectors",
       "add": "New",
       "remove": "Remove",
       "busy": "A running connector has to stop before it can change.",
@@ -530,6 +526,11 @@
         "add": "The connector is created.",
         "edit": "The connector is saved.",
         "remove": "The connector is removed."
+      },
+      "titles": {
+        "add": "New connector",
+        "edit": "Edit connector",
+        "remove": "Remove connector"
       }
     },
     "error": {

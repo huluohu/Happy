@@ -512,11 +512,7 @@
       }
     },
     "config": {
-      "title": {
-        "add": "Nova konektilo",
-        "edit": "Redakti konektilon",
-        "remove": "Retiri konektilon"
-      },
+      "title": "Aprobitaj konektiloj",
       "add": "Nova",
       "remove": "Retiri",
       "busy": "Kuranta konektilo devas halti antaŭ ol ĝi ŝanĝiĝas.",
@@ -530,6 +526,11 @@
         "add": "La konektilo estas kreita.",
         "edit": "La konektilo estas konservita.",
         "remove": "La konektilo estas retirita."
+      },
+      "titles": {
+        "add": "Nova konektilo",
+        "edit": "Redakti konektilon",
+        "remove": "Retiri konektilon"
       }
     },
     "error": {
