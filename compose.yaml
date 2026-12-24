@@ -3,9 +3,9 @@
 #   HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
 #
 # Then open https://localhost:16666 and create the first administrator in the
-# browser — no setup code, no token, plain HTTP between you and the container's
-# TLS management address. happy-init prepares the application volume and the
-# file directory once per start.
+# browser — no setup code, no token. The file directory becomes that
+# administrator's folder library. happy-init prepares the application volume
+# and the file directory once per start.
 # docker-compose.yml is reserved for the reviewed-digest installers under docker/.
 services:
   happy-init:

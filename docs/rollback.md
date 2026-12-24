@@ -1,6 +1,6 @@
 # Local rollback and recovery
 
-This development build is not a production release. Stop Happy before handling its private data directory; keep access-token private. Back up that directory while stopped, together with the exact binary and source commit. If the folder library uses a separate user-files mount, the application directory alone is not a complete backup. Backups contain local credentials: protect them, never include them in CI artifacts.
+This development build is not a production release. Stop Happy before handling its private data directory. Back up that directory while stopped, together with the exact binary and source commit. If the folder library uses a separate user-files mount, the application directory alone is not a complete backup. Backups contain local credentials: protect them, never include them in CI artifacts.
 
 ## Separate user-files mount
 
@@ -20,7 +20,7 @@ M09 adds the ipdb configuration kind and private content-addressed files under d
 
 ## Pending local identity transition
 
-Do not delete state.json.identity-pending or the permanent identity-required marker to force an older binary to start. New startup refuses pending identity transactions before any listener restoration. Use the current custody-checked local identity resume procedure in local-identity.md, review the exact saved candidate and confirm with fresh authority. Capacity/source mismatch or corrupt initialized identity is an explicit blocker; retain the private journal/state and use a separately qualified backup procedure. Rolling back a binary is not permission to roll back identity epochs, credentials or completed audit receipts. Never advertise bootstrap fallback for enrolled state.
+Do not delete state.json.identity-pending or the permanent identity-required marker to force an older binary to start. New startup refuses pending identity transactions before any listener restoration. Use the current custody-checked local identity resume procedure in local-identity.md, review the exact saved candidate and confirm with fresh authority. Capacity/source mismatch or corrupt initialized identity is an explicit blocker; retain the private journal/state and use a separately qualified backup procedure. Rolling back a binary is not permission to roll back identity epochs, credentials or completed audit receipts. There is no token or bootstrap fallback for enrolled state.
 
 
 ## Bounded stop-only history

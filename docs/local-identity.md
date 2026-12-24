@@ -2,11 +2,11 @@
 
 **Security correction, 2026-10-30:** Earlier evidence at4521cb3 required a valid existing administrator ACCOUNT, not verification of that administrator’s password. Recover and resume never accepted the current password; their OS-directory/TTY checks are custody, not independent application authorization. The relevant planner/journal/CLI source was unchanged from4521cb3 to772fca6: this was an overbroad prior report, not a new regression. Those local recovery/continuation writes are now disabled at CLI and core boundaries with local_recovery_authorization_required.
 
-Only genuine first initialization remains available through the procedure below. Recovery of a forgotten password, corrupt/missing identity, backup or interrupted initialization remains required in the product but is currently unavailable until independently provisioned proof and authenticated backup/journal policy exist. Do not delete state, identity markers or pending files to bypass this refusal. No remote reset endpoint exists. Normal enrolled login/account administration still uses actual current-password verification and its existing typed gateway.
+First initialization normally happens in the browser: a fresh instance starts in setup mode and its setup page creates the first administrator, open only while no owner exists. The procedure below is the offline alternative for a stopped instance. A forgotten password is reset on the machine through the admin socket (`happy account reset-password`); there is no reset over HTTP. Recovery of a corrupt or missing identity, a backup or an interrupted initialization remains required in the product but is currently unavailable until independently provisioned proof and authenticated backup/journal policy exist. Do not delete state, identity markers or pending files to bypass this refusal. Normal enrolled login/account administration still uses actual current-password verification and its existing typed gateway.
 
 ## First initialization
 
-Before initialization, use [the offline password policy check](password-policy.md#check-a-policy-before-first-initialization) to verify the selected policy file without opening the account store.
+Offline initialization of a stopped instance. The usual way is the setup page of a running instance (see the Docker and native guides). When a policy file replaces the built-in baseline, first use [the offline password policy check](password-policy.md#check-a-policy-before-first-initialization) to verify it without opening the account store.
 
 Use the OS owner of an existing private0700 directory,0600 regular single-link files and safe ancestry/ACLs. Stop Happy before taking the exclusive store lock. A controlling terminal and exact single-use plan confirmation are required. This is first enrollment, not a forgotten-password authority. Only absent or valid non-enrolled schema2 source with no enrolled marker/pending journal or running/unknown jobs qualifies; schema1, enrolled/corrupt/fenced state cannot initialize. Full malicious same-UID state/binary/memory replacement or deletion resistance is not claimed; filesystem custody does not prove past history after destruction of all evidence.
 
@@ -14,7 +14,7 @@ Prepare exactly username, displayName, newPassword, confirmPassword strings in a
 
     happy -data DATADIR -identity-action initialize -identity-input INPUTJSON -password-policy POLICYJSON
 
-Review the public plan and type its exact ID in the controlling terminal. Three-minute absolute expiry, one use, cancellation and source-change fences apply. Enabled service configurations remain but are disabled; re-enabling requires normal approval. No management/service listeners or bootstrap token are started/created by this CLI.
+Review the public plan and type its exact ID in the controlling terminal. Three-minute absolute expiry, one use, cancellation and source-change fences apply. Enabled service configurations remain but are disabled; re-enabling requires normal approval. No management or service listener is started by this CLI.
 
 ## Linux ACL capability evidence
 

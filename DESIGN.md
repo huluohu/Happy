@@ -24,9 +24,11 @@ omitted:
 
 # Happy / 大喜
 
+> **Scope (2026-12-24).** This file records the legacy console in `web/`, which now serves at `/legacy/`. The console that owns `/` is being rebuilt in `console/`: its rules are in [the rebuild design](docs/superpowers/specs/2026-12-23-frontend-redesign-design.md), its tokens in `console/src/styles/tokens.css` and the reasons behind each page in [the stage-1 plan](docs/superpowers/plans/2026-12-23-console-stage1.md). Where the two disagree, that design wins. Accounts and first run already differ product-wide: a fresh instance opens a setup page that creates the first administrator over plain HTTP, with no token, setup code or terminal step; sign-in is its own page; sessions slide (30 minutes idle, 12 hours at most, 30 days with「保持登录」); the built-in password policy applies unless a file replaces it; and a container's mounted file directory becomes the first owner's folder library.
+
 ## Overview
 
-Product/admin register for household network-service owners. Service state and safe configuration are the main task. The quiet geometric beast symbol is the single brand signature; no marketing hero, decorative charts, glass or large gradients. Source design remains intact in docs/reference/brand-v0.2; this root file describes the current implementation.
+Product/admin register for household network-service owners. Service state and safe configuration are the main task. The quiet geometric beast symbol is the single brand signature; no marketing hero, decorative charts, glass or large gradients. Source design remains intact in docs/reference/brand-v0.2; this root file describes the legacy console.
 
 The user has approved the four-theme direction and resumed development. Qilin and Baize remain replaceable candidates, selectable in settings; the default is a preview, not a final trademark choice. Symbols are original geometric SVG; wordmarks retain SVG text and have not been outlined. No trademark/similarity clearance or font guarantee is claimed.
 
@@ -100,6 +102,8 @@ Account entry is a shared header component: initials, actual identity and subord
 
 Enrolled login is a focused shared semantic-surface form: actual username/password, explicit visibility toggle, loading/retry/recovery and generic credential errors. Bootstrap uses its actual token mode only before enrollment. The actual account menu renders display name, subordinate username and role; it does not infer capabilities from a display label. This functional branch retains the existing navigation baseline; the separate softer grouped-navigation pilot is not promoted by this work.
 
+*Superseded 2026-12-23.* There is no bootstrap-token mode and no access-token file. Before an owner exists the page is the setup form; afterwards it is the standalone sign-in page.
+
 Own-profile editing is a functional account-menu destination, available only when the actual API reports the delivered capability. It uses restrained existing surfaces/fields and the same review frame as configuration changes. Username is read-only, only display name is editable, and current-password reauthentication is separate from the safe before/after review. No owner account-list/password/session-management action is implied. The softer grouped-navigation pilot remains separate.
 
 The account-access slice uses the functional baseline and shared semantic tokens; it does not merge the separate soft grouped-navigation pilot. Actual account metadata, effective scope and immediate session-loss warning precede approval. Viewers without authorized service names are never labelled all-service. Application-owned validation uses novalidate; secret fields clear on route leave.
@@ -111,6 +115,8 @@ Existing-account service scope is a named variant of AccountAccessView, using th
 AccountSessionsView is the canonical session-management owner, reached from the real current-session menu detail. It uses the existing table, native target select and shared ApprovalReview; no new palette or visual-pilot promotion. Public session labels are shortened technical metadata; identity, action scope and expiry carry the hierarchy.
 
 Local lifecycle guidance uses LocalIdentityGuide.vue as the single native disclosure owner beneath the actual login/auth-mode state. It consumes existing text/line/focus/theme geometry, without a new card system or change to the unapproved soft/navigation pilot. Local credential operations stay in the custody-checked terminal, with public plan review and no password in browser/argv/env/output; the disclosure is explanatory, not a remote recovery wizard. Unknown auth mode hides instructions rather than guessing a bootstrap state.
+
+*Superseded 2026-12-23.* Initialization is the setup page, and a forgotten password is reset with `happy account reset-password` on the machine; the sign-in page shows that command under「忘记密码？」.
 
 Selective session management extends the existing AccountSessionsView, not the pending visual pilot. Native scope select precedes a bounded native table with single radio selection and expanded full public-label disclosure. Other-only and ALL are separate named actions. Exact reviewed labels and explicit authorizing-session impact carry the security hierarchy; historical receipts state their original target/scope without pretending that an old session is the current one. Shared tokens/ApprovalReview/document scrolling are retained. No palette/type/brand token changes.
 

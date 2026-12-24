@@ -169,14 +169,15 @@ requires paired canonical same-port container bind plus an explicit valid privat
 management CIDR, including the existing actual socket-endpoint admission. Missing,
 empty, unmasked/public CIDR, mismatched-port and plaintext modes reject. Rejections occur
 before creating the data directory for conflicting CLI modes. Normal invalid
-startup may create its private directory/lock, but not a bootstrap token, state
-rewrite, restored service listener or Engine request.
+startup may create its private directory/lock, but no state rewrite, restored
+service listener or Engine request.
 
 The private Docker manager is loaded without network I/O before binding management.
 `OpenOptions.DockerManager` is trusted in-process operator custody, not HTTP data.
 The locked decoded identity book must contain the exact configured enabled,
-unscoped full owner BEFORE StartupCheck can create bootstrap credentials or any
-migration/save/listener restoration. A missing book/foreign owner rejects. Gateway
+unscoped full owner before any migration/save/listener restoration. A missing
+book or a foreign owner rejects; with the Docker manager requested, startup
+refuses while no owner exists (`docker_owner_required`). Gateway
 configures and owns this manager before restoring saved services; formal issued
 HTTPS account sessions and bound approvals are still required for every API call.
 No Docker target is observed or mutated merely by startup or metadata status.
@@ -196,7 +197,7 @@ Actual sequences include: no flag -> unavailable/zero Engine traffic; explicit
 input -> configured but zero traffic before inspect/approval; start and stop ->
 fresh original receipts; accepted POST+EOF -> unknown; no-flag reopen -> locked,
 original multiple receipts, no replay/Engine traffic. Bootstrap, wrong owner and
-public operator input reject without state/token mutation or Engine traffic.
+public operator input reject without state mutation or Engine traffic.
 Signal shutdown during an accepted blocked POST must close its network request,
 join safely, retain original unknown on reopen, never send inverse mutation, and
 release the management listening socket. No public tunnel/host daemon/account or

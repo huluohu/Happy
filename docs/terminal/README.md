@@ -16,7 +16,7 @@ Transport foundation: actual TLS WebSocket→fixed tr PTY→uppercase output→r
 ## Management admission slice (Linux/native verified, central UI pending)
 
 The controller requires an issued formal unrestricted-owner management session.
-Bootstrap, scoped principals and business credentials do not become terminal
+Scoped principals and business credentials do not become terminal
 administrators. Preview is bound to the original principal/session, identity
 version, configuration version and terminal revision. Execute saves durable
 intent before spawn. A single short-lived connection ticket is returned only by

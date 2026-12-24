@@ -1,4 +1,5 @@
-# Supported Docker Hub deployment. Use docker/install-hub.py with a reviewed digest.
+# Supported Docker Hub deployment. Use docker/install-hub.py with a reviewed digest;
+# the administrator is created on the setup page and the file root becomes their folder library.
 # Feature configuration happens in Happy; the application volume and file root stay separate.
 services:
   happy:

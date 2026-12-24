@@ -30,7 +30,7 @@ Jobs may now have operation exactly `terminal.start` or `terminal.stop`:
   extra fields, nulls and other operation/status/code combinations reject.
 - Dedicated receipt POST uses original planId+digest, returns the identical
   public job shape. Owner-only filtering applies to history/audit/receipt; a
-  scoped or bootstrap identity cannot run terminal administration.
+  scoped identity cannot run terminal administration.
 - `terminal.end` is an audit action, **not** a Job operation. Existing
   `/api/state.audit` remains empty. Dedicated audit projection supports it.
 

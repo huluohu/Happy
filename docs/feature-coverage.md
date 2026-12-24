@@ -13,7 +13,7 @@
 
 | 工作流 | 状态 | 缺口 / 边界 | 证据 |
 | --- | --- | --- | --- |
-| Docker 一份 Compose 直启并在浏览器完成首设 | 已实现 | 交接源码已有：根目录 `compose.yaml`、一次性 `happy-init`（自签 CA 与管理端证书、首设密码策略、设置码）、待首设模式与浏览器首设页；本机 Docker Engine（linux/arm64）与真实浏览器已验收。尚未发布为镜像，amd64 主机未实跑；旧的摘要固定安装方式保留为高级用法 | [progress.md](handoff/progress.md)（Docker 行）、[plan.md](handoff/plan.md) A1–A8、[docker-hub-install.md](docker-hub-install.md)、`compose.yaml`、`cmd/happy/first_run.go`、`internal/server/first_run.go`、`scripts/verify-compose-first-run.py` |
+| Docker 一份 Compose 直启并在浏览器完成首设 | 已实现 | 根目录 `compose.yaml`、一次性 `happy-init`（自签 CA 与管理端证书、内置密码策略文档、目录核对）、首设模式与设置页；页面建号时把文件目录登记为文件夹库。本机 Docker Engine（linux/arm64）与真实浏览器已验证；尚未发布为镜像，amd64 主机未实跑；按索引摘要首装保留为高级用法 | [docker-hub-install.md](docker-hub-install.md)、`compose.yaml`、`internal/server/setup.go`、`internal/core/identity_setup.go`、`scripts/check-compose-file-library.py` |
 | Linux 原生全新安装 | 已实现 | v0.1.3 已发布 amd64/arm64 便携版与 systemd 版；仅支持全新安装和同版重启 | [progress.md](handoff/progress.md)（Linux 行）、[native-linux-systemd.md](native-linux-systemd.md) |
 | Linux 跨版本升级与故障恢复 | 部分 | 候选实现与单测齐全，但全部基于 FakeHost/临时目录，无实走切换与恢复证据；升级演练的前置已在实验虚拟机打通（候选版构建、试验前进包、7 例执行器），真实主机上验证了旧版重开、候选版预检和升级的几种结局 | 7 例 `native-forward-v2` 证据未产出（卡在真实未决任务的铺垫），升级与恢复没有实走 | [progress.md](handoff/progress.md)（Linux 行）、[plan.md](handoff/plan.md) D1–D4、[evidence/2026-12-22/linux-native-d2-groundwork.txt](handoff/evidence/2026-12-22/linux-native-d2-groundwork.txt)、`packaging/native/linux-systemd/internal/native/upgrade.go`、`scripts/native-forward-evidence.py` |
 | OpenWrt 正式发布与验签安装 | 部分 | 签名密钥已生成并写入 `openwrt-signing`；向 v0.1.3 追加的编排已在 GitHub 上实跑，4 个安装包、3 个公钥和清单已追加到 v0.1.3 Release，软件源分支 `openwrt-feed` 已发布；25.12 的两个 APK 用官方 rootfs 自带的 apk 从已发布的源验签安装通过（两个架构） | 24.10 的两个 IPK 已发布但有缺陷：`data.tar.gz` 缺目录条目，OpenWrt 自带的 opkg 安装时漏掉 53 个文件。修复已写好并验证，未合入 `main`、未发布；已发布的包在替换或撤回之前不能用于安装。实机（路由器）安装、升级、卸载未做 | [progress.md](handoff/progress.md)（OpenWrt 行）、[plan.md](handoff/plan.md) B1–B4、[evidence/2026-12-22/openwrt-first-append-publish.txt](handoff/evidence/2026-12-22/openwrt-first-append-publish.txt)、`packaging/native/openwrt-procd/build-signed-ipk-feed.py`、`.github/workflows/openwrt-first-append.yml` |
@@ -80,7 +80,7 @@
 
 | 工作流 | 状态 | 缺口 / 边界 | 证据 |
 | --- | --- | --- | --- |
-| 账户与权限 | 已实现 | 多账户、范围授权、会话选择/注销、凭据修改、密码策略、首设认领 | `internal/server/accounts.go`、`internal/core/account_access.go`、[password-policy.md](password-policy.md)、[local-identity.md](local-identity.md) |
+| 账户与权限 | 已实现 | 多账户、范围授权、会话选择/注销、凭据修改、内置密码策略（可用私有文件替换）、设置页创建第一位管理员、本机重置密码 | `internal/server/accounts.go`、`internal/core/account_access.go`、`internal/core/identity_setup.go`、`cmd/happy/account.go`、[password-policy.md](password-policy.md)、[local-identity.md](local-identity.md) |
 | 审计日志 | 已实现 | 查询、按页导出、全量导出（六语言 CSV/Markdown） | `internal/server/audit_export.go`、[audit-full-export.md](audit-full-export.md) |
 | 访问日志 | 已实现 | 策略管理与查询 | `internal/server/access_log.go`、`web/src/components/AccessLogView.vue` |
 | 服务批量停用与配置导出 | 已实现 | 批量停用预览-回执、服务配置导出 | `internal/server/service_bulk_stop.go`、`internal/server/service_config_export.go` |

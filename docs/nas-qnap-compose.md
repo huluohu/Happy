@@ -64,7 +64,7 @@ NAS 的防火墙和管理口访问边界。以下步骤不应开放公网或附�
 
 1. 在 [QNAP Container Station 3 指南](https://www.qnap.com/en-us/how-to/tutorial/article/how-to-use-container-station-3) 的 **Applications → Create** 中，使用一个固定且独立的应用名，把 `happy-qnap.yml` 的内容贴入 YAML 编辑器，先 **Validate**。如版本拒绝某个安全字段，停止，不要删字段强装。不要启用附加 Web 端口。
 2. 创建后在 NAS 上确认实际容器的 Compose project 和 service 标签、镜像 ID、运行用户和端口。管理口只在 NAS 的 `127.0.0.1` 发布；应只有到 `/var/lib/happy` 的命名持久卷，`/tmp` 是临时内存盘。不得添加宿主目录或 Docker socket。
-3. 保留同一份导入 YAML 和实际 Compose 项目名，从 NAS 终端用 `docker compose -p <项目名> -f happy-qnap.yml` 作为命令前缀，按 [首次管理员初始化](docker.md#首次管理员初始化) 操作。每个命令确认针对本项目的 `happy` 服务；既有卷不要重复初始化。正式登录必须用自己的私有策略和账号，不能把临时引导登录当成完成。
+3. 要用自己的[密码策略](password-policy.md#format-and-provenance)，保留同一份导入 YAML 和实际 Compose 项目名，从 NAS 终端用 `docker compose -p <项目名> -f happy-qnap.yml` 作为命令前缀，按 [首次管理员初始化](docker.md#首次管理员初始化) 先导入再启动；没有策略文件就直接启动，使用内置规则。每个命令确认针对本项目的 `happy` 服务；既有卷不要重复初始化。管理员在下一步的浏览器里创建，没有临时登录。
 4. 通过已有且允许转发的 SSH 通道访问。如使用默认端口，从客户端运行 `ssh -N -L 127.0.0.1:16666:127.0.0.1:16666 user@nas`，在该客户端打开 `http://127.0.0.1:16666`。不把管理口改为公网或全网卡绑定。没有合格管理通道时不应以降低默认防护代替。
 5. 记录 NAS 型号、CPU、系统与 Container Station/Compose 版本、镜像 ID、精确配置、实际发布与挂载；验证健康、正式管理员登录、配置读回、重建后保留。升级沿用原应用名和卷；先备份，再在独立测试卷实测恢复、登录和文件字节核对。不要删生产卷、覆盖原卷或强行回退不兼容的 schema。
 
