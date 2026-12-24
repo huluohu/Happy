@@ -119,10 +119,16 @@ const actionOf = (job: OverviewJob) => {
     : jobAction(job.operation);
 };
 
-// Everything the overview offers as a shortcut lives in the current console
-// until that module moves over.
-const quickActions = computed<{ icon: IconName; label: string }[]>(() => [
-  { icon: "arrowLeftRight", label: t("overview.quick.portForwarding") },
+// A shortcut goes to this console once its module has moved over, and to the
+// current console until then.
+const quickActions = computed<
+  { icon: IconName; label: string; to?: { name: string } }[]
+>(() => [
+  {
+    icon: "arrowLeftRight",
+    label: t("overview.quick.portForwarding"),
+    to: { name: "forwarding" },
+  },
   { icon: "shieldCheck", label: t("overview.quick.certificate") },
   { icon: "terminal", label: t("overview.quick.terminal") },
   { icon: "calendarClock", label: t("overview.quick.schedule") },
@@ -295,8 +301,15 @@ const quickActions = computed<{ icon: IconName; label: string }[]>(() => [
               </AppStatus>
             </template>
             <template #cell-details="{ row }">{{ detailsOf(row) }}</template>
-            <template #cell-view>
-              <a class="linkbtn" href="/legacy/">{{
+            <template #cell-view="{ row }">
+              <!-- A forwarding rule has its page here now. -->
+              <RouterLink
+                v-if="row.kind === 'tcp' || row.kind === 'udp'"
+                class="linkbtn"
+                :to="{ name: 'forwarding' }"
+                >{{ t("overview.services.view") }}</RouterLink
+              >
+              <a v-else class="linkbtn" href="/legacy/">{{
                 t("overview.services.view")
               }}</a>
             </template>
@@ -372,7 +385,11 @@ const quickActions = computed<{ icon: IconName; label: string }[]>(() => [
         <AppCard :title="t('overview.quick.title')">
           <ul class="quick">
             <li v-for="action in quickActions" :key="action.label">
-              <a href="/legacy/">
+              <RouterLink v-if="action.to" :to="action.to">
+                <span class="qic"><AppIcon :name="action.icon" /></span>
+                <span>{{ action.label }}</span>
+              </RouterLink>
+              <a v-else href="/legacy/">
                 <span class="qic"><AppIcon :name="action.icon" /></span>
                 <span>{{ action.label }}</span>
               </a>

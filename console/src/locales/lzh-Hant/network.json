@@ -1,0 +1,88 @@
+{
+  "forwarding": {
+    "title": "埠轉送",
+    "description": "至本機某埠之連，轉而他往。",
+    "add": "新立轉送",
+    "search": "檢索名或埠",
+    "filter": {
+      "label": "簡擇",
+      "all": "悉數",
+      "running": "行中",
+      "off": "已廢",
+      "attention": "待理"
+    },
+    "empty": "未有轉送之規。",
+    "emptySearch": "無相合之轉送規。",
+    "readonly": "爾惟可觀轉送之規；立與改，須司理為之。",
+    "column": {
+      "name": "名",
+      "protocol": "協定",
+      "listen": "所聽",
+      "target": "轉至",
+      "status": "況",
+      "enabled": "啟用",
+      "actions": "行"
+    },
+    "switch": "啟用 {name}",
+    "edit": "纂之",
+    "privateNetwork": "業務網路",
+    "privateNetworkHint": "此規帶業務網路之策。餘項於此如常纂之，其策仍舊。",
+    "createTitle": "新立埠轉送",
+    "editTitle": "纂 {name}",
+    "editorDescription": "所聽所標皆在本機；標埠之上，先須有服務方行。",
+    "field": {
+      "name": "名",
+      "protocol": "協定",
+      "listenHost": "聽址",
+      "listenPort": "聽埠",
+      "targetHost": "標址",
+      "targetPort": "標埠",
+      "enabled": "存而即行",
+      "limits": "連線之限",
+      "maxConnections": "至多連數",
+      "idleSeconds": "閒置逾時（秒）",
+      "maxSessions": "至多會數"
+    },
+    "hint": {
+      "name": "一至四十八字：字母、數字、底線或連號，以字母或數字為首。",
+      "limits": "虛則用其常。",
+      "maxConnections": "一至六十四，常為 {default}。",
+      "idleSeconds": "一至三百，常為 {default}。",
+      "maxSessions": "一至三十二，常為 {default}。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "same_endpoint": "所聽所標，不可同址。",
+      "management_target": "所聽所標，皆不可為管理之門。",
+      "limit_invalid": "逾其所許之界。"
+    },
+    "review": {
+      "createTitle": "新立此轉送？",
+      "editTitle": "改 {name}？",
+      "enableTitle": "啟用 {name}？",
+      "enableBody": "將於 {listen} 聽之。",
+      "disableTitle": "廢 {name}？",
+      "disableBody": "將止 {listen} 之聽，現有之連皆斷。"
+    },
+    "change": {
+      "name": "名",
+      "protocol": "協定",
+      "listen": "所聽",
+      "target": "轉至",
+      "enabled": "啟用",
+      "maxConnections": "至多連數",
+      "idleSeconds": "閒置逾時（秒）",
+      "maxSessions": "至多會數",
+      "on": "啟",
+      "off": "廢"
+    },
+    "result": {
+      "applied": "已施。",
+      "applying": "方施…",
+      "failed": "施之未成。",
+      "unknown": "後果未知。請察表中今況，而後決其復試與否。"
+    }
+  }
+}

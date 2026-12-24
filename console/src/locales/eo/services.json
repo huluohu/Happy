@@ -1,0 +1,27 @@
+{
+  "review": {
+    "title": "Konfirmu la ŝanĝon",
+    "field": "Kampo",
+    "before": "Nun",
+    "after": "Ŝanĝi al",
+    "unchanged": "Nenio ŝanĝiĝas.",
+    "apply": "Apliki",
+    "cancel": "Nuligi"
+  },
+  "error": {
+    "invalid_input": "Kampo ne estas akceptebla. Kontrolu ĝin kaj reprovu.",
+    "invalid_spec": "Ĉi tiu agordo ne estas akceptebla. Kontrolu la nomon, adresojn kaj pordojn.",
+    "listen_conflict": "Alia ŝaltita regulo jam aŭskultas ĉe tiu ĉi adreso kaj pordo. Elektu alian.",
+    "forward_cycle": "La celo kaj la aŭskulto formus ciklon. Ŝanĝu la celon.",
+    "tcp_policy_invalid": "Konektaj limoj devas esti inter 1 kaj 64 konektoj kaj inter 1 kaj 300 sekundoj.",
+    "tcp_policy_change_requires_stop": "Malŝaltu ĉi tiun regulon antaŭ ol ŝanĝi ĝiajn konektajn limojn.",
+    "invalid_udp_policy": "UDP-limoj devas esti inter 1 kaj 300 sekundoj kaj inter 1 kaj 32 seancoj.",
+    "management_target_denied": "La aŭskulto kaj la celo ne povas esti la administra adreso mem.",
+    "capacity": "La instanco atingis sian nombron da servoj.",
+    "forbidden": "Vi ne povas ŝanĝi ĉi tiun agordon.",
+    "plan_expired": "Ĉi tiu konfirmo eksvalidiĝis. Sendu la ŝanĝon denove.",
+    "unavailable": "Happy ne povas konservi agordon nun. Reprovu poste.",
+    "outcome_unknown": "La rezulto de la lasta sendo ne estas konata. Refreŝigu, kontrolu la nunan staton, kaj poste decidiu ĉu reprovi.",
+    "target_unreachable": "La celo ne estas atingebla. Unu lanĉu la servon ĉe la cela pordo, poste ŝaltu."
+  }
+}

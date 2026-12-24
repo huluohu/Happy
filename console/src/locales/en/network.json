@@ -1,0 +1,88 @@
+{
+  "forwarding": {
+    "title": "Port forwarding",
+    "description": "Connections arriving at one port of this machine go on to another address.",
+    "add": "New forwarding",
+    "search": "Search by name or port",
+    "filter": {
+      "label": "Filter",
+      "all": "All",
+      "running": "Running",
+      "off": "Disabled",
+      "attention": "Needs a look"
+    },
+    "empty": "No forwarding rules yet.",
+    "emptySearch": "No forwarding rule matches.",
+    "readonly": "You can only view forwarding rules; creating and changing them takes an administrator.",
+    "column": {
+      "name": "Name",
+      "protocol": "Protocol",
+      "listen": "Listens on",
+      "target": "Forwards to",
+      "status": "Status",
+      "enabled": "Enabled",
+      "actions": "Actions"
+    },
+    "switch": "Enable {name}",
+    "edit": "Edit",
+    "privateNetwork": "Private network",
+    "privateNetworkHint": "This rule carries a private-network policy. The other fields can be changed here; the policy is kept as it is.",
+    "createTitle": "New port forwarding",
+    "editTitle": "Edit {name}",
+    "editorDescription": "The listener and the target are both on this machine; a service must already be running on the target port.",
+    "field": {
+      "name": "Name",
+      "protocol": "Protocol",
+      "listenHost": "Listen address",
+      "listenPort": "Listen port",
+      "targetHost": "Target address",
+      "targetPort": "Target port",
+      "enabled": "Start as soon as it is saved",
+      "limits": "Connection limits",
+      "maxConnections": "Maximum connections",
+      "idleSeconds": "Idle timeout (s)",
+      "maxSessions": "Maximum sessions"
+    },
+    "hint": {
+      "name": "1–48 characters: letters, digits, underscores or hyphens, starting with a letter or digit.",
+      "limits": "Leave empty to use the default.",
+      "maxConnections": "1–64, default {default}.",
+      "idleSeconds": "1–300, default {default}.",
+      "maxSessions": "1–32, default {default}."
+    },
+    "problem": {
+      "name_invalid": "The name must start with a letter or digit, use only letters, digits, underscores and hyphens, and be at most 48 characters.",
+      "name_taken": "A service with this name already exists.",
+      "port_invalid": "The port must be between 1024 and 65535.",
+      "same_endpoint": "The listener and the target cannot be the same address.",
+      "management_target": "The listener and the target cannot be the management address itself.",
+      "limit_invalid": "Out of the allowed range."
+    },
+    "review": {
+      "createTitle": "Create this forwarding?",
+      "editTitle": "Change {name}?",
+      "enableTitle": "Enable {name}?",
+      "enableBody": "It will start listening on {listen}.",
+      "disableTitle": "Disable {name}?",
+      "disableBody": "It will stop listening on {listen}; existing connections are dropped."
+    },
+    "change": {
+      "name": "Name",
+      "protocol": "Protocol",
+      "listen": "Listens on",
+      "target": "Forwards to",
+      "enabled": "Enabled",
+      "maxConnections": "Maximum connections",
+      "idleSeconds": "Idle timeout (s)",
+      "maxSessions": "Maximum sessions",
+      "on": "On",
+      "off": "Off"
+    },
+    "result": {
+      "applied": "Applied.",
+      "applying": "Applying…",
+      "failed": "It was not applied.",
+      "unknown": "The outcome is not known. Check the current state in the list before trying again."
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "review": {
+    "title": "Confirm the change",
+    "field": "Field",
+    "before": "Now",
+    "after": "Change to",
+    "unchanged": "Nothing changes.",
+    "apply": "Apply",
+    "cancel": "Cancel"
+  },
+  "error": {
+    "invalid_input": "A field is not acceptable. Check it and try again.",
+    "invalid_spec": "This configuration is not acceptable. Check the name, addresses and ports.",
+    "listen_conflict": "Another enabled rule already listens on this address and port. Choose another.",
+    "forward_cycle": "The target and the listener would form a loop. Change the target.",
+    "tcp_policy_invalid": "Connection limits must be between 1 and 64 connections and 1 and 300 seconds.",
+    "tcp_policy_change_requires_stop": "Disable this rule before changing its connection limits.",
+    "invalid_udp_policy": "UDP limits must be between 1 and 300 seconds and 1 and 32 sessions.",
+    "management_target_denied": "The listener and the target cannot be the management address itself.",
+    "capacity": "The instance has reached its number of services.",
+    "forbidden": "You cannot change this configuration.",
+    "plan_expired": "This confirmation has expired. Submit the change again.",
+    "unavailable": "Happy cannot save configuration right now. Try again later.",
+    "outcome_unknown": "The outcome of the last submission is not known. Refresh, check the current state, then decide whether to try again.",
+    "target_unreachable": "The target is not reachable. Start the service on the target port first, then enable."
+  }
+}

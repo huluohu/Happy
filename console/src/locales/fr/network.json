@@ -1,0 +1,88 @@
+{
+  "forwarding": {
+    "title": "Redirection de ports",
+    "description": "Les connexions qui arrivent sur un port de cette machine sont envoyées vers une autre adresse.",
+    "add": "Nouvelle redirection",
+    "search": "Rechercher par nom ou par port",
+    "filter": {
+      "label": "Filtrer",
+      "all": "Toutes",
+      "running": "En marche",
+      "off": "Désactivées",
+      "attention": "À vérifier"
+    },
+    "empty": "Aucune règle de redirection pour l’instant.",
+    "emptySearch": "Aucune règle de redirection ne correspond.",
+    "readonly": "Vous ne pouvez que consulter les redirections ; en créer ou en modifier demande un administrateur.",
+    "column": {
+      "name": "Nom",
+      "protocol": "Protocole",
+      "listen": "Écoute",
+      "target": "Redirige vers",
+      "status": "État",
+      "enabled": "Activée",
+      "actions": "Actions"
+    },
+    "switch": "Activer {name}",
+    "edit": "Modifier",
+    "privateNetwork": "Réseau privé",
+    "privateNetworkHint": "Cette règle porte une stratégie de réseau privé. Les autres champs se modifient ici ; la stratégie est conservée telle quelle.",
+    "createTitle": "Nouvelle redirection de port",
+    "editTitle": "Modifier {name}",
+    "editorDescription": "L’écoute et la cible sont toutes deux sur cette machine ; un service doit déjà tourner sur le port cible.",
+    "field": {
+      "name": "Nom",
+      "protocol": "Protocole",
+      "listenHost": "Adresse d’écoute",
+      "listenPort": "Port d’écoute",
+      "targetHost": "Adresse cible",
+      "targetPort": "Port cible",
+      "enabled": "Démarrer dès l’enregistrement",
+      "limits": "Limites de connexion",
+      "maxConnections": "Connexions au maximum",
+      "idleSeconds": "Délai d’inactivité (s)",
+      "maxSessions": "Sessions au maximum"
+    },
+    "hint": {
+      "name": "1 à 48 caractères : lettres, chiffres, tirets bas ou traits d’union, en commençant par une lettre ou un chiffre.",
+      "limits": "Laissez vide pour utiliser la valeur par défaut.",
+      "maxConnections": "1 à 64, par défaut {default}.",
+      "idleSeconds": "1 à 300, par défaut {default}.",
+      "maxSessions": "1 à 32, par défaut {default}."
+    },
+    "problem": {
+      "name_invalid": "Le nom doit commencer par une lettre ou un chiffre, n’utiliser que des lettres, des chiffres, des tirets bas et des traits d’union, et faire au plus 48 caractères.",
+      "name_taken": "Un service porte déjà ce nom.",
+      "port_invalid": "Le port doit être entre 1024 et 65535.",
+      "same_endpoint": "L’écoute et la cible ne peuvent pas être la même adresse.",
+      "management_target": "L’écoute et la cible ne peuvent pas être l’adresse de gestion elle-même.",
+      "limit_invalid": "Hors de la plage autorisée."
+    },
+    "review": {
+      "createTitle": "Créer cette redirection ?",
+      "editTitle": "Modifier {name} ?",
+      "enableTitle": "Activer {name} ?",
+      "enableBody": "Elle commencera à écouter sur {listen}.",
+      "disableTitle": "Désactiver {name} ?",
+      "disableBody": "Elle cessera d’écouter sur {listen} ; les connexions en cours seront coupées."
+    },
+    "change": {
+      "name": "Nom",
+      "protocol": "Protocole",
+      "listen": "Écoute",
+      "target": "Redirige vers",
+      "enabled": "Activée",
+      "maxConnections": "Connexions au maximum",
+      "idleSeconds": "Délai d’inactivité (s)",
+      "maxSessions": "Sessions au maximum",
+      "on": "Oui",
+      "off": "Non"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "applying": "Application en cours…",
+      "failed": "Cela n’a pas été appliqué.",
+      "unknown": "Le résultat est inconnu. Vérifiez l’état actuel dans la liste avant de réessayer."
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "review": {
+    "title": "確認其改",
+    "field": "項",
+    "before": "今",
+    "after": "將改為",
+    "unchanged": "無所改。",
+    "apply": "施之",
+    "cancel": "作罷"
+  },
+  "error": {
+    "invalid_input": "有項未合於法，請察而復試。",
+    "invalid_spec": "此設未合於法，請察其名、址與埠。",
+    "listen_conflict": "此監聽之址與埠，已為他啟用之規所據，請易之。",
+    "forward_cycle": "標與聽將成環，請改其標。",
+    "tcp_policy_invalid": "連線之限，當在一至六十四連、一至三百秒之間。",
+    "tcp_policy_change_requires_stop": "改連線之限前，請先廢此規。",
+    "invalid_udp_policy": "UDP 之限，當在一至三百秒、一至三十二會之間。",
+    "management_target_denied": "所聽所標，皆不可為管理之門。",
+    "capacity": "服務已盈，不復可增。",
+    "forbidden": "爾無改此設之權。",
+    "plan_expired": "此確認已失效，請復呈之。",
+    "unavailable": "大喜暫不能存其設，請稍後復試。",
+    "outcome_unknown": "前所呈者，後果未知。請先復閱，察其今狀，而後決其復試與否。",
+    "target_unreachable": "標埠不通。請先起標埠上之服務，而後啟之。"
+  }
+}

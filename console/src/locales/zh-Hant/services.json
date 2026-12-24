@@ -1,0 +1,27 @@
+{
+  "review": {
+    "title": "確認變更",
+    "field": "項目",
+    "before": "現在",
+    "after": "改為",
+    "unchanged": "沒有變更。",
+    "apply": "套用",
+    "cancel": "取消"
+  },
+  "error": {
+    "invalid_input": "有欄位不符合要求，請檢查後重試。",
+    "invalid_spec": "這條設定不符合要求，請檢查名稱、位址與連接埠。",
+    "listen_conflict": "這個監聽位址與連接埠已被另一條啟用的規則使用，請換一個。",
+    "forward_cycle": "目標與監聽會形成轉送迴圈，請修改目標。",
+    "tcp_policy_invalid": "連線限制須在 1–64 個連線、1–300 秒之間。",
+    "tcp_policy_change_requires_stop": "修改連線限制前，請先停用這條規則。",
+    "invalid_udp_policy": "UDP 限制須在 1–300 秒、1–32 個工作階段之間。",
+    "management_target_denied": "監聽或目標不能是管理入口本身。",
+    "capacity": "服務數量已達上限，不能再新建。",
+    "forbidden": "你沒有修改這項設定的權限。",
+    "plan_expired": "這次確認已經失效，請重新提交。",
+    "unavailable": "大喜暫時不能儲存設定，請稍後重試。",
+    "outcome_unknown": "上一次提交的結果還不知道。請先重新整理，核對目前狀態，再決定是否重試。",
+    "target_unreachable": "目標連不上。請先啟動目標連接埠上的服務，再啟用。"
+  }
+}

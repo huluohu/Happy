@@ -1,0 +1,27 @@
+{
+  "review": {
+    "title": "确认改动",
+    "field": "项目",
+    "before": "现在",
+    "after": "改为",
+    "unchanged": "没有改动。",
+    "apply": "应用",
+    "cancel": "取消"
+  },
+  "error": {
+    "invalid_input": "有字段不符合要求，请检查后重试。",
+    "invalid_spec": "这条配置不符合要求，请检查名称、地址和端口。",
+    "listen_conflict": "这个监听地址和端口已被另一条启用的规则使用，请换一个。",
+    "forward_cycle": "目标和监听会形成转发环路，请修改目标。",
+    "tcp_policy_invalid": "连接限制须在 1–64 个连接、1–300 秒之间。",
+    "tcp_policy_change_requires_stop": "修改连接限制前，请先停用这条规则。",
+    "invalid_udp_policy": "UDP 限制须在 1–300 秒、1–32 个会话之间。",
+    "management_target_denied": "监听或目标不能是管理入口本身。",
+    "capacity": "服务数量已达上限，不能再新建。",
+    "forbidden": "你没有修改这项配置的权限。",
+    "plan_expired": "这次确认已经失效，请重新提交。",
+    "unavailable": "大喜暂时不能保存配置，请稍后重试。",
+    "outcome_unknown": "上一次提交的结果还不知道。请先刷新，核对当前状态，再决定是否重试。",
+    "target_unreachable": "目标连不上。请先启动目标端口上的服务，再启用。"
+  }
+}

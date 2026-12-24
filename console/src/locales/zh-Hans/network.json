@@ -1,0 +1,88 @@
+{
+  "forwarding": {
+    "title": "端口转发",
+    "description": "把到达本机某个端口的连接，转到另一个地址。",
+    "add": "新建转发",
+    "search": "搜索名称或端口",
+    "filter": {
+      "label": "筛选",
+      "all": "全部",
+      "running": "运行中",
+      "off": "已停用",
+      "attention": "需要处理"
+    },
+    "empty": "还没有转发规则。",
+    "emptySearch": "没有符合的转发规则。",
+    "readonly": "你只能查看转发规则；新建和修改需要管理员。",
+    "column": {
+      "name": "名称",
+      "protocol": "协议",
+      "listen": "监听",
+      "target": "转发到",
+      "status": "状态",
+      "enabled": "启用",
+      "actions": "操作"
+    },
+    "switch": "启用 {name}",
+    "edit": "编辑",
+    "privateNetwork": "业务网络",
+    "privateNetworkHint": "这条规则带有业务网络策略。其它字段在这里照常修改，策略原样保留。",
+    "createTitle": "新建端口转发",
+    "editTitle": "编辑 {name}",
+    "editorDescription": "监听和目标都在本机；目标端口上要先有服务在运行。",
+    "field": {
+      "name": "名称",
+      "protocol": "协议",
+      "listenHost": "监听地址",
+      "listenPort": "监听端口",
+      "targetHost": "目标地址",
+      "targetPort": "目标端口",
+      "enabled": "保存后立即启动",
+      "limits": "连接限制",
+      "maxConnections": "最大连接数",
+      "idleSeconds": "空闲超时（秒）",
+      "maxSessions": "最大会话数"
+    },
+    "hint": {
+      "name": "1–48 个字符：字母、数字、下划线或连字符，以字母或数字开头。",
+      "limits": "留空用默认值。",
+      "maxConnections": "1–64，默认 {default}。",
+      "idleSeconds": "1–300，默认 {default}。",
+      "maxSessions": "1–32，默认 {default}。"
+    },
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "name_taken": "已有同名的服务。",
+      "port_invalid": "端口须在 1024–65535 之间。",
+      "same_endpoint": "监听和目标不能是同一个地址。",
+      "management_target": "监听或目标不能是管理入口本身。",
+      "limit_invalid": "超出允许的范围。"
+    },
+    "review": {
+      "createTitle": "新建这条转发？",
+      "editTitle": "修改 {name}？",
+      "enableTitle": "启用 {name}？",
+      "enableBody": "将开始在 {listen} 上监听。",
+      "disableTitle": "停用 {name}？",
+      "disableBody": "将停止 {listen} 上的监听，现有连接会断开。"
+    },
+    "change": {
+      "name": "名称",
+      "protocol": "协议",
+      "listen": "监听",
+      "target": "转发到",
+      "enabled": "启用",
+      "maxConnections": "最大连接数",
+      "idleSeconds": "空闲超时（秒）",
+      "maxSessions": "最大会话数",
+      "on": "开",
+      "off": "关"
+    },
+    "result": {
+      "applied": "已应用。",
+      "applying": "正在应用…",
+      "failed": "没有应用成功。",
+      "unknown": "结果还不知道。请核对列表里的当前状态，再决定是否重试。"
+    }
+  }
+}

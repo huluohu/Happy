@@ -1,0 +1,88 @@
+{
+  "forwarding": {
+    "title": "Porda plusendo",
+    "description": "Konektoj, kiuj alvenas al unu pordo de ĉi tiu maŝino, pluiras al alia adreso.",
+    "add": "Nova plusendo",
+    "search": "Serĉi laŭ nomo aŭ pordo",
+    "filter": {
+      "label": "Filtri",
+      "all": "Ĉiuj",
+      "running": "Funkciantaj",
+      "off": "Malŝaltitaj",
+      "attention": "Atendas rigardon"
+    },
+    "empty": "Ankoraŭ neniu plusenda regulo.",
+    "emptySearch": "Neniu plusenda regulo kongruas.",
+    "readonly": "Vi povas nur rigardi plusendajn regulojn; krei kaj ŝanĝi ilin bezonas administranton.",
+    "column": {
+      "name": "Nomo",
+      "protocol": "Protokolo",
+      "listen": "Aŭskultas ĉe",
+      "target": "Plusendas al",
+      "status": "Stato",
+      "enabled": "Ŝaltita",
+      "actions": "Agoj"
+    },
+    "switch": "Ŝalti {name}",
+    "edit": "Redakti",
+    "privateNetwork": "Privata reto",
+    "privateNetworkHint": "Ĉi tiu regulo portas politikon de privata reto. La aliaj kampoj ŝanĝiĝas ĉi tie; la politiko restas senŝanĝa.",
+    "createTitle": "Nova porda plusendo",
+    "editTitle": "Redakti {name}",
+    "editorDescription": "La aŭskolto kaj la celo ambaŭ estas sur ĉi tiu maŝino; servo devas jam ruli ĉe la cela pordo.",
+    "field": {
+      "name": "Nomo",
+      "protocol": "Protokolo",
+      "listenHost": "Aŭskolta adreso",
+      "listenPort": "Aŭskolta pordo",
+      "targetHost": "Cela adreso",
+      "targetPort": "Cela pordo",
+      "enabled": "Komenci tuj post konservado",
+      "limits": "Konektaj limoj",
+      "maxConnections": "Maksimumaj konektoj",
+      "idleSeconds": "Senaga tempolimo (s)",
+      "maxSessions": "Maksimumaj seancoj"
+    },
+    "hint": {
+      "name": "1–48 signoj: literoj, ciferoj, substrekoj aŭ streketoj, komencante per litero aŭ cifero.",
+      "limits": "Lasu malplena por uzi la defaŭlton.",
+      "maxConnections": "1–64, defaŭlte {default}.",
+      "idleSeconds": "1–300, defaŭlte {default}.",
+      "maxSessions": "1–32, defaŭlte {default}."
+    },
+    "problem": {
+      "name_invalid": "La nomo devas komenci per litero aŭ cifero, uzi nur literojn, ciferojn, substrekojn kaj streketojn, kaj havi maksimume 48 signojn.",
+      "name_taken": "Servo kun ĉi tiu nomo jam ekzistas.",
+      "port_invalid": "La pordo devas esti inter 1024 kaj 65535.",
+      "same_endpoint": "La aŭskolto kaj la celo ne povas esti la sama adreso.",
+      "management_target": "La aŭskolto kaj la celo ne povas esti la administra adreso mem.",
+      "limit_invalid": "Ekster la permesata amplekso."
+    },
+    "review": {
+      "createTitle": "Krei ĉi tiun plusendon?",
+      "editTitle": "Ŝanĝi {name}?",
+      "enableTitle": "Ŝalti {name}?",
+      "enableBody": "Ĝi komencos aŭskulti ĉe {listen}.",
+      "disableTitle": "Malŝalti {name}?",
+      "disableBody": "Ĝi ĉesos aŭskulti ĉe {listen}; ekzistantaj konektoj estos rompitaj."
+    },
+    "change": {
+      "name": "Nomo",
+      "protocol": "Protokolo",
+      "listen": "Aŭskultas ĉe",
+      "target": "Plusendas al",
+      "enabled": "Ŝaltita",
+      "maxConnections": "Maksimumaj konektoj",
+      "idleSeconds": "Senaga tempolimo (s)",
+      "maxSessions": "Maksimumaj seancoj",
+      "on": "Ŝaltita",
+      "off": "Malŝaltita"
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "applying": "Aplikata…",
+      "failed": "Ĝi ne estis aplikita.",
+      "unknown": "La rezulto ne estas konata. Kontrolu la nunan staton en la listo antaŭ ol reprovi."
+    }
+  }
+}
