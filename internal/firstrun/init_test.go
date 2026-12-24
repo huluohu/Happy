@@ -39,7 +39,7 @@ func TestInitFreshThenPreserve(t *testing.T) {
 	uid, gid := ownIDs()
 	options := InitOptions{App: app, Storage: storage, Origin: initOrigin, UID: uid, GID: gid}
 	first, e := Init(options)
-	if e != nil || !first.FirstRun || first.Created != 4 {
+	if e != nil || !first.FirstRun || first.Created != len(firstRunFiles) {
 		t.Fatalf("first = %+v, %v", first, e)
 	}
 	before := map[string]string{}
