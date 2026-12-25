@@ -8,6 +8,8 @@ import AppCard from "../../components/ui/AppCard.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
+import AppTable from "../../components/ui/AppTable.vue";
+import WolConfigSection from "./wol/WolConfigSection.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../../components/ui/AppAlert.vue";
 import AppButton from "../../../components/ui/AppButton.vue";
 import AppCard from "../../../components/ui/AppCard.vue";
+import AppDialog from "../../../components/ui/AppDialog.vue";
 import AppEmptyState from "../../../components/ui/AppEmptyState.vue";
 import AppField from "../../../components/ui/AppField.vue";
 import AppIcon from "../../../components/ui/AppIcon.vue";

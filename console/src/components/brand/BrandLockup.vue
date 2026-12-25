@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import QilinMark from "./QilinMark.vue";
+</script>
+
 <template>
   <span class="inline-flex items-center gap-2.5">
     <QilinMark class="shrink-0 text-mark" :size="30" />

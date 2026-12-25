@@ -17,6 +17,12 @@ export default tseslint.config(
       // Props are declared with TypeScript: `?:` already says a prop may be
       // left out, so no default has to be spelled for it.
       "vue/require-default-prop": "off",
+      // A template tag without its script-setup import renders nothing at
+      // runtime, silently. Every used App* component must be imported.
+      "vue/no-undef-components": [
+        "error",
+        { ignorePatterns: ["RouterView", "RouterLink"] },
+      ],
     },
   },
   { ignores: ["dist/**", "node_modules/**"] },

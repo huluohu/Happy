@@ -8,13 +8,14 @@ import {
   type ServicePlan,
 } from "../../services/model";
 import AppAlert from "../../../components/ui/AppAlert.vue";
+import AppCard from "../../../components/ui/AppCard.vue";
 import AppButton from "../../../components/ui/AppButton.vue";
 import AppField from "../../../components/ui/AppField.vue";
 import AppInput from "../../../components/ui/AppInput.vue";
 import AppSelect from "../../../components/ui/AppSelect.vue";
 import AppSwitch from "../../../components/ui/AppSwitch.vue";
 import ChangeReviewDialog from "../../services/ChangeReviewDialog.vue";
-import type { WOLInterfaces } from "./model";
+import { wolProblem, type WOLInterfaces } from "./model";
 
 const { t } = useI18n();
 const props = defineProps<{
@@ -129,7 +130,7 @@ async function submitDraft(): Promise<void> {
       ],
     };
   } catch (e) {
-    notice.value = { tone: "error", text: t("common.error.generic") };
+    notice.value = { tone: "error", text: t(wolProblem(e)) };
   } finally {
     busy.value = false;
   }
@@ -147,7 +148,7 @@ async function applyReview(): Promise<void> {
     notice.value = { tone: "notice", text: t("devices.wol.result.applied") };
     emit("changed");
   } catch (e) {
-    reviewProblem.value = t("common.error.generic");
+    reviewProblem.value = t(wolProblem(e));
   } finally {
     busy.value = false;
   }
