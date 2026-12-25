@@ -128,4 +128,43 @@ describe("request", () => {
     });
     expect(ended).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the session for a request the server refuses with another word", async () => {
+    // A code no device is waiting with: refused without saying whether it exists.
+    const ended = vi.fn();
+    whenSessionEnded(ended);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response('{"code":"device_request_unavailable"}', {
+            status: 401,
+          }),
+      ),
+    );
+    await expect(
+      request("/api/device-identity/approve/preview", {
+        method: "POST",
+        body: {},
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: "device_request_unavailable",
+    });
+    expect(ended).not.toHaveBeenCalled();
+  });
+
+  it("still ends the session for a bare 401 that says nothing", async () => {
+    const ended = vi.fn();
+    whenSessionEnded(ended);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Sign in", { status: 401 })),
+    );
+    await expect(request("/api/account/me")).rejects.toMatchObject({
+      status: 401,
+      code: "unauthorized",
+    });
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
 });

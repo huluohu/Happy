@@ -94,13 +94,21 @@ export async function request<T>(
       ? error
       : new ApiError(0, "network_error");
   }
-  if (response.status === 401) {
-    sessionEnded?.();
-    throw new ApiError(401, "unauthorized");
-  }
+  if (response.status === 401) throw await refused(response);
   if (!response.ok)
     throw new ApiError(response.status, await errorCode(response));
   return (await response.json()) as T;
+}
+
+/**
+ * A 401 is the session's end only when the server says so. It also answers
+ * 401, with another word, to a request it refuses without saying why — a
+ * code nobody is waiting with — and that is not the session's end.
+ */
+async function refused(response: Response): Promise<ApiError> {
+  const code = await errorCode(response);
+  if (code === "unauthorized" || code === "http_401") sessionEnded?.();
+  return new ApiError(401, code === "http_401" ? "unauthorized" : code);
 }
 
 /**
@@ -133,10 +141,7 @@ export async function download(
       ? error
       : new ApiError(0, "network_error");
   }
-  if (response.status === 401) {
-    sessionEnded?.();
-    throw new ApiError(401, "unauthorized");
-  }
+  if (response.status === 401) throw await refused(response);
   if (!response.ok)
     throw new ApiError(response.status, await errorCode(response));
   const filename =
@@ -177,10 +182,7 @@ export async function rawPost(
       ? error
       : new ApiError(0, "network_error");
   }
-  if (response.status === 401) {
-    sessionEnded?.();
-    throw new ApiError(401, "unauthorized");
-  }
+  if (response.status === 401) throw await refused(response);
   if (!response.ok)
     throw new ApiError(response.status, await errorCode(response));
   return response;
@@ -213,10 +215,7 @@ export async function downloadBytes(
       ? error
       : new ApiError(0, "network_error");
   }
-  if (response.status === 401) {
-    sessionEnded?.();
-    throw new ApiError(401, "unauthorized");
-  }
+  if (response.status === 401) throw await refused(response);
   if (!response.ok)
     throw new ApiError(response.status, await errorCode(response));
   const filename =
