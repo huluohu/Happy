@@ -28,6 +28,11 @@ import {
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import {
+  advancedProblems,
+  parseAdvanced,
+  type AdvancedDraft,
+} from "./web/advanced/model";
+import {
   changes,
   draftOf,
   draftProblems,
@@ -190,9 +195,12 @@ const reviewChanges = ref<{ field: string; before: string; after: string }[]>(
 async function reviewChange(
   draft: SiteDraft,
   original: WebService | null,
+  advanced?: AdvancedDraft,
 ): Promise<string> {
   try {
-    const plan = await previewService(payload(draft, original ?? undefined));
+    const plan = await previewService(
+      payload(draft, original ?? undefined, advanced),
+    );
     const after = parseWebService(plan.after);
     const before = plan.before ? parseWebService(plan.before) : null;
     reviewChanges.value = changes(before, after).map((change) => ({
@@ -255,9 +263,11 @@ async function toggle(site: WebService, enabled: boolean): Promise<void> {
 // ---- the editor ---------------------------------------------------------------
 
 const editorOpen = ref(false);
-const editor = ref<{ draft: SiteDraft; original: WebService | null } | null>(
-  null,
-);
+const editor = ref<{
+  draft: SiteDraft;
+  advanced: AdvancedDraft;
+  original: WebService | null;
+} | null>(null);
 const editorAttempted = ref(false);
 const editorProblem = ref("");
 const editorTitle = computed(() =>
@@ -269,6 +279,7 @@ const editorTitle = computed(() =>
 function openEditor(site: WebService | null): void {
   editor.value = {
     draft: site ? draftOf(site) : newSiteDraft(),
+    advanced: parseAdvanced((site?.spec ?? { name: "" }) as never),
     original: site,
   };
   editorAttempted.value = false;
@@ -293,6 +304,14 @@ const shownProblems = computed(() =>
       )
     : {},
 );
+function toggleCorsMethod(method: string, checked: boolean): void {
+  if (!editor.value) return;
+  const set = new Set(editor.value.advanced.cors.methods);
+  if (checked) set.add(method);
+  else set.delete(method);
+  editor.value.advanced.cors.methods = [...set];
+}
+
 const problemOf = (field: Field) => {
   const key = shownProblems.value[field];
   return key ? t(`sites.web.problem.${key}`) : undefined;
@@ -335,7 +354,14 @@ async function submitEditor(): Promise<void> {
   }
   busy.value = true;
   try {
-    const reason = await reviewChange(state.draft, state.original);
+    const advancedFound = advancedProblems(state.advanced);
+    if (Object.keys(advancedFound).length > 0) {
+      editorProblem.value = Object.values(advancedFound)
+        .map((key) => t(`sites.web.advProblem.${key}`, key))
+        .join(" ");
+      return;
+    }
+    const reason = await reviewChange(state.draft, state.original, state.advanced);
     if (reason) editorProblem.value = t(reason);
     else editorOpen.value = false;
   } finally {
@@ -999,6 +1025,69 @@ function changeText(field: string, value: string): string {
           {{ t("sites.web.preservedHint") }}
           {{ editor.original.advanced.join("、") }}
         </p>
+        <!-- Advanced: CORS, transfer, backend pool, DNS, business auth -->
+        <details class="rounded-card border border-hair px-4 py-3">
+          <summary class="text-[13px] font-medium cursor-pointer">
+            {{ t("sites.web.advanced.title") }}
+          </summary>
+          <div class="grid gap-4 pt-4">
+            <AppField :label="t('sites.web.advanced.cors')">
+              <AppCheckbox v-model="editor.advanced.cors.enabled">
+                {{ t("sites.web.advanced.corsOn") }}
+              </AppCheckbox>
+            </AppField>
+            <template v-if="editor.advanced.cors.enabled">
+              <AppField v-slot="{ id }" :label="t('sites.web.advanced.corsOrigins')">
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.cors.origins"
+                  name="adv-cors-origins"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField :label="t('sites.web.advanced.corsMethods')">
+                <div class="flex flex-wrap gap-3">
+                  <AppCheckbox
+                    v-for="m in ['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']"
+                    :key="m"
+                    :model-value="editor?.advanced?.cors?.methods?.includes(m) ?? false"
+                    @update:model-value="toggleCorsMethod(m, $event)"
+                  >
+                    {{ m }}
+                  </AppCheckbox>
+                </div>
+              </AppField>
+            </template>
+            <AppField v-slot="{ id }" :label="t('sites.web.advanced.transfer')">
+              <AppInput
+                :id="id"
+                v-model="editor.advanced.transfer.totalSeconds"
+                name="adv-transfer-total"
+                inputmode="numeric"
+                autocomplete="off"
+                class="tnum font-mono"
+                :placeholder="t('sites.web.advanced.transferHint')"
+              />
+            </AppField>
+            <AppField v-slot="{ id }" :label="t('sites.web.advanced.dnsResolver')">
+              <AppInput
+                :id="id"
+                v-model="editor.advanced.dns.resolver"
+                name="adv-dns-resolver"
+                autocomplete="off"
+                spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <div class="flex items-center gap-3">
+              <AppCheckbox v-model="editor.advanced.auth.enabled">
+                {{ t("sites.web.advanced.authOn") }}
+              </AppCheckbox>
+            </div>
+          </div>
+        </details>
         <AppAlert v-if="editorProblem" tone="error">{{
           editorProblem
         }}</AppAlert>
