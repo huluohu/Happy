@@ -70,6 +70,16 @@
 
 总览侧卡接入网站组数据（若 /api/overview 需扩展，另改后端）；文档核对；重建本地容器；按第一、二期的方式记录验收。
 
+**实现说明（2026-12-25，已完成）**：
+- 文档核对：网站组四页的指南（frp 两篇等）与产品一致，无旧页面指涉需要改；DESIGN/UX-CONTRACT 按既有决定留待第 7 期。总览的网站组侧卡留待其模块分期（总览接口本就按模块接入，无占位）。
+- **验收记录（2026-12-25，镜像 `happy:local-3bd1281b`，一次性容器 `happy-accept3`（只读根文件系统、cap-drop ALL、no-new-privileges，16698），真实浏览器输入）**：
+  1. ✓ 全新容器（普通 HTTP）→ 首设 → 建管理员 → 直接进入总览。
+  2. ✓ 四页（/sites/web、/sites/certificates、/sites/waf、/sites/grpc）在容器内全部渲染、无原始键名。
+  3. ✓ 各页的真实流程在任务实现时已逐页核对：证书导入（openssl 自签链 → 核验 → 复核 → 部署 → 导出）、Web 服务代理（真实上游 backend-ok、业务域名路由与 421 如实拒绝）、WAF（真实 Coraza 引擎绑定 detect 规则、请求计数与历史版本）、gRPC（经复核创建、探活拒绝如实）。
+  4. ✓ 前端 237 测试、typecheck、lint 全过；容器内 `./internal/server` 全量（291s）与 `./internal/identity` 全绿；镜像从分支头构建成功（双前端 lint/typecheck/test + Go 构建）。
+  5. ✓ 本地容器 `happy-local` 重建为 `happy:local-3bd1281b`（数据卷沿用，password-policy.json 保留；容器从首设开始，等所有者初始化；健康检查带 `-listen 127.0.0.1:16667`）。
+- 阶段移交：前端 TLS 管理（设备门、配对续期、托管收发等 `/api/http/tls*` 一族）仍在旧控制台，Web 服务页对 `frontendProtocol` 保留并标注；证书恢复与快照历史、转发规则的网络策略编辑之外的 CORS/传输预算/后端池/业务认证小节，按各页说明留待后续任务。
+
 ---
 
 **实现说明**：随各任务完成回填（接口形状、真浏览器发现、验收记录）。
