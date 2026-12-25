@@ -227,5 +227,79 @@
       "unavailable": "SMB 暫時不可用。",
       "pause_review": "需要先取得暫停期間的複核。"
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "給指定用戶開 FTP 服務：憑據與憑證先暫存，配置經複核生效。",
+    "add": "新增 FTP 服務",
+    "readonly": "你只能查看；改動需要管理員。",
+    "empty": "還沒有 FTP 服務。",
+    "services": "FTP 服務",
+    "stop": "停止",
+    "status": {
+      "title": "本機狀態",
+      "credentials": "憑據模式"
+    },
+    "column": {
+      "name": "名稱",
+      "listen": "監聽",
+      "sessions": "會話上限",
+      "state": "狀態"
+    },
+    "mode": {
+      "explicit": "顯式 TLS",
+      "implicit": "隱式 TLS",
+      "plain": "明文"
+    },
+    "credential": {
+      "staged": "已暫存",
+      "absent": "未設置"
+    },
+    "runtime": {
+      "listening": "執行中",
+      "stopped": "已停止",
+      "starting": "啟動中",
+      "failed": "出錯"
+    },
+    "editorTitle": "新增 FTP 服務",
+    "editorDescription": "憑據先暫存；配置複核確認才會建立。",
+    "field": {
+      "name": "名稱",
+      "listen": "監聽位址",
+      "passiveFirst": "被動埠起",
+      "passiveLast": "被動埠止",
+      "users": "用戶與口令"
+    },
+    "hint": {
+      "users": "每項形如 用戶名:口令，空格分隔，1–8 個。"
+    },
+    "change": {
+      "name": "名稱",
+      "listen": "監聽",
+      "passive": "被動埠"
+    },
+    "review": {
+      "title": "建立 FTP 服務？",
+      "body": "確認後按收據生效。"
+    },
+    "result": {
+      "applied": "已應用。",
+      "stopped": "已停止。"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線和連字號，最長 48 個字元。",
+      "listen_invalid": "監聽位址須為 位址:埠。",
+      "passive_invalid": "被動埠範圍顛倒或過寬。"
+    },
+    "error": {
+      "invalid": "FTP 的應答無法解讀。",
+      "conflict": "同名服務已存在，或版本已變化。",
+      "credentials_required": "先暫存用戶憑據。",
+      "tls_required": "先暫存 TLS 憑證。",
+      "outcome_unknown": "結果未知：請重新整理後確認實際狀態。",
+      "subject_binding": "用戶與服務的綁定不成立。",
+      "stage_unavailable": "憑據暫存不可用。",
+      "forbidden": "FTP 管理只對 HTTPS 下的管理員開放。"
+    }
   }
 }

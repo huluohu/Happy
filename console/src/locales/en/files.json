@@ -227,5 +227,79 @@
       "unavailable": "SMB is unavailable right now.",
       "pause_review": "A review for the paused period is required first."
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "FTP services for named users: credentials and certificates stage first, the config takes effect through review.",
+    "add": "New FTP service",
+    "readonly": "You can only look; changes take an administrator.",
+    "empty": "No FTP services yet.",
+    "services": "FTP services",
+    "stop": "Stop",
+    "status": {
+      "title": "This machine",
+      "credentials": "Credential mode"
+    },
+    "column": {
+      "name": "Name",
+      "listen": "Listen",
+      "sessions": "Session cap",
+      "state": "State"
+    },
+    "mode": {
+      "explicit": "Explicit TLS",
+      "implicit": "Implicit TLS",
+      "plain": "Plain text"
+    },
+    "credential": {
+      "staged": "Staged",
+      "absent": "Not set"
+    },
+    "runtime": {
+      "listening": "Running",
+      "stopped": "Stopped",
+      "starting": "Starting",
+      "failed": "Failed"
+    },
+    "editorTitle": "New FTP service",
+    "editorDescription": "Credentials stage first; only a confirmed review creates the service.",
+    "field": {
+      "name": "Name",
+      "listen": "Listen address",
+      "passiveFirst": "Passive port from",
+      "passiveLast": "Passive port to",
+      "users": "Users and passwords"
+    },
+    "hint": {
+      "users": "Each entry looks like user:password, separated by spaces, 1–8."
+    },
+    "change": {
+      "name": "Name",
+      "listen": "Listen",
+      "passive": "Passive ports"
+    },
+    "review": {
+      "title": "Create the FTP service?",
+      "body": "Once confirmed it takes effect by receipt."
+    },
+    "result": {
+      "applied": "Applied.",
+      "stopped": "Stopped."
+    },
+    "problem": {
+      "name_invalid": "The name starts with a letter or digit and keeps to letters, digits, underscores and hyphens, 48 characters at most.",
+      "listen_invalid": "The listen address looks like address:port.",
+      "passive_invalid": "The passive port range is reversed or too wide."
+    },
+    "error": {
+      "invalid": "The FTP answer cannot be read.",
+      "conflict": "A service by that name exists, or the version moved on.",
+      "credentials_required": "Stage the user credentials first.",
+      "tls_required": "Stage the TLS certificate first.",
+      "outcome_unknown": "The outcome is unknown; refresh and check the real state.",
+      "subject_binding": "The user's binding to the service does not hold.",
+      "stage_unavailable": "Credential staging is unavailable.",
+      "forbidden": "FTP management is for administrators over HTTPS."
+    }
   }
 }

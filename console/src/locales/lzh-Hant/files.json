@@ -227,5 +227,79 @@
       "unavailable": "SMB 暫不可得。",
       "pause_review": "須先得暫停之復核。"
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "予指定之用戶開 FTP：憑與證先暫，策經復核乃行。",
+    "add": "新立 FTP 之服",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "empty": "未有 FTP 之服。",
+    "services": "FTP 之服",
+    "stop": "止",
+    "status": {
+      "title": "本機之況",
+      "credentials": "憑之法"
+    },
+    "column": {
+      "name": "名",
+      "listen": "聽",
+      "sessions": "會之限",
+      "state": "況"
+    },
+    "mode": {
+      "explicit": "顯 TLS",
+      "implicit": "隱 TLS",
+      "plain": "明文"
+    },
+    "credential": {
+      "staged": "已暫",
+      "absent": "未設"
+    },
+    "runtime": {
+      "listening": "行中",
+      "stopped": "已止",
+      "starting": "啟中",
+      "failed": "有失"
+    },
+    "editorTitle": "新立 FTP 之服",
+    "editorDescription": "憑先暫；策經復認乃立。",
+    "field": {
+      "name": "名",
+      "listen": "聽址",
+      "passiveFirst": "被動埠起",
+      "passiveLast": "被動埠止",
+      "users": "用戶與口令"
+    },
+    "hint": {
+      "users": "每項如 用戶:口令，空格隔之，一至八。"
+    },
+    "change": {
+      "name": "名",
+      "listen": "聽",
+      "passive": "被動埠"
+    },
+    "review": {
+      "title": "立 FTP 之服乎？",
+      "body": "認後依收據而行。"
+    },
+    "result": {
+      "applied": "已行。",
+      "stopped": "已止。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，至長四十八字。",
+      "listen_invalid": "聽址當為 址:埠。",
+      "passive_invalid": "被動埠之界顛倒或過寬。"
+    },
+    "error": {
+      "invalid": "FTP 之應答不可讀。",
+      "conflict": "同名已在，或版已變。",
+      "credentials_required": "先暫用戶之憑。",
+      "tls_required": "先暫 TLS 之證。",
+      "outcome_unknown": "果未知：復閱其況。",
+      "subject_binding": "用戶與服之繫不成。",
+      "stage_unavailable": "憑之暫不可得。",
+      "forbidden": "FTP 之掌惟 HTTPS 下管理員有之。"
+    }
   }
 }

@@ -128,6 +128,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.smb.title" },
       },
       {
+        path: "files/ftp",
+        name: "ftp",
+        component: () => import("../features/files/FtpPage.vue"),
+        meta: { title: "files.ftp.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

@@ -227,5 +227,79 @@
       "unavailable": "Le SMB est indisponible pour l'instant.",
       "pause_review": "Une revue pour la période de pause est d'abord requise."
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "Des services FTP pour des utilisateurs nommés : identifiants et certificat en attente d'abord, la configuration prend effet par revue.",
+    "add": "Nouveau service FTP",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "empty": "Pas encore de service FTP.",
+    "services": "Services FTP",
+    "stop": "Arrêter",
+    "status": {
+      "title": "Cette machine",
+      "credentials": "Mode d'identifiants"
+    },
+    "column": {
+      "name": "Nom",
+      "listen": "Écoute",
+      "sessions": "Plafond de sessions",
+      "state": "État"
+    },
+    "mode": {
+      "explicit": "TLS explicite",
+      "implicit": "TLS implicite",
+      "plain": "En clair"
+    },
+    "credential": {
+      "staged": "En attente",
+      "absent": "Non définis"
+    },
+    "runtime": {
+      "listening": "En marche",
+      "stopped": "Arrêté",
+      "starting": "Démarre",
+      "failed": "En échec"
+    },
+    "editorTitle": "Nouveau service FTP",
+    "editorDescription": "Les identifiants passent d'abord en attente ; seule une revue confirmée crée le service.",
+    "field": {
+      "name": "Nom",
+      "listen": "Adresse d'écoute",
+      "passiveFirst": "Port passif début",
+      "passiveLast": "Port passif fin",
+      "users": "Utilisateurs et mots de passe"
+    },
+    "hint": {
+      "users": "Chaque entrée ressemble à user:motdepasse, séparées par espaces, 1 à 8."
+    },
+    "change": {
+      "name": "Nom",
+      "listen": "Écoute",
+      "passive": "Ports passifs"
+    },
+    "review": {
+      "title": "Créer le service FTP ?",
+      "body": "Confirmé, il prend effet par reçu."
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "stopped": "Arrêté."
+    },
+    "problem": {
+      "name_invalid": "Le nom commence par une lettre ou un chiffre et ne garde que lettres, chiffres, tirets du bas et traits d'union, 48 caractères au plus.",
+      "listen_invalid": "L'adresse d'écoute ressemble à adresse:port.",
+      "passive_invalid": "La plage des ports passifs est inversée ou trop large."
+    },
+    "error": {
+      "invalid": "La réponse FTP ne se laisse pas lire.",
+      "conflict": "Un service de ce nom existe, ou la version a avancé.",
+      "credentials_required": "Mettez d'abord les identifiants en attente.",
+      "tls_required": "Mettez d'abord le certificat TLS en attente.",
+      "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
+      "subject_binding": "La liaison de l'utilisateur au service ne tient pas.",
+      "stage_unavailable": "La mise en attente des identifiants est indisponible.",
+      "forbidden": "La gestion FTP est pour les administrateurs en HTTPS."
+    }
   }
 }

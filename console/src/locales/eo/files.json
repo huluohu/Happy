@@ -227,5 +227,79 @@
       "unavailable": "SMB nuntempe nedisponeblas.",
       "pause_review": "Revizio por la paŭza periodo unue bezonatas."
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "FTP-servoj por nomitaj uzantoj: akreditaĵoj kaj atesto unue enatendiĝas, la agordo efektiviĝas per revizio.",
+    "add": "Nova FTP-servo",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "empty": "Ankoraŭ ne FTP-servoj.",
+    "services": "FTP-servoj",
+    "stop": "Haltigi",
+    "status": {
+      "title": "Ĉi tiu maŝino",
+      "credentials": "Akreditaĵa reĝimo"
+    },
+    "column": {
+      "name": "Nomo",
+      "listen": "Aŭskulto",
+      "sessions": "Limo de sesioj",
+      "state": "Stato"
+    },
+    "mode": {
+      "explicit": "Eksplika TLS",
+      "implicit": "Implika TLS",
+      "plain": "Plata teksto"
+    },
+    "credential": {
+      "staged": "En atendo",
+      "absent": "Ne agorditaj"
+    },
+    "runtime": {
+      "listening": "Kuranta",
+      "stopped": "Haltigita",
+      "starting": "Startanta",
+      "failed": "Malsukcesa"
+    },
+    "editorTitle": "Nova FTP-servo",
+    "editorDescription": "Akreditaĵoj unue enatendiĝas; nur konfirmita revizio kreas la servon.",
+    "field": {
+      "name": "Nomo",
+      "listen": "Aŭskulta adreso",
+      "passiveFirst": "Pasiva porto de",
+      "passiveLast": "Pasiva porto ĝis",
+      "users": "Uzantoj kaj pasvortoj"
+    },
+    "hint": {
+      "users": "Ĉiu eniro aspektas kiel uzanto:pasvorto, disigitaj per spacoj, 1–8."
+    },
+    "change": {
+      "name": "Nomo",
+      "listen": "Aŭskulto",
+      "passive": "Pasivaj portoj"
+    },
+    "review": {
+      "title": "Krei la FTP-servon?",
+      "body": "Konfirmita, ĝi efektiviĝas per ricevilo."
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "stopped": "Haltigita."
+    },
+    "problem": {
+      "name_invalid": "La nomo komenciĝas per litero aŭ cifero kaj uzas nur literojn, ciferojn, substrekojn kaj streketojn, ĝis 48 signoj.",
+      "listen_invalid": "La aŭskulta adreso aspektas kiel adreso:porto.",
+      "passive_invalid": "La pasiva portogamo estas inversa aŭ tro larĝa."
+    },
+    "error": {
+      "invalid": "La FTP-respondo ne legeblas.",
+      "conflict": "Servo kun tiu nomo ekzistas, aŭ la versio avancis.",
+      "credentials_required": "Unue enatendigu la uzantajn akreditaĵojn.",
+      "tls_required": "Unue enatendigu la TLS-ateston.",
+      "outcome_unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton.",
+      "subject_binding": "La ligado de la uzanto al la servo ne tenas.",
+      "stage_unavailable": "Akreditaĵa enatendigo nedisponeblas.",
+      "forbidden": "FTP-mastrumado estas por administrantoj per HTTPS."
+    }
   }
 }

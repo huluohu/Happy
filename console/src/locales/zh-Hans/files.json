@@ -227,5 +227,79 @@
       "unavailable": "SMB 暂时不可用。",
       "pause_review": "需要先取得暂停期间的复核。"
     }
+  },
+  "ftp": {
+    "title": "FTP",
+    "description": "给指定用户开 FTP 服务：凭据与证书先暂存，配置经复核生效。",
+    "add": "新建 FTP 服务",
+    "readonly": "你只能查看；改动需要管理员。",
+    "empty": "还没有 FTP 服务。",
+    "services": "FTP 服务",
+    "stop": "停止",
+    "status": {
+      "title": "本机状态",
+      "credentials": "凭据模式"
+    },
+    "column": {
+      "name": "名称",
+      "listen": "监听",
+      "sessions": "会话上限",
+      "state": "状态"
+    },
+    "mode": {
+      "explicit": "显式 TLS",
+      "implicit": "隐式 TLS",
+      "plain": "明文"
+    },
+    "credential": {
+      "staged": "已暂存",
+      "absent": "未设置"
+    },
+    "runtime": {
+      "listening": "运行中",
+      "stopped": "已停止",
+      "starting": "启动中",
+      "failed": "出错"
+    },
+    "editorTitle": "新建 FTP 服务",
+    "editorDescription": "凭据先暂存；配置复核确认才会创建。",
+    "field": {
+      "name": "名称",
+      "listen": "监听地址",
+      "passiveFirst": "被动端口起",
+      "passiveLast": "被动端口止",
+      "users": "用户与口令"
+    },
+    "hint": {
+      "users": "每项形如 用户名:口令，空格分隔，1–8 个。"
+    },
+    "change": {
+      "name": "名称",
+      "listen": "监听",
+      "passive": "被动端口"
+    },
+    "review": {
+      "title": "创建 FTP 服务？",
+      "body": "确认后按收据生效。"
+    },
+    "result": {
+      "applied": "已应用。",
+      "stopped": "已停止。"
+    },
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "listen_invalid": "监听地址须为 地址:端口。",
+      "passive_invalid": "被动端口范围颠倒或过宽。"
+    },
+    "error": {
+      "invalid": "FTP 的应答无法解读。",
+      "conflict": "同名服务已存在，或版本已变化。",
+      "credentials_required": "先暂存用户凭据。",
+      "tls_required": "先暂存 TLS 证书。",
+      "outcome_unknown": "结果未知：请刷新后确认实际状态。",
+      "subject_binding": "用户与服务的绑定不成立。",
+      "stage_unavailable": "凭据暂存不可用。",
+      "forbidden": "FTP 管理只对 HTTPS 下的管理员开放。"
+    }
   }
 }

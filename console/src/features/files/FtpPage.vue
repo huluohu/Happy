@@ -1,0 +1,489 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import AppAlert from "../../components/ui/AppAlert.vue";
+import AppButton from "../../components/ui/AppButton.vue";
+import AppCard from "../../components/ui/AppCard.vue";
+import AppEmptyState from "../../components/ui/AppEmptyState.vue";
+import AppField from "../../components/ui/AppField.vue";
+import AppInput from "../../components/ui/AppInput.vue";
+import AppStatus from "../../components/ui/AppStatus.vue";
+import AppTable, { type Column } from "../../components/ui/AppTable.vue";
+import PageHeader from "../../components/layout/PageHeader.vue";
+import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
+import { useServices } from "../services/useServices";
+import {
+  cancelFTP,
+  executeFTP,
+  fetchFTPStatus,
+  ftpProblem,
+  previewFTP,
+  previewFTPStop,
+  stageCredentials,
+  type FTPConfig,
+  type FTPServiceState,
+} from "./ftp/model";
+
+const { t } = useI18n();
+const queryClient = useQueryClient();
+
+const { data: services } = useServices();
+const writable = computed(
+  () => !!services.value?.canWrite && !services.value.writeBlocked,
+);
+
+const statusQuery = useQuery({
+  queryKey: ["ftp"],
+  queryFn: fetchFTPStatus,
+  refetchInterval: 30_000,
+  retry: false,
+  enabled: writable,
+});
+const status = computed(() => statusQuery.data.value);
+const statusError = computed(() => statusQuery.error.value);
+
+async function refresh(): Promise<void> {
+  await queryClient.invalidateQueries({ queryKey: ["ftp"] });
+}
+
+const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
+const busy = ref(false);
+
+const columns = computed<Column[]>(() => [
+  { key: "name", label: t("files.ftp.column.name"), truncate: true },
+  {
+    key: "listen",
+    label: t("files.ftp.column.listen"),
+    width: "180px",
+    phone: false,
+  },
+  {
+    key: "sessions",
+    label: t("files.ftp.column.sessions"),
+    width: "120px",
+    phone: false,
+  },
+  { key: "state", label: t("files.ftp.column.state"), width: "120px" },
+]);
+
+const stateOf = (service: FTPServiceState) =>
+  service.runtime === "listening"
+    ? { tone: "ok" as const }
+    : service.runtime === "failed"
+      ? { tone: "bad" as const }
+      : { tone: "muted" as const };
+
+// ---- the draft editor -----------------------------------------------------------
+
+const defaultConfig = (): FTPConfig => ({
+  ControlListen: "0.0.0.0:",
+  PassiveFirst: 50000,
+  PassiveLast: 50010,
+  AllowedClients: [],
+  ServiceID: "",
+  ImplicitTLS: false,
+  MaxSessions: 16,
+  IdleTimeout: 300,
+  TransferTimeout: 600,
+  SessionTimeout: 1800,
+});
+
+const editorOpen = ref(false);
+const editor = ref<{ name: string; config: FTPConfig; users: string } | null>(
+  null,
+);
+const editorAttempted = ref(false);
+const editorProblem = ref("");
+const stagedId = ref("");
+
+function openEditor(): void {
+  editor.value = { name: "", config: defaultConfig(), users: "" };
+  editorAttempted.value = false;
+  editorProblem.value = "";
+  stagedId.value = "";
+  editorOpen.value = true;
+}
+
+const shownProblems = computed(() => {
+  const found: Record<string, string> = {};
+  if (!editor.value) return found;
+  const draft = editor.value;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(draft.name))
+    found.name = "name_invalid";
+  const listen = draft.config.ControlListen;
+  if (!listen.includes(":") || !/\d{4,5}$/.test(listen))
+    found.listen = "listen_invalid";
+  if (
+    draft.config.PassiveLast < draft.config.PassiveFirst ||
+    draft.config.PassiveLast - draft.config.PassiveFirst > 64
+  ) {
+    found.passive = "passive_invalid";
+  }
+  return found;
+});
+
+const problemOf = (field: string) => {
+  const key = shownProblems.value[field];
+  return key && editorAttempted.value
+    ? t(`files.ftp.problem.${key}`)
+    : undefined;
+};
+
+// ---- the review ----------------------------------------------------------------
+
+const review = ref<{
+  planId: string;
+  digest: string;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
+const reviewProblem = ref("");
+const reviewLabels = computed<Record<string, string>>(() => ({
+  name: t("files.ftp.change.name"),
+  listen: t("files.ftp.change.listen"),
+  passive: t("files.ftp.change.passive"),
+}));
+
+async function submitEditor(): Promise<void> {
+  const draft = editor.value;
+  if (!draft || busy.value) return;
+  editorAttempted.value = true;
+  if (Object.keys(shownProblems.value).length > 0) {
+    editorProblem.value = "";
+    return;
+  }
+  busy.value = true;
+  editorProblem.value = "";
+  try {
+    let authStageId: string | undefined;
+    const users = draft.users
+      .split(/[,\s]+/)
+      .map((pair) => pair.trim())
+      .filter(Boolean);
+    if (users.length > 0) {
+      const staged = await stageCredentials({
+        name: draft.name,
+        users: users.map((entry) => {
+          const cut = entry.indexOf(":");
+          return {
+            username: cut < 0 ? entry : entry.slice(0, cut),
+            password: cut < 0 ? "" : entry.slice(cut + 1),
+          };
+        }),
+      });
+      authStageId = staged.id;
+      stagedId.value = staged.id;
+    }
+    const answer = await previewFTP({
+      name: draft.name,
+      version: status.value?.version ?? 0,
+      config: draft.config,
+      authStageId,
+    });
+    review.value = {
+      planId: answer.id,
+      digest: answer.digest,
+      changes: [
+        { field: "name", before: "", after: draft.name },
+        { field: "listen", before: "", after: draft.config.ControlListen },
+        {
+          field: "passive",
+          before: "",
+          after: `${draft.config.PassiveFirst}–${draft.config.PassiveLast}`,
+        },
+      ],
+    };
+    editorOpen.value = false;
+  } catch (e) {
+    editorProblem.value = t(ftpProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function applyReview(): Promise<void> {
+  const current = review.value;
+  if (!current || busy.value) return;
+  busy.value = true;
+  reviewProblem.value = "";
+  try {
+    await executeFTP(current.planId, current.digest);
+    review.value = null;
+    stagedId.value = "";
+    notice.value = { tone: "notice", text: t("files.ftp.result.applied") };
+    await refresh();
+  } catch (e) {
+    reviewProblem.value = t(ftpProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+function dismissReview(): void {
+  const current = review.value;
+  if (!current) return;
+  review.value = null;
+  if (!busy.value) void cancelFTP(current.planId).catch(() => undefined);
+  stagedId.value = "";
+}
+
+// ---- stop ------------------------------------------------------------------------
+
+async function stop(service: FTPServiceState): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  notice.value = null;
+  try {
+    const answer = await previewFTPStop({
+      name: service.name,
+      version: status.value?.version ?? 0,
+    });
+    await executeFTP(answer.id, service.digest ?? "");
+    notice.value = { tone: "notice", text: t("files.ftp.result.stopped") };
+    await refresh();
+  } catch (e) {
+    notice.value = { tone: "error", text: t(ftpProblem(e)) };
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <PageHeader>
+    <template #title>{{ t("files.ftp.title") }}</template>
+    <template #description>{{ t("files.ftp.description") }}</template>
+    <template v-if="writable" #actions>
+      <AppButton variant="primary" @click="openEditor">
+        <AppIcon name="plus" />
+        {{ t("files.ftp.add") }}
+      </AppButton>
+    </template>
+  </PageHeader>
+
+  <AppAlert v-if="statusError && writable" tone="error">
+    {{ t(ftpProblem(statusError)) }}
+  </AppAlert>
+  <p
+    v-else-if="statusQuery.isPending.value && writable"
+    role="status"
+    class="text-sm text-muted"
+  >
+    {{ t("common.loading") }}
+  </p>
+
+  <template v-else-if="writable && status">
+    <AppAlert v-if="notice" :tone="notice.tone">{{ notice.text }}</AppAlert>
+
+    <AppCard :title="t('files.ftp.status.title')">
+      <template #badge>
+        <AppStatus
+          :tone="
+            status.services.some((s) => s.runtime === 'listening')
+              ? 'ok'
+              : 'muted'
+          "
+        >
+          {{ t(`files.ftp.mode.${status.tlsMode}`, status.tlsMode) }}
+        </AppStatus>
+      </template>
+      <div class="grid gap-2 px-5 py-4 text-[13px]">
+        <p>
+          {{ t("files.ftp.status.credentials") }}:
+          {{
+            t(
+              `files.ftp.credential.${status.credentialMode}`,
+              status.credentialMode,
+            )
+          }}
+        </p>
+      </div>
+    </AppCard>
+
+    <AppCard :title="t('files.ftp.services')">
+      <template v-if="status.services.length" #badge>
+        <span class="count">{{ status.services.length }}</span>
+      </template>
+      <AppTable
+        v-if="status.services.length"
+        :label="t('files.ftp.services')"
+        :columns="columns"
+        :rows="status.services"
+        :row-key="(row: FTPServiceState) => row.name"
+        :titles="{ name: (row: FTPServiceState) => row.name }"
+        :sortable="['name']"
+      >
+        <template #cell-name="{ row }">
+          <span class="block max-w-full truncate font-medium">{{
+            row.name
+          }}</span>
+          <span class="block text-xs text-muted">
+            {{ row.subjects.map((s) => s.username).join("、") }}
+          </span>
+        </template>
+        <template #cell-listen="{ row }">
+          <span class="font-mono text-[13px]">{{
+            row.config.ControlListen
+          }}</span>
+        </template>
+        <template #cell-sessions="{ row }">
+          <span class="tnum text-[13px]">{{ row.config.MaxSessions }}</span>
+        </template>
+        <template #cell-state="{ row }">
+          <AppStatus :tone="stateOf(row).tone">
+            {{ t(`files.ftp.runtime.${row.runtime}`, row.runtime) }}
+          </AppStatus>
+          <span
+            v-if="row.occupancy?.controlConnections"
+            class="block text-xs text-muted"
+          >
+            {{ row.occupancy.controlConnections }}
+          </span>
+        </template>
+        <template #cell-actions="{ row }">
+          <AppButton
+            v-if="row.enabled"
+            variant="danger"
+            :loading="busy"
+            @click="stop(row)"
+          >
+            {{ t("files.ftp.stop") }}
+          </AppButton>
+        </template>
+      </AppTable>
+      <AppEmptyState v-else>{{ t("files.ftp.empty") }}</AppEmptyState>
+    </AppCard>
+
+    <!-- the draft editor: credentials staged, config reviewed -->
+    <AppDialog
+      v-if="editor"
+      :open="editorOpen"
+      :title="t('files.ftp.editorTitle')"
+      :description="t('files.ftp.editorDescription')"
+      :close="t('common.cancel')"
+      size="lg"
+      :busy="busy"
+      @update:open="!$event && (editorOpen = false)"
+    >
+      <form class="grid gap-4" novalidate @submit.prevent="submitEditor">
+        <div class="grid gap-4 sm:grid-cols-2">
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('files.ftp.field.name')"
+            :error="problemOf('name')"
+          >
+            <AppInput
+              :id="id"
+              v-model="editor.name"
+              name="ftp-name"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('files.ftp.field.listen')"
+            :error="problemOf('listen')"
+          >
+            <AppInput
+              :id="id"
+              v-model="editor.config.ControlListen"
+              name="ftp-listen"
+              autocomplete="off"
+              spellcheck="false"
+              class="font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('files.ftp.field.passiveFirst')"
+            :error="problemOf('passive')"
+          >
+            <AppInput
+              :id="id"
+              v-model.number="editor.config.PassiveFirst"
+              name="ftp-passive-first"
+              inputmode="numeric"
+              autocomplete="off"
+              class="tnum font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+          <AppField
+            v-slot="{ id, describedBy, invalid }"
+            :label="t('files.ftp.field.passiveLast')"
+            :error="problemOf('passive')"
+          >
+            <AppInput
+              :id="id"
+              v-model.number="editor.config.PassiveLast"
+              name="ftp-passive-last"
+              inputmode="numeric"
+              autocomplete="off"
+              class="tnum font-mono"
+              :described-by="describedBy"
+              :invalid="invalid"
+            />
+          </AppField>
+        </div>
+        <AppField
+          v-slot="{ id }"
+          :label="t('files.ftp.field.users')"
+          :hint="t('files.ftp.hint.users')"
+        >
+          <AppInput
+            :id="id"
+            v-model="editor.users"
+            name="ftp-users"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </AppField>
+        <AppAlert v-if="editorProblem" tone="error">{{
+          editorProblem
+        }}</AppAlert>
+        <div class="flex justify-end gap-2">
+          <AppButton :disabled="busy" @click="editorOpen = false">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton type="submit" variant="primary" :loading="busy">{{
+            t("common.save")
+          }}</AppButton>
+        </div>
+      </form>
+    </AppDialog>
+
+    <ChangeReviewDialog
+      :open="review !== null"
+      :title="t('files.ftp.review.title')"
+      :description="t('files.ftp.review.body')"
+      :changes="review?.changes ?? []"
+      :labels="reviewLabels"
+      :busy="busy"
+      :problem="reviewProblem"
+      @update:open="!$event && dismissReview()"
+      @apply="applyReview"
+    />
+  </template>
+  <p v-else class="text-[13px] text-muted">{{ t("files.ftp.readonly") }}</p>
+</template>
+
+<style scoped>
+.count {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--count);
+}
+</style>
