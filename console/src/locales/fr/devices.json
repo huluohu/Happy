@@ -68,11 +68,13 @@
       "mac": "Adresse MAC",
       "interface": "Interface",
       "mode": "Mode d'envoi",
-      "destination": "Adresse de destination",
+      "destination": "Adresse de la machine cible",
       "enabled": "Activer"
     },
     "hint": {
-      "name": "Un nom de service WOL configuré."
+      "name": "Un nom de service WOL configuré.",
+      "destination": "L'adresse IPv4 de la machine à réveiller dans le réseau.",
+      "broadcast": "Le mode broadcast utilise l'adresse de broadcast du sous-réseau, remplie pour vous."
     },
     "change": {
       "name": "Service cible"

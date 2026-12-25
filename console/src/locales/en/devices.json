@@ -68,11 +68,13 @@
       "mac": "MAC address",
       "interface": "Interface",
       "mode": "Send mode",
-      "destination": "Destination address",
+      "destination": "Target machine address",
       "enabled": "Enable"
     },
     "hint": {
-      "name": "A configured WOL service name."
+      "name": "A configured WOL service name.",
+      "destination": "The IPv4 address of the machine to wake inside the network.",
+      "broadcast": "Broadcast mode uses the subnet's broadcast address, filled in for you."
     },
     "change": {
       "name": "Target service"

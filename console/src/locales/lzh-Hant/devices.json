@@ -68,11 +68,13 @@
       "mac": "MAC 址",
       "interface": "網卡",
       "mode": "發之法",
-      "destination": "標的之址",
+      "destination": "標的機之址",
       "enabled": "啟"
     },
     "hint": {
-      "name": "已設之 WOL 服務名。"
+      "name": "已設之 WOL 服務名。",
+      "destination": "欲喚之機在內網之 IPv4 址。",
+      "broadcast": "廣播用子網之播址，已代填。"
     },
     "change": {
       "name": "標的"

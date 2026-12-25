@@ -68,11 +68,13 @@
       "mac": "MAC 位址",
       "interface": "網卡",
       "mode": "發送方式",
-      "destination": "目標位址",
+      "destination": "目標機器位址",
       "enabled": "啟用"
     },
     "hint": {
-      "name": "已配置的 WOL 服務名。"
+      "name": "已配置的 WOL 服務名。",
+      "destination": "要喚醒的機器在內網裡的 IPv4 位址。",
+      "broadcast": "廣播方式用子網的廣播位址，已代為填好。"
     },
     "change": {
       "name": "目標服務"

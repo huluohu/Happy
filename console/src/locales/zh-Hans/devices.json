@@ -68,11 +68,13 @@
       "mac": "MAC 地址",
       "interface": "网卡",
       "mode": "发送方式",
-      "destination": "目标地址",
+      "destination": "目标机器地址",
       "enabled": "启用"
     },
     "hint": {
-      "name": "已配置的 WOL 服务名。"
+      "name": "已配置的 WOL 服务名。",
+      "destination": "要唤醒的机器在内网里的 IPv4 地址。",
+      "broadcast": "广播方式用子网的广播地址，已代为填好。"
     },
     "change": {
       "name": "目标服务"

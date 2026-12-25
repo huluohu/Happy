@@ -71,8 +71,43 @@ function openEdit(entry: { name: string; mac: string; enabled: boolean; spec: Re
   notice.value = null;
 }
 
-const macPattern = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/;
 const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
+
+// The instance takes the canonical MAC: lowercase, colon separated, a unicast
+// address (multicast bit clear), never all zeros.
+function canonicalMAC(raw: string): string | null {
+  if (!/^(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}$|^(?:[\da-fA-F]{2}-){5}[\da-fA-F]{2}$/.test(raw))
+    return null;
+  const mac = raw.toLowerCase().replaceAll("-", ":");
+  if (mac === "00:00:00:00:00:00") return null;
+  return parseInt(mac.slice(0, 2), 16) & 1 ? null : mac;
+}
+
+const ipv4 = (value: string): number | null => {
+  if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(value)) return null;
+  const parts = value.split(".").map(Number);
+  return parts.every((n) => n <= 255)
+    ? parts.reduce((a, n) => a * 256 + n, 0)
+    : null;
+};
+
+const subnetOf = (cidr: string) => {
+  const m = /^(.+)\/(\d{1,2})$/.exec(cidr);
+  if (!m) return null;
+  const base = ipv4(m[1]!);
+  const bits = Number(m[2]);
+  if (base === null || bits > 32) return null;
+  const size = 2 ** (32 - bits);
+  if (base % size !== 0) return null;
+  return { base, bits, end: base + size - 1 };
+};
+
+const broadcastOf = (cidr: string): string => {
+  const net = subnetOf(cidr);
+  if (!net) return "";
+  const end = net.end;
+  return [24, 16, 8, 0].map((shift) => (end >>> shift) & 255).join(".");
+};
 
 const problems = computed(() => {
   const found: Record<string, string> = {};
@@ -83,13 +118,39 @@ const problems = computed(() => {
   ) {
     found.name = "name_taken";
   }
-  if (!macPattern.test(draft.value.mac)) found.mac = "mac_invalid";
+  if (canonicalMAC(draft.value.mac) === null) found.mac = "mac_invalid";
   if (!draft.value.interfaceName) found.interface = "interface_required";
-  if (draft.value.mode === "directed-broadcast" && !draft.value.destinationIPv4) {
+  const chosen = props.interfaces.interfaces.find(
+    (i) => i.name === draft.value.interfaceName,
+  );
+  const net = chosen ? subnetOf(chosen.subnetCIDR) : null;
+  const source = chosen ? ipv4(chosen.sourceIPv4) : null;
+  const dest = ipv4(draft.value.destinationIPv4);
+  if (
+    dest === null ||
+    net === null ||
+    source === null ||
+    dest < net.base ||
+    dest > net.end ||
+    dest === source ||
+    (draft.value.mode === "directed-broadcast"
+      ? net.bits > 30 || dest !== net.end
+      : net.bits <= 30 && (dest === net.base || dest === net.end))
+  ) {
     found.destination = "destination_required";
   }
   return found;
 });
+
+// Switching the interface prefills the broadcast address its subnet offers.
+async function onModeChange(): Promise<void> {
+  if (draft.value.mode === "directed-broadcast") {
+    const chosen = props.interfaces.interfaces.find(
+      (i) => i.name === draft.value.interfaceName,
+    );
+    draft.value.destinationIPv4 = chosen ? broadcastOf(chosen.subnetCIDR) : "";
+  }
+}
 
 // ---- the review ----------------------------------------------------------------
 
@@ -107,19 +168,18 @@ async function submitDraft(): Promise<void> {
   busy.value = true;
   notice.value = null;
   const wol: Record<string, unknown> = {
-    mac: draft.value.mac,
+    mac: canonicalMAC(draft.value.mac) ?? "",
     interfaceName: draft.value.interfaceName,
     sourceIPv4: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.sourceIPv4 ?? "",
     subnetCIDR: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.subnetCIDR ?? "",
     mode: draft.value.mode,
-    destinationIPv4: draft.value.mode === "directed-broadcast" ? draft.value.destinationIPv4 : "",
+    destinationIPv4: draft.value.destinationIPv4,
     port: draft.value.port,
   };
   if (draft.value.group) wol.group = draft.value.group;
   try {
     const spec: Record<string, unknown> = {
       kind: "wol", name: draft.value.name, enabled: draft.value.enabled, wol,
-      listen: "", target: "",
     };
     const plan = await previewService(spec);
     review.value = {
@@ -214,12 +274,16 @@ defineExpose({ openCreate, openEdit });
         </AppSelect>
       </AppField>
       <AppField v-slot="{ id }" :label="t('devices.wol.field.mode')">
-        <AppSelect :id="id" v-model="draft.mode" name="wol-cfg-mode" :label="t('devices.wol.field.mode')" fill>
+        <AppSelect :id="id" v-model="draft.mode" name="wol-cfg-mode" :label="t('devices.wol.field.mode')" fill @update:model-value="onModeChange">
           <option value="unicast">{{ t('devices.wol.caps.unicast') }}</option>
           <option value="directed-broadcast">{{ t('devices.wol.caps.broadcast') }}</option>
         </AppSelect>
       </AppField>
-      <AppField v-if="draft.mode === 'directed-broadcast'" v-slot="{ id }" :label="t('devices.wol.field.destination')">
+      <AppField
+        v-slot="{ id }"
+        :label="t('devices.wol.field.destination')"
+        :hint="draft.mode === 'directed-broadcast' ? t('devices.wol.hint.broadcast') : t('devices.wol.hint.destination')"
+      >
         <AppInput :id="id" v-model="draft.destinationIPv4" name="wol-cfg-dest" autocomplete="off" spellcheck="false" class="font-mono" />
       </AppField>
       <div class="flex items-center gap-3">

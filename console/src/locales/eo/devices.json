@@ -68,11 +68,13 @@
       "mac": "MAC-adreso",
       "interface": "Interfaco",
       "mode": "Sendreĝimo",
-      "destination": "Celadreso",
+      "destination": "Adreso de la cela maŝino",
       "enabled": "Ŝalti"
     },
     "hint": {
-      "name": "Agordita WOL-serva nomo."
+      "name": "Agordita WOL-serva nomo.",
+      "destination": "La IPv4-adreso de la vekenda maŝino en la reto.",
+      "broadcast": "Elsend-reĝimo uzas la elsendadreson de la subreto, antaŭplenigitan."
     },
     "change": {
       "name": "Cela servo"
