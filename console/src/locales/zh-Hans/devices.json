@@ -94,5 +94,33 @@
       "receipt_invalid": "回执无效。",
       "name_invalid": "名称须以字母或数字开头，最长 48 个字符。"
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "从已登记的文件夹分享媒体给局域网播放器。",
+    "readonly": "你只能查看；改动需要管理员。",
+    "services": "DLNA 服务",
+    "column": {
+      "name": "名称",
+      "address": "地址",
+      "state": "状态",
+      "actions": "操作"
+    },
+    "stop": "停止",
+    "stopTitle": "停止 {name}？",
+    "stopBody": "局域网播放器将看不到这个服务。",
+    "folder": {
+      "title": "已登记的文件夹",
+      "excluded": "{count} 个文件被排除在分享之外。"
+    },
+    "result": {
+      "stopped": "已停止。"
+    },
+    "error": {
+      "invalid": "DLNA 的应答无法解读。",
+      "requires_stop": "先停用服务，再改配置。",
+      "device_in_use": "设备被占用。",
+      "conflict": "文件夹已变化；请刷新后重试。"
+    }
   }
 }

@@ -94,5 +94,33 @@
       "receipt_invalid": "回執無效。",
       "name_invalid": "名當以字母或數字為首，至長四十八字。"
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "由已登之夾分享媒體予區網之器。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "services": "DLNA 之服",
+    "column": {
+      "name": "名",
+      "address": "址",
+      "state": "況",
+      "actions": "行"
+    },
+    "stop": "止",
+    "stopTitle": "止 {name} 乎？",
+    "stopBody": "區網之器將不見此服。",
+    "folder": {
+      "title": "已登之夾",
+      "excluded": "{count} 檔不在分享之內。"
+    },
+    "result": {
+      "stopped": "已止。"
+    },
+    "error": {
+      "invalid": "DLNA 之應不可讀。",
+      "requires_stop": "先止其服，後改其設。",
+      "device_in_use": "器為他用。",
+      "conflict": "夾已變；復試之。"
+    }
   }
 }

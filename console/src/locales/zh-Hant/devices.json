@@ -94,5 +94,33 @@
       "receipt_invalid": "回執無效。",
       "name_invalid": "名稱須以字母或數字開頭，最長 48 個字元。"
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "從已登記的資料夾分享媒體給區網播放器。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "services": "DLNA 服務",
+    "column": {
+      "name": "名稱",
+      "address": "位址",
+      "state": "狀態",
+      "actions": "操作"
+    },
+    "stop": "停止",
+    "stopTitle": "停止 {name}？",
+    "stopBody": "區網播放器將看不到這個服務。",
+    "folder": {
+      "title": "已登記的資料夾",
+      "excluded": "{count} 個檔案被排除在分享之外。"
+    },
+    "result": {
+      "stopped": "已停止。"
+    },
+    "error": {
+      "invalid": "DLNA 的應答無法解讀。",
+      "requires_stop": "先停用服務，再改配置。",
+      "device_in_use": "設備被佔用。",
+      "conflict": "資料夾已變化；請重新整理後重試。"
+    }
   }
 }

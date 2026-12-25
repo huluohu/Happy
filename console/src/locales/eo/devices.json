@@ -94,5 +94,33 @@
       "receipt_invalid": "La ricevilo ne validas.",
       "name_invalid": "La nomo komenci\\u011das per litero a\\u016d cifero kaj estas maksimume 48 signoj."
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "Kunhavigi medianojn el enskribitaj dosierujoj al LAN-ludiloj.",
+    "readonly": "Vi nur povas rigardi; \\u015dan\\u011doj bezonas administranton.",
+    "services": "DLNA-servoj",
+    "column": {
+      "name": "Nomo",
+      "address": "Adreso",
+      "state": "Stato",
+      "actions": "Agoj"
+    },
+    "stop": "Haltigi",
+    "stopTitle": "Haltigi {name}?",
+    "stopBody": "LAN-ludiloj ne plu vidos \\u0109i tiun servon.",
+    "folder": {
+      "title": "Enskribitaj dosierujoj",
+      "excluded": "{count} dosieroj estas ekskluditaj el la kunhavigo."
+    },
+    "result": {
+      "stopped": "Haltigita."
+    },
+    "error": {
+      "invalid": "La DLNA-respondo ne legeblas.",
+      "requires_stop": "Unue haltigu la servon anta\\u016d ol \\u015dan\\u011di \\u011din.",
+      "device_in_use": "La aparato estas uzata.",
+      "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu."
+    }
   }
 }

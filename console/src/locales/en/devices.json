@@ -94,5 +94,33 @@
       "receipt_invalid": "The receipt is invalid.",
       "name_invalid": "The name starts with a letter or digit and is at most 48 characters."
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "Share media from enrolled folders to LAN media players.",
+    "readonly": "You can only look; changes take an administrator.",
+    "services": "DLNA services",
+    "column": {
+      "name": "Name",
+      "address": "Address",
+      "state": "State",
+      "actions": "Actions"
+    },
+    "stop": "Stop",
+    "stopTitle": "Stop {name}?",
+    "stopBody": "LAN media players will no longer see this service.",
+    "folder": {
+      "title": "Enrolled folders",
+      "excluded": "{count} files are excluded from the share."
+    },
+    "result": {
+      "stopped": "Stopped."
+    },
+    "error": {
+      "invalid": "The DLNA answer cannot be read.",
+      "requires_stop": "Stop the service before changing its configuration.",
+      "device_in_use": "The device is in use.",
+      "conflict": "The folder moved on; refresh and try again."
+    }
   }
 }

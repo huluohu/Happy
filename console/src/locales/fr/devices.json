@@ -94,5 +94,33 @@
       "receipt_invalid": "Le reçu est invalide.",
       "name_invalid": "Le nom commence par une lettre ou un chiffre et fait au plus 48 caractères."
     }
+  },
+  "dlna": {
+    "title": "DLNA",
+    "description": "Partager les médias des dossiers enregistrés avec les lecteurs du réseau local.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "services": "Services DLNA",
+    "column": {
+      "name": "Nom",
+      "address": "Adresse",
+      "state": "État",
+      "actions": "Actions"
+    },
+    "stop": "Arrêter",
+    "stopTitle": "Arrêter {name} ?",
+    "stopBody": "Les lecteurs du réseau local ne verront plus ce service.",
+    "folder": {
+      "title": "Dossiers enregistrés",
+      "excluded": "{count} fichiers sont exclus du partage."
+    },
+    "result": {
+      "stopped": "Arrêté."
+    },
+    "error": {
+      "invalid": "La réponse DLNA ne se laisse pas lire.",
+      "requires_stop": "Arrêtez le service avant de changer sa configuration.",
+      "device_in_use": "L'appareil est occupé.",
+      "conflict": "Le dossier a changé ; rafraîchissez et réessayez."
+    }
   }
 }
