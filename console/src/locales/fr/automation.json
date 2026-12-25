@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "Assistant IA",
-    "description": "Les assistants IA locaux et cloud : leurs points d'entrée sont dans l'ancienne console ; cette page indique ce qui est disponible.",
+    "description": "Interrogez le modèle local sur l'état des services choisis ; la revue montre ce qu'il lira.",
     "readonly": "La gestion de l'assistant IA demande un administrateur.",
     "local": {
       "title": "IA locale",

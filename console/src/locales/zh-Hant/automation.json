@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "AI 助手",
-    "description": "本地 AI 助手與雲端 AI：入口在舊版控制台，這裡說明可用性。",
+    "description": "就所選服務的狀態向本機模型提問；回答前先複核要讀什麼。",
     "readonly": "AI 助手的管理需要管理員。",
     "local": {
       "title": "本地 AI",

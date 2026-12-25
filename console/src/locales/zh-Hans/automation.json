@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "AI 助手",
-    "description": "本地 AI 助手与云端 AI：入口在旧版控制台，这里说明可用性。",
+    "description": "就所选服务的状态向本机模型提问；回答前先复核要读什么。",
     "readonly": "AI 助手的管理需要管理员。",
     "local": {
       "title": "本地 AI",

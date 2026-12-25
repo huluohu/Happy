@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "AI 之佐",
-    "description": "本地與雲之 AI 佐：其入在舊臺，此處言其可否。",
+    "description": "就所擇服之態問於機內模型；答前先察其所讀。",
     "readonly": "AI 佐之掌須管理之員。",
     "local": {
       "title": "本地 AI",

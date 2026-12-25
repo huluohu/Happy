@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "AI assistant",
-    "description": "The local and cloud AI assistants: their entry points are in the legacy console; this page says what is available.",
+    "description": "Ask the local model about the chosen services' status; the review shows what it will read first.",
     "readonly": "AI assistant management takes an administrator.",
     "local": {
       "title": "Local AI",

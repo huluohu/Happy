@@ -113,7 +113,7 @@
   },
   "ai": {
     "title": "AI-asistanto",
-    "description": "La lokaj kaj nubaj AI-asistantoj: iliaj enirpunktoj estas en la malnova konsolo; ĉi tiu paĝo diras kio disponeblas.",
+    "description": "Demandu la lokan modelon pri la elektitaj servoj; la revuo montras kion ĝi legos.",
     "readonly": "AI-asistanta mastrumado bezonas administranton.",
     "local": {
       "title": "Loka AI",

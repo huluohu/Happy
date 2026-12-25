@@ -251,7 +251,7 @@ function reset(): void {
         </div>
       </template>
       <p v-else class="px-5 py-4 text-[13px] text-muted">
-        {{ t("automation.ai.local.unavailableBody") }}
+        {{ t("automation.ai.unavailableBody") }}
       </p>
     </AppCard>
 
