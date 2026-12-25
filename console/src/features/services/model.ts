@@ -11,6 +11,19 @@ export interface ServicesState {
   version: number;
   appliedVersion: number;
   writeBlocked: boolean;
+  /** How the front end last saw an HTTP service's traffic, by name. */
+  httpDiagnostics: Record<
+    string,
+    {
+      code?: string;
+      status?: number;
+      requests?: number;
+      responses?: number;
+      rejected?: number;
+      failures?: number;
+      at?: string;
+    }
+  >;
   /** The asking member is an unrestricted owner, as on /api/state. */
   canWrite: boolean;
   /**
@@ -67,6 +80,32 @@ export function parseServicesState(value: unknown): ServicesState {
     }
     Object.assign(runtime, value.runtime);
   }
+  const httpDiagnostics: ServicesState["httpDiagnostics"] = {};
+  if (value.httpDiagnostics !== undefined) {
+    if (!isRecord(value.httpDiagnostics)) {
+      throw new Error("services_invalid");
+    }
+    for (const [name, entry] of Object.entries(value.httpDiagnostics)) {
+      if (!isRecord(entry)) throw new Error("services_invalid");
+      httpDiagnostics[name] = {
+        ...(typeof entry.code === "string" ? { code: entry.code } : {}),
+        ...(typeof entry.status === "number" ? { status: entry.status } : {}),
+        ...(typeof entry.requests === "number"
+          ? { requests: entry.requests }
+          : {}),
+        ...(typeof entry.responses === "number"
+          ? { responses: entry.responses }
+          : {}),
+        ...(typeof entry.rejected === "number"
+          ? { rejected: entry.rejected }
+          : {}),
+        ...(typeof entry.failures === "number"
+          ? { failures: entry.failures }
+          : {}),
+        ...(typeof entry.at === "string" ? { at: entry.at } : {}),
+      };
+    }
+  }
   return {
     version: value.version,
     appliedVersion: value.appliedVersion,
@@ -76,6 +115,7 @@ export function parseServicesState(value: unknown): ServicesState {
     canConfigurePrivateNetwork: value.canConfigurePrivateNetwork === true,
     services: value.services.map(named),
     runtime,
+    httpDiagnostics,
   };
 }
 

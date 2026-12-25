@@ -69,6 +69,7 @@ const list = computed<Stun[]>(() => {
     canConfigurePrivateNetwork: state.canConfigurePrivateNetwork,
     services: state.services,
     runtime: state.runtime,
+    httpDiagnostics: state.httpDiagnostics,
   });
 });
 const writable = computed(

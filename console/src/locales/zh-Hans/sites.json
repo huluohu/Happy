@@ -81,5 +81,150 @@
       "unknown": "结果未知：请刷新后确认实际状态。",
       "exported": "已导出 PEM 文件。"
     }
+  },
+  "web": {
+    "title": "Web 服务",
+    "description": "对外的网站与接口：反向代理、重定向、固定应答与静态站点。",
+    "add": "新建 Web 服务",
+    "readonly": "你只能查看；新建需要管理员。",
+    "empty": "还没有 Web 服务。",
+    "emptySearch": "没有匹配的服务。",
+    "search": "搜索名称、域名或端口",
+    "edit": "编辑",
+    "switch": "启用 {name}",
+    "createTitle": "新建 Web 服务",
+    "editTitle": "编辑 {name}",
+    "editorDescription": "服务监听在本机的回环地址上，由前端的 TLS 与域名对外发布。",
+    "preserved": "保留",
+    "preservedHint": "以下高级配置本页不改、原样保留：",
+    "column": {
+      "name": "名称",
+      "host": "业务域名",
+      "route": "指向",
+      "state": "状态",
+      "enabled": "启用",
+      "actions": "操作"
+    },
+    "filter": {
+      "label": "按状态筛选",
+      "all": "全部",
+      "running": "运行中",
+      "off": "已停用",
+      "attention": "需要处理"
+    },
+    "field": {
+      "name": "名称",
+      "listenPort": "监听端口",
+      "kind": "类型",
+      "action": "动作",
+      "targetHost": "上游地址",
+      "targetPort": "上游端口",
+      "upstreamScheme": "上游协议",
+      "tlsServerName": "上游证书名",
+      "tlsRootPEM": "上游根证书",
+      "forwardHeaders": "转发头",
+      "wsSeconds": "WebSocket 最长秒数",
+      "webSocket": "支持 WebSocket",
+      "preserveHost": "保留原始 Host",
+      "redirectURL": "重定向到",
+      "redirectStatus": "重定向码",
+      "redirectQuery": "查询串",
+      "textStatus": "应答状态码",
+      "textBody": "应答内容",
+      "site": "站点标识",
+      "httpHost": "业务域名",
+      "pathPrefix": "路径前缀",
+      "stripPrefix": "转发时去掉前缀",
+      "plaintext": "明文访问",
+      "plaintextQuery": "明文查询串",
+      "enabled": "保存后立即启用"
+    },
+    "action": {
+      "proxy": "反向代理",
+      "redirect": "重定向",
+      "text": "固定应答"
+    },
+    "kind": {
+      "http": "HTTP 服务",
+      "static": "静态站点"
+    },
+    "forwardHeaders": {
+      "strip": "按 hop 规则剥离",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "保留",
+      "drop": "丢弃"
+    },
+    "plaintext": {
+      "none": "跟随实例默认",
+      "inherit": "放行",
+      "redirect": "重定向到 HTTPS",
+      "deny": "拒绝"
+    },
+    "hint": {
+      "tlsRootPEM": "上游用自签证书时粘贴其根证书（PEM）。",
+      "wsSeconds": "开启 WebSocket 后必填，1–3600。",
+      "redirectURL": "完整地址（含路径），主机与端口须与目标的相同。",
+      "redirectTarget": "重定向码校验用的目标地址。",
+      "textBody": "最长 8192 字节。",
+      "site": "磁盘上静态站点的目录名。",
+      "httpHost": "对外发布的域名；选填，支持 *.example.com 通配。"
+    },
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "name_taken": "已有同名的服务。",
+      "port_invalid": "端口须在 1024–65535 之间。",
+      "host_invalid": "业务域名须是小写域名（不得为 IP 或 *.localhost），通配形如 *.example.com。",
+      "management_listen": "监听不能是管理入口本身。",
+      "management_target": "目标不能是管理入口本身。",
+      "redirect_loop": "重定向的目标端口不能与监听相同。",
+      "redirect_invalid": "重定向地址须是 http(s) 完整地址，主机与端口须与目标相同、带路径；保留查询串时地址里不能再带查询。",
+      "text_invalid": "状态码须在白名单内，内容最长 8192 字节。",
+      "server_name_invalid": "上游证书名最长 253 个字符。",
+      "ws_invalid": "秒数须在 1–3600 之间。",
+      "prefix_invalid": "路径前缀须以 / 开头，不含空格、%、?、#，不带连续斜杠与点段。"
+    },
+    "change": {
+      "name": "名称",
+      "kind": "类型",
+      "listen": "监听",
+      "target": "指向",
+      "action": "动作",
+      "httpHost": "业务域名",
+      "pathPrefix": "路径前缀",
+      "upstreamTLS": "上游 TLS",
+      "webSocket": "WebSocket",
+      "redirect": "重定向",
+      "text": "固定应答",
+      "site": "站点",
+      "plaintext": "明文访问",
+      "enabled": "启用",
+      "on": "开",
+      "off": "关"
+    },
+    "review": {
+      "createTitle": "新建 {name}？",
+      "editTitle": "修改 {name}？",
+      "body": "保存后按「启用」对外发布。"
+    },
+    "diag": {
+      "no_traffic": "还没有流量",
+      "stopped": "已停止",
+      "upstream_timeout": "上游超时",
+      "upstream_unavailable": "上游连不上",
+      "upstream_response": "上游应答异常",
+      "upstream_http_error": "上游返回错误",
+      "upstream_tls_failed": "上游 TLS 失败",
+      "host_not_matched": "域名不匹配",
+      "path_not_matched": "路径不匹配",
+      "wss_required": "需要 WebSocket",
+      "websocket_origin_denied": "WebSocket 来源被拒",
+      "plaintext_not_approved": "明文访问被拒"
+    },
+    "result": {
+      "applied": "已应用。",
+      "unknown": "结果未知：请刷新后确认实际状态。"
+    }
   }
 }

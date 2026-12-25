@@ -81,5 +81,150 @@
       "unknown": "結果未知：請重新整理後確認實際狀態。",
       "exported": "已匯出 PEM 檔案。"
     }
+  },
+  "web": {
+    "title": "Web 服務",
+    "description": "對外的網站與介接：反向代理、重定向、固定應答與靜態站點。",
+    "add": "新增 Web 服務",
+    "readonly": "你只能查看；新增需要管理員。",
+    "empty": "還沒有 Web 服務。",
+    "emptySearch": "沒有匹配的服務。",
+    "search": "搜尋名稱、網域或埠",
+    "edit": "編輯",
+    "switch": "啟用 {name}",
+    "createTitle": "新增 Web 服務",
+    "editTitle": "編輯 {name}",
+    "editorDescription": "服務監聽在本機的回環位址上，由前端的 TLS 與網域對外發布。",
+    "preserved": "保留",
+    "preservedHint": "以下進階配置本頁不改、原樣保留：",
+    "column": {
+      "name": "名稱",
+      "host": "業務網域",
+      "route": "指向",
+      "state": "狀態",
+      "enabled": "啟用",
+      "actions": "操作"
+    },
+    "filter": {
+      "label": "按狀態篩選",
+      "all": "全部",
+      "running": "執行中",
+      "off": "已停用",
+      "attention": "需要處理"
+    },
+    "field": {
+      "name": "名稱",
+      "listenPort": "監聽埠",
+      "kind": "類型",
+      "action": "動作",
+      "targetHost": "上游位址",
+      "targetPort": "上游埠",
+      "upstreamScheme": "上游協定",
+      "tlsServerName": "上游憑證名",
+      "tlsRootPEM": "上游根憑證",
+      "forwardHeaders": "轉發頭",
+      "wsSeconds": "WebSocket 最長秒數",
+      "webSocket": "支援 WebSocket",
+      "preserveHost": "保留原始 Host",
+      "redirectURL": "重定向到",
+      "redirectStatus": "重定向碼",
+      "redirectQuery": "查詢串",
+      "textStatus": "應答狀態碼",
+      "textBody": "應答內容",
+      "site": "站點標識",
+      "httpHost": "業務網域",
+      "pathPrefix": "路徑前綴",
+      "stripPrefix": "轉發時去掉前綴",
+      "plaintext": "明文存取",
+      "plaintextQuery": "明文查詢串",
+      "enabled": "儲存後立即啟用"
+    },
+    "action": {
+      "proxy": "反向代理",
+      "redirect": "重定向",
+      "text": "固定應答"
+    },
+    "kind": {
+      "http": "HTTP 服務",
+      "static": "靜態站點"
+    },
+    "forwardHeaders": {
+      "strip": "按 hop 規則剝離",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "保留",
+      "drop": "丟棄"
+    },
+    "plaintext": {
+      "none": "跟隨實例預設",
+      "inherit": "放行",
+      "redirect": "重定向到 HTTPS",
+      "deny": "拒絕"
+    },
+    "hint": {
+      "tlsRootPEM": "上游用自簽憑證時貼上其根憑證（PEM）。",
+      "wsSeconds": "開啟 WebSocket 後必填，1–3600。",
+      "redirectURL": "完整位址（含路徑），主機與埠須與目標相同。",
+      "redirectTarget": "重定向碼校驗用的目標位址。",
+      "textBody": "最長 8192 位元組。",
+      "site": "磁碟上靜態站點的目錄名。",
+      "httpHost": "對外發布的網域；選填，支援 *.example.com 萬用。"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線和連字號，最長 48 個字元。",
+      "name_taken": "已有同名的服務。",
+      "port_invalid": "埠須在 1024–65535 之間。",
+      "host_invalid": "業務網域須是小寫網域（不得為 IP 或 *.localhost），萬用形如 *.example.com。",
+      "management_listen": "監聽不能是管理入口本身。",
+      "management_target": "目標不能是管理入口本身。",
+      "redirect_loop": "重定向的目標埠不能與監聽相同。",
+      "redirect_invalid": "重定向位址須是 http(s) 完整位址，主機與埠須與目標相同、帶路徑；保留查詢串時位址裡不能再帶查詢。",
+      "text_invalid": "狀態碼須在白名單內，內容最長 8192 位元組。",
+      "server_name_invalid": "上游憑證名最長 253 個字元。",
+      "ws_invalid": "秒數須在 1–3600 之間。",
+      "prefix_invalid": "路徑前綴須以 / 開頭，不含空格、%、?、#，不帶連續斜線與點段。"
+    },
+    "change": {
+      "name": "名稱",
+      "kind": "類型",
+      "listen": "監聽",
+      "target": "指向",
+      "action": "動作",
+      "httpHost": "業務網域",
+      "pathPrefix": "路徑前綴",
+      "upstreamTLS": "上游 TLS",
+      "webSocket": "WebSocket",
+      "redirect": "重定向",
+      "text": "固定應答",
+      "site": "站點",
+      "plaintext": "明文存取",
+      "enabled": "啟用",
+      "on": "開",
+      "off": "關"
+    },
+    "review": {
+      "createTitle": "新增 {name}？",
+      "editTitle": "修改 {name}？",
+      "body": "儲存後按「啟用」對外發布。"
+    },
+    "diag": {
+      "no_traffic": "還沒有流量",
+      "stopped": "已停止",
+      "upstream_timeout": "上游逾時",
+      "upstream_unavailable": "上游連不上",
+      "upstream_response": "上游應答異常",
+      "upstream_http_error": "上游返回錯誤",
+      "upstream_tls_failed": "上游 TLS 失敗",
+      "host_not_matched": "網域不匹配",
+      "path_not_matched": "路徑不匹配",
+      "wss_required": "需要 WebSocket",
+      "websocket_origin_denied": "WebSocket 來源被拒",
+      "plaintext_not_approved": "明文存取被拒"
+    },
+    "result": {
+      "applied": "已應用。",
+      "unknown": "結果未知：請重新整理後確認實際狀態。"
+    }
   }
 }

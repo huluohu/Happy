@@ -86,6 +86,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.certificates.title" },
       },
       {
+        path: "sites/web",
+        name: "web",
+        component: () => import("../features/sites/WebServicesPage.vue"),
+        meta: { title: "sites.web.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

@@ -38,7 +38,13 @@
 
 ### Task 2: Web 服务页
 
-`/sites/web`。HTTP 类服务（action：proxy/static/redirect/text 等变体）的清单与增改；表单按 action 分节，校验镜像服务端（`internal/core` 的 http 校验函数）；backend DNS、TLS、业务认证、WAF、gRPC 字段按第二期私网表单的先例：原样保留并标注，编辑进本页表单的对应小节或留在旧控制台（以接口梳理结论为准）。
+`/sites/web`（路由名 `web`）。HTTP 类服务（action：proxy/redirect/text）与静态站点的清单与增改；表单按 action 分节，校验镜像服务端（`internal/core` 的 http 校验函数）；backend DNS、TLS、业务认证、WAF、gRPC 字段按第二期私网表单的先例：原样保留并标注，编辑进本页表单的对应小节或留在旧控制台（以接口梳理结论为准）。
+
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/sites/web/model.ts`：清单取 http 与 static 两类（`parseWebService` 读 action、host 去端口、明文策略、并把未编辑的高级字段列成 `advanced` 清单——httpCORS/httpTransfer/backendPool/backendDNS/httpAuth/network/frontendProtocol/httpResponseHeaders/staticPolicy）；`payload` 按形状剥离（action 改变时旧字段随之删去，与旧前端 `service-payload.ts` 的剥离规则一致：非 proxy 删上游 TLS/webSocket/CORS/传输/后端池与 DNS，redirect 删 httpText/httpResponseHeaders/httpAuth，text 删 pool/DNS/CORS/transfer，http↔static 互删各自的字段）；`changes` 生成复核行（新建时空值行不出现）。
+- 校验镜像：业务域名（小写标签、≥2 段、非 IP、非 *.localhost、`*.` 通配）、路径前缀（/ 开头、无 //、无 % ? # 空格、无点段、无尾斜杠）、重定向 URL（http(s)、≤2048、可打印、无 \ 与 #、带路径、**权威与 target 逐字相等**——含端口，服务端 `u.Host != s.Target`）、目标端口≠监听（redirect_loop）、text 状态码白名单与 8192 字节、wsSeconds 1–3600、管理入口占用。
+- 页面：清单（动作/保留徽标/业务域名/指向/状态+`httpDiagnostics` 观测文字/启停/编辑），筛选与搜索沿用转发页模式；编辑对话框按 action 分节（proxy：上游、TLS、转发头、WebSocket；redirect：URL、码、查询串、目标；text：状态码+正文；static：站点标识）；高级字段在编辑框与行内都如实标注「保留」。`AppTextarea` 新组件（多行正文）。
+- 真浏览器验证：建代理服务（经复核、启用开）→ `curl -H "Host: web.example.com:18090"` 得到真实上游的 `backend-ok`，不带正确 Host 得 421/`host_not_matched`（诊断文字同步显示）——业务域名路由与观测文案都对。手机宽度核对通过（发现并修复：phone-only 缺样式块、端点在手机上被折行截断——两个端点各自 nowrap）。
 
 ### Task 3: WAF 页
 

@@ -81,6 +81,7 @@ const list = computed<DDNSRecord[]>(() => {
     canConfigurePrivateNetwork: state.canConfigurePrivateNetwork,
     services: state.services,
     runtime: state.runtime,
+    httpDiagnostics: state.httpDiagnostics,
   });
 });
 const writable = computed(

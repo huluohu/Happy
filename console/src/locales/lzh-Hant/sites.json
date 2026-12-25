@@ -81,5 +81,150 @@
       "unknown": "果未知：復閱其況。",
       "exported": "已出 PEM 之文。"
     }
+  },
+  "web": {
+    "title": "Web 之服",
+    "description": "对外之站與介接：反代、轉引、定答與靜站。",
+    "add": "新立 Web 之服",
+    "readonly": "惟得觀之；立之須管理之員。",
+    "empty": "未有 Web 之服。",
+    "emptySearch": "無合者。",
+    "search": "索名、域或埠",
+    "edit": "纂之",
+    "switch": "啟 {name}",
+    "createTitle": "新立 Web 之服",
+    "editTitle": "纂 {name}",
+    "editorDescription": "服聽於本機回環之址，由前端 TLS 與域對外。",
+    "preserved": "存",
+    "preservedHint": "下列進階之設，此頁不改，仍舊：",
+    "column": {
+      "name": "名",
+      "host": "業域",
+      "route": "指",
+      "state": "況",
+      "enabled": "啟",
+      "actions": "行"
+    },
+    "filter": {
+      "label": "以況擇之",
+      "all": "凡",
+      "running": "行中",
+      "off": "已止",
+      "attention": "須理"
+    },
+    "field": {
+      "name": "名",
+      "listenPort": "聽埠",
+      "kind": "類",
+      "action": "行",
+      "targetHost": "上游之址",
+      "targetPort": "上游之埠",
+      "upstreamScheme": "上游之約",
+      "tlsServerName": "上游證名",
+      "tlsRootPEM": "上游根證",
+      "forwardHeaders": "轉頭",
+      "wsSeconds": "WebSocket 至多秒",
+      "webSocket": "容 WebSocket",
+      "preserveHost": "存原 Host",
+      "redirectURL": "轉往",
+      "redirectStatus": "轉引之碼",
+      "redirectQuery": "問串",
+      "textStatus": "答之碼",
+      "textBody": "答之文",
+      "site": "站之號",
+      "httpHost": "業域",
+      "pathPrefix": "徑之前綴",
+      "stripPrefix": "轉而去綴",
+      "plaintext": "明文之訪",
+      "plaintextQuery": "明文問串",
+      "enabled": "存而即啟"
+    },
+    "action": {
+      "proxy": "反代",
+      "redirect": "轉引",
+      "text": "定答"
+    },
+    "kind": {
+      "http": "HTTP 之服",
+      "static": "靜站"
+    },
+    "forwardHeaders": {
+      "strip": "循 hop 而剝",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "存",
+      "drop": "去"
+    },
+    "plaintext": {
+      "none": "循例",
+      "inherit": "許",
+      "redirect": "轉於 HTTPS",
+      "deny": "卻"
+    },
+    "hint": {
+      "tlsRootPEM": "上游自簽者，貼其根證（PEM）。",
+      "wsSeconds": "啟 WebSocket 後必書，一至三千六百。",
+      "redirectURL": "全址（含徑），機與埠當同其標的。",
+      "redirectTarget": "驗轉碼之標的。",
+      "textBody": "至長八千一百九十二字節。",
+      "site": "盤上靜站之目錄名。",
+      "httpHost": "對外之域；可省，容 *.example.com 之通配。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "host_invalid": "業域當為小寫之域（非 IP、非 *.localhost），通配如 *.example.com。",
+      "management_listen": "所聽不得為管理之門。",
+      "management_target": "所標不得為管理之門。",
+      "redirect_loop": "轉引之標埠不得同於聽埠。",
+      "redirect_invalid": "轉引之址當為 http(s) 全址，機埠同其標的、帶徑；存問串則址不得復帶問。",
+      "text_invalid": "碼當在白名之內，文至長八千一百九十二字節。",
+      "server_name_invalid": "上游證名至長二百五十三字。",
+      "ws_invalid": "秒當在一至三千六百之間。",
+      "prefix_invalid": "徑綴當以 / 起，無空格、%、?、#，無連斜與點段。"
+    },
+    "change": {
+      "name": "名",
+      "kind": "類",
+      "listen": "聽",
+      "target": "指",
+      "action": "行",
+      "httpHost": "業域",
+      "pathPrefix": "徑綴",
+      "upstreamTLS": "上游 TLS",
+      "webSocket": "WebSocket",
+      "redirect": "轉引",
+      "text": "定答",
+      "site": "站",
+      "plaintext": "明文",
+      "enabled": "啟",
+      "on": "啟",
+      "off": "止"
+    },
+    "review": {
+      "createTitle": "新立 {name} 乎？",
+      "editTitle": "纂 {name} 乎？",
+      "body": "存後依「啟」對外。"
+    },
+    "diag": {
+      "no_traffic": "未有流",
+      "stopped": "已止",
+      "upstream_timeout": "上游逾時",
+      "upstream_unavailable": "上游不通",
+      "upstream_response": "上游答異",
+      "upstream_http_error": "上游報誤",
+      "upstream_tls_failed": "上游 TLS 敗",
+      "host_not_matched": "域不合",
+      "path_not_matched": "徑不合",
+      "wss_required": "須 WebSocket",
+      "websocket_origin_denied": "WebSocket 之源見卻",
+      "plaintext_not_approved": "明文見卻"
+    },
+    "result": {
+      "applied": "已行。",
+      "unknown": "果未知：復閱其況。"
+    }
   }
 }

@@ -66,6 +66,7 @@ const rules = computed(() => {
     canConfigurePrivateNetwork: true,
     services: data.value?.services ?? [],
     runtime,
+    httpDiagnostics: {},
   }).map((rule) => ({ rule, runtime: runtime[rule.name] ?? "" }));
 });
 // An unrestricted owner may change the rules unless the instance cannot write.

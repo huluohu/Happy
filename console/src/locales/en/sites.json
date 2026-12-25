@@ -81,5 +81,150 @@
       "unknown": "The outcome is unknown; refresh and check the real state.",
       "exported": "The PEM file is exported."
     }
+  },
+  "web": {
+    "title": "Web services",
+    "description": "The sites and endpoints you publish: reverse proxy, redirect, fixed reply and static sites.",
+    "add": "New web service",
+    "readonly": "You can only look; creating takes an administrator.",
+    "empty": "No web services yet.",
+    "emptySearch": "No matching services.",
+    "search": "Search names, hosts or ports",
+    "edit": "Edit",
+    "switch": "Enable {name}",
+    "createTitle": "New web service",
+    "editTitle": "Edit {name}",
+    "editorDescription": "The service listens on this machine's loopback; the front end's TLS and hosts publish it.",
+    "preserved": "Preserved",
+    "preservedHint": "The advanced settings below are kept untouched by this page:",
+    "column": {
+      "name": "Name",
+      "host": "Business host",
+      "route": "Points to",
+      "state": "State",
+      "enabled": "Enable",
+      "actions": "Actions"
+    },
+    "filter": {
+      "label": "Filter by state",
+      "all": "All",
+      "running": "Running",
+      "off": "Stopped",
+      "attention": "Attention"
+    },
+    "field": {
+      "name": "Name",
+      "listenPort": "Listen port",
+      "kind": "Kind",
+      "action": "Action",
+      "targetHost": "Upstream host",
+      "targetPort": "Upstream port",
+      "upstreamScheme": "Upstream scheme",
+      "tlsServerName": "Upstream certificate name",
+      "tlsRootPEM": "Upstream root certificate",
+      "forwardHeaders": "Forwarded headers",
+      "wsSeconds": "WebSocket max seconds",
+      "webSocket": "Allow WebSocket",
+      "preserveHost": "Keep the original Host",
+      "redirectURL": "Redirect to",
+      "redirectStatus": "Redirect status",
+      "redirectQuery": "Query string",
+      "textStatus": "Reply status",
+      "textBody": "Reply body",
+      "site": "Site ID",
+      "httpHost": "Business host",
+      "pathPrefix": "Path prefix",
+      "stripPrefix": "Strip the prefix when forwarding",
+      "plaintext": "Plain-text access",
+      "plaintextQuery": "Plain-text query",
+      "enabled": "Enable right after saving"
+    },
+    "action": {
+      "proxy": "Reverse proxy",
+      "redirect": "Redirect",
+      "text": "Fixed reply"
+    },
+    "kind": {
+      "http": "HTTP service",
+      "static": "Static site"
+    },
+    "forwardHeaders": {
+      "strip": "Strip by hop rules",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "Keep",
+      "drop": "Drop"
+    },
+    "plaintext": {
+      "none": "Follow the instance default",
+      "inherit": "Allow",
+      "redirect": "Redirect to HTTPS",
+      "deny": "Refuse"
+    },
+    "hint": {
+      "tlsRootPEM": "For a self-signed upstream, paste its root certificate (PEM).",
+      "wsSeconds": "Required once WebSocket is on, 1–3600.",
+      "redirectURL": "The full address (with a path); its host and port must match the target.",
+      "redirectTarget": "The target the redirect status is checked against.",
+      "textBody": "At most 8192 bytes.",
+      "site": "The static site's directory name on disk.",
+      "httpHost": "The published host; optional, wildcards like *.example.com work."
+    },
+    "problem": {
+      "name_invalid": "The name starts with a letter or digit and keeps to letters, digits, underscores and hyphens, 48 characters at most.",
+      "name_taken": "A service by that name exists.",
+      "port_invalid": "The port must be between 1024 and 65535.",
+      "host_invalid": "The business host is a lowercase domain (never an IP or *.localhost); wildcards look like *.example.com.",
+      "management_listen": "The listener cannot be the management entry itself.",
+      "management_target": "The target cannot be the management entry itself.",
+      "redirect_loop": "A redirect's target port cannot equal the listen port.",
+      "redirect_invalid": "The redirect is a full http(s) address whose host and port match the target and which carries a path; with the query kept, the address carries no query of its own.",
+      "text_invalid": "The status is on the whitelist and the body is at most 8192 bytes.",
+      "server_name_invalid": "The upstream certificate name is at most 253 characters.",
+      "ws_invalid": "The seconds are between 1 and 3600.",
+      "prefix_invalid": "The path prefix starts with / and carries no spaces, %, ? or #, no doubled slashes and no dot segments."
+    },
+    "change": {
+      "name": "Name",
+      "kind": "Kind",
+      "listen": "Listen",
+      "target": "Points to",
+      "action": "Action",
+      "httpHost": "Business host",
+      "pathPrefix": "Path prefix",
+      "upstreamTLS": "Upstream TLS",
+      "webSocket": "WebSocket",
+      "redirect": "Redirect",
+      "text": "Fixed reply",
+      "site": "Site",
+      "plaintext": "Plain-text access",
+      "enabled": "Enable",
+      "on": "On",
+      "off": "Off"
+    },
+    "review": {
+      "createTitle": "Create {name}?",
+      "editTitle": "Change {name}?",
+      "body": "After saving, the Enable switch publishes it."
+    },
+    "diag": {
+      "no_traffic": "No traffic yet",
+      "stopped": "Stopped",
+      "upstream_timeout": "Upstream timed out",
+      "upstream_unavailable": "Upstream unreachable",
+      "upstream_response": "Upstream answered oddly",
+      "upstream_http_error": "Upstream returned an error",
+      "upstream_tls_failed": "Upstream TLS failed",
+      "host_not_matched": "Host not matched",
+      "path_not_matched": "Path not matched",
+      "wss_required": "WebSocket required",
+      "websocket_origin_denied": "WebSocket origin refused",
+      "plaintext_not_approved": "Plain-text access refused"
+    },
+    "result": {
+      "applied": "Applied.",
+      "unknown": "The outcome is unknown; refresh and check the real state."
+    }
   }
 }

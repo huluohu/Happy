@@ -81,5 +81,150 @@
       "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
       "exported": "Le fichier PEM est exporté."
     }
+  },
+  "web": {
+    "title": "Services Web",
+    "description": "Les sites et points d'accès publiés : proxy inverse, redirection, réponse fixe et sites statiques.",
+    "add": "Nouveau service Web",
+    "readonly": "Vous ne pouvez que consulter ; la création demande un administrateur.",
+    "empty": "Pas encore de service Web.",
+    "emptySearch": "Aucun service correspondant.",
+    "search": "Rechercher noms, hôtes ou ports",
+    "edit": "Modifier",
+    "switch": "Activer {name}",
+    "createTitle": "Nouveau service Web",
+    "editTitle": "Modifier {name}",
+    "editorDescription": "Le service écoute sur le loopback de cette machine ; le TLS et les hôtes du front le publient.",
+    "preserved": "Conservé",
+    "preservedHint": "Les réglages avancés ci-dessous restent intacts sur cette page :",
+    "column": {
+      "name": "Nom",
+      "host": "Hôte métier",
+      "route": "Pointe vers",
+      "state": "État",
+      "enabled": "Activer",
+      "actions": "Actions"
+    },
+    "filter": {
+      "label": "Filtrer par état",
+      "all": "Tous",
+      "running": "En marche",
+      "off": "Arrêté",
+      "attention": "À surveiller"
+    },
+    "field": {
+      "name": "Nom",
+      "listenPort": "Port d'écoute",
+      "kind": "Type",
+      "action": "Action",
+      "targetHost": "Hôte amont",
+      "targetPort": "Port amont",
+      "upstreamScheme": "Schéma amont",
+      "tlsServerName": "Nom du certificat amont",
+      "tlsRootPEM": "Certificat racine amont",
+      "forwardHeaders": "En-têtes transférés",
+      "wsSeconds": "Secondes max WebSocket",
+      "webSocket": "Autoriser WebSocket",
+      "preserveHost": "Garder le Host d'origine",
+      "redirectURL": "Rediriger vers",
+      "redirectStatus": "Code de redirection",
+      "redirectQuery": "Chaîne de requête",
+      "textStatus": "Statut de la réponse",
+      "textBody": "Corps de la réponse",
+      "site": "Identifiant du site",
+      "httpHost": "Hôte métier",
+      "pathPrefix": "Préfixe de chemin",
+      "stripPrefix": "Retirer le préfixe au transfert",
+      "plaintext": "Accès en clair",
+      "plaintextQuery": "Requête en clair",
+      "enabled": "Activer dès l'enregistrement"
+    },
+    "action": {
+      "proxy": "Proxy inverse",
+      "redirect": "Redirection",
+      "text": "Réponse fixe"
+    },
+    "kind": {
+      "http": "Service HTTP",
+      "static": "Site statique"
+    },
+    "forwardHeaders": {
+      "strip": "Retirer selon les règles hop",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "Conserver",
+      "drop": "Abandonner"
+    },
+    "plaintext": {
+      "none": "Suivre le défaut de l'instance",
+      "inherit": "Autoriser",
+      "redirect": "Rediriger vers HTTPS",
+      "deny": "Refuser"
+    },
+    "hint": {
+      "tlsRootPEM": "Pour un amont auto-signé, collez son certificat racine (PEM).",
+      "wsSeconds": "Requis une fois WebSocket activé, 1–3600.",
+      "redirectURL": "L'adresse complète (avec un chemin) ; l'hôte et le port doivent correspondre à la cible.",
+      "redirectTarget": "La cible contre laquelle le code de redirection est vérifié.",
+      "textBody": "8192 octets au plus.",
+      "site": "Le nom du répertoire du site statique sur le disque.",
+      "httpHost": "L'hôte publié ; facultatif, les jokers comme *.example.com marchent."
+    },
+    "problem": {
+      "name_invalid": "Le nom commence par une lettre ou un chiffre et ne garde que lettres, chiffres, tirets du bas et traits d'union, 48 caractères au plus.",
+      "name_taken": "Un service de ce nom existe.",
+      "port_invalid": "Le port doit être entre 1024 et 65535.",
+      "host_invalid": "L'hôte métier est un domaine en minuscules (jamais une IP ni *.localhost) ; les jokers ressemblent à *.example.com.",
+      "management_listen": "L'écoute ne peut pas être l'entrée de gestion elle-même.",
+      "management_target": "La cible ne peut pas être l'entrée de gestion elle-même.",
+      "redirect_loop": "Le port cible d'une redirection ne peut pas égaler le port d'écoute.",
+      "redirect_invalid": "La redirection est une adresse http(s) complète dont l'hôte et le port correspondent à la cible et qui porte un chemin ; la requête conservée, l'adresse ne porte pas la sienne.",
+      "text_invalid": "Le statut est sur la liste blanche et le corps fait 8192 octets au plus.",
+      "server_name_invalid": "Le nom du certificat amont fait 253 caractères au plus.",
+      "ws_invalid": "Les secondes sont entre 1 et 3600.",
+      "prefix_invalid": "Le préfixe commence par / et ne porte ni espaces, ni %, ? ou #, ni doubles barres, ni segments-points."
+    },
+    "change": {
+      "name": "Nom",
+      "kind": "Type",
+      "listen": "Écoute",
+      "target": "Pointe vers",
+      "action": "Action",
+      "httpHost": "Hôte métier",
+      "pathPrefix": "Préfixe",
+      "upstreamTLS": "TLS amont",
+      "webSocket": "WebSocket",
+      "redirect": "Redirection",
+      "text": "Réponse fixe",
+      "site": "Site",
+      "plaintext": "Accès en clair",
+      "enabled": "Activer",
+      "on": "Marche",
+      "off": "Arrêt"
+    },
+    "review": {
+      "createTitle": "Créer {name} ?",
+      "editTitle": "Modifier {name} ?",
+      "body": "Après l'enregistrement, l'interrupteur Activer le publie."
+    },
+    "diag": {
+      "no_traffic": "Pas encore de trafic",
+      "stopped": "Arrêté",
+      "upstream_timeout": "Amont expiré",
+      "upstream_unavailable": "Amont injoignable",
+      "upstream_response": "Réponse amont étrange",
+      "upstream_http_error": "Erreur renvoyée par l'amont",
+      "upstream_tls_failed": "TLS amont en échec",
+      "host_not_matched": "Hôte non reconnu",
+      "path_not_matched": "Chemin non reconnu",
+      "wss_required": "WebSocket requis",
+      "websocket_origin_denied": "Origine WebSocket refusée",
+      "plaintext_not_approved": "Accès en clair refusé"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
+    }
   }
 }

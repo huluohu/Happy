@@ -81,5 +81,150 @@
       "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton.",
       "exported": "La PEM-dosiero estas eksportita."
     }
+  },
+  "web": {
+    "title": "Webaj servoj",
+    "description": "La publikigitaj retejoj kaj alirpunktoj: inversa prokurilo, redirekto, fiksita respondo kaj statikaj retejoj.",
+    "add": "Nova webservo",
+    "readonly": "Vi nur povas rigardi; kreado bezonas administranton.",
+    "empty": "Ankoraŭ ne webservoj.",
+    "emptySearch": "Neniuj kongruaj servoj.",
+    "search": "Serĉi nomojn, gastigantojn aŭ portojn",
+    "edit": "Redakti",
+    "switch": "Enŝalti {name}",
+    "createTitle": "Nova webservo",
+    "editTitle": "Redakti {name}",
+    "editorDescription": "La servo aŭskultas sur la loopback de ĉi tiu maŝino; la TLS kaj gastigantoj de la fronto publikigas ĝin.",
+    "preserved": "Konservita",
+    "preservedHint": "La altnivelaj agordoj sube restas netuŝitaj de ĉi tiu paĝo:",
+    "column": {
+      "name": "Nomo",
+      "host": "Laborgastiganto",
+      "route": "Ribeligas al",
+      "state": "Stato",
+      "enabled": "Enŝalti",
+      "actions": "Agoj"
+    },
+    "filter": {
+      "label": "Filtri laŭ stato",
+      "all": "Ĉiuj",
+      "running": "Kurantaj",
+      "off": "Haltigitaj",
+      "attention": "Atento"
+    },
+    "field": {
+      "name": "Nomo",
+      "listenPort": "Aŭskulta porto",
+      "kind": "Speco",
+      "action": "Ago",
+      "targetHost": "Alflua gastiganto",
+      "targetPort": "Alflua porto",
+      "upstreamScheme": "Alflua skemo",
+      "tlsServerName": "Alflua atestonomo",
+      "tlsRootPEM": "Alflua radika atesto",
+      "forwardHeaders": "Plusenditaj kaplinioj",
+      "wsSeconds": "WebSocket maksimumaj sekundoj",
+      "webSocket": "Permesi WebSocket",
+      "preserveHost": "Konservi la originan Host",
+      "redirectURL": "Redirekti al",
+      "redirectStatus": "Redirekta kodo",
+      "redirectQuery": "Demandaro",
+      "textStatus": "Responda stato",
+      "textBody": "Responda korpo",
+      "site": "Reteja identigilo",
+      "httpHost": "Laborgastiganto",
+      "pathPrefix": "Voja prefikso",
+      "stripPrefix": "Forigi la prefikson dum plusendo",
+      "plaintext": "Alikodeksa aliro",
+      "plaintextQuery": "Alikodeksa demandaro",
+      "enabled": "Enŝalti tuj post konservo"
+    },
+    "action": {
+      "proxy": "Inversa prokurilo",
+      "redirect": "Redirekto",
+      "text": "Fiksita respondo"
+    },
+    "kind": {
+      "http": "HTTP-servo",
+      "static": "Statika retejo"
+    },
+    "forwardHeaders": {
+      "strip": "Forigi laŭ hop-reguloj",
+      "socket": "socket-v1"
+    },
+    "query": {
+      "preserve": "Konservi",
+      "drop": "Forĵeti"
+    },
+    "plaintext": {
+      "none": "Sekvi la defaŭlton de la instalaĵo",
+      "inherit": "Permesi",
+      "redirect": "Redirekti al HTTPS",
+      "deny": "Rifuzi"
+    },
+    "hint": {
+      "tlsRootPEM": "Por memsubskribita alfluo, algluu ĝian radikan ateston (PEM).",
+      "wsSeconds": "Deviga kiam WebSocket estas enŝaltita, 1–3600.",
+      "redirectURL": "La plena adreso (kun vojo); ĝia gastiganto kaj porto kongruu kun la celo.",
+      "redirectTarget": "La celo, kontraŭ kiu la redirekta kodo kontrolas.",
+      "textBody": "Maksimume 8192 bajtoj.",
+      "site": "La dosieruja nomo de la statika retejo sur la disko.",
+      "httpHost": "La publikigita gastiganto; malnepra, ĵokeroj kiel *.example.com funkcias."
+    },
+    "problem": {
+      "name_invalid": "La nomo komenciĝas per litero aŭ cifero kaj uzas nur literojn, ciferojn, substrekojn kaj streketojn, ĝis 48 signoj.",
+      "name_taken": "Servo kun tiu nomo ekzistas.",
+      "port_invalid": "La porto devas esti inter 1024 kaj 65535.",
+      "host_invalid": "La laborgastiganto estas minusklela domajno (neniam IP aŭ *.localhost); ĵokeroj aspektas kiel *.example.com.",
+      "management_listen": "La aŭskulto ne povas esti la mastruma enirejo mem.",
+      "management_target": "La celo ne povas esti la mastruma enirejo mem.",
+      "redirect_loop": "La cela porto de redirekto ne povas egali la aŭskultan porton.",
+      "redirect_invalid": "La redirekto estas plena http(s)-adreso, kies gastiganto kaj porto kongruas kun la celo kaj kiu portas vojon; kun konservita demandaro, la adreso ne portas sian.",
+      "text_invalid": "La stato estas sur la blanka listo kaj la korpo estas maksimume 8192 bajtoj.",
+      "server_name_invalid": "La alflua atestonomo estas maksimume 253 signoj.",
+      "ws_invalid": "La sekundoj estas inter 1 kaj 3600.",
+      "prefix_invalid": "La prefikso komenciĝas per / kaj portas nek spacojn, %, ? aŭ #, nek duoblajn strekojn, nek punktsegmentojn."
+    },
+    "change": {
+      "name": "Nomo",
+      "kind": "Speco",
+      "listen": "Aŭskulto",
+      "target": "Ribeligas al",
+      "action": "Ago",
+      "httpHost": "Laborgastiganto",
+      "pathPrefix": "Voja prefikso",
+      "upstreamTLS": "Alflua TLS",
+      "webSocket": "WebSocket",
+      "redirect": "Redirekto",
+      "text": "Fiksita respondo",
+      "site": "Retejo",
+      "plaintext": "Alikodeksa aliro",
+      "enabled": "Enŝalti",
+      "on": "Jes",
+      "off": "Ne"
+    },
+    "review": {
+      "createTitle": "Krei {name}?",
+      "editTitle": "Ŝanĝi {name}?",
+      "body": "Post konservo, la enŝaltilo Enŝalti publikigas ĝin."
+    },
+    "diag": {
+      "no_traffic": "Ankoraŭ ne trafiko",
+      "stopped": "Haltigita",
+      "upstream_timeout": "Alfluo eltempiĝis",
+      "upstream_unavailable": "Alfluo neatingebla",
+      "upstream_response": "Stranga alflua respondo",
+      "upstream_http_error": "La alfluo redonis eraron",
+      "upstream_tls_failed": "Alflua TLS malsukcesis",
+      "host_not_matched": "Gastiganto ne kongruas",
+      "path_not_matched": "Vojo ne kongruas",
+      "wss_required": "WebSocket deviga",
+      "websocket_origin_denied": "WebSocket-deveno rifuzita",
+      "plaintext_not_approved": "Alikodeksa aliro rifuzita"
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton."
+    }
   }
 }
