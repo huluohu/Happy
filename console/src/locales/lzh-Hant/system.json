@@ -39,5 +39,43 @@
     "result": {
       "applied": "已行。"
     }
+  },
+  "ipdb": {
+    "title": "IP 址庫",
+    "description": "接 IP 庫檔於機：以址問其屬，或上傳以易。",
+    "upload": "上傳庫檔",
+    "uploadTitle": "上傳 IP 庫檔",
+    "resolve": "問其屬",
+    "resolveAction": "問",
+    "matched": "中的",
+    "yes": "然",
+    "no": "否",
+    "region": "域",
+    "databases": "既佈之庫",
+    "deployed": "既佈",
+    "stopped": "已止",
+    "bytes": "位元",
+    "empty": "未有 IP 庫。",
+    "field": {
+      "address": "IP 址",
+      "name": "名",
+      "priority": "先之序",
+      "source": "源",
+      "license": "許",
+      "file": "庫檔"
+    },
+    "hint": {
+      "address": "所問之 IPv4 或 IPv6 址。",
+      "file": "式須機之所許（如 xdb）。"
+    },
+    "reviewTitle": "易 IP 庫乎？",
+    "reviewBody": "認後依收據而行。",
+    "error": {
+      "invalid": "庫檔或參不可受。",
+      "forbidden": "IP 庫之管須管理之員。"
+    },
+    "result": {
+      "applied": "已行。"
+    }
   }
 }

@@ -116,6 +116,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "system.history.title" },
       },
       {
+        path: "system/ipdb",
+        name: "ipdb",
+        component: () => import("../features/system/IpdbPage.vue"),
+        meta: { title: "system.ipdb.title" },
+      },
+      {
         path: "files/storage",
         name: "storage",
         component: () => import("../features/files/StoragePage.vue"),

@@ -39,5 +39,43 @@
     "result": {
       "applied": "Aplikita."
     }
+  },
+  "ipdb": {
+    "title": "IP-datumbazo",
+    "description": "Konektu IP-datumbazan dosieron: demandu la regionon de adreso, aŭ alŝutu anstataŭon.",
+    "upload": "Alŝuti datumbazon",
+    "uploadTitle": "Alŝuti IP-datumbazan dosieron",
+    "resolve": "Solvu",
+    "resolveAction": "Solvu",
+    "matched": "Kongruo",
+    "yes": "Jes",
+    "no": "Ne",
+    "region": "Regiono",
+    "databases": "Deplojitaj datumbazoj",
+    "deployed": "Deplojita",
+    "stopped": "Haltigita",
+    "bytes": "bitokoj",
+    "empty": "Ankoraŭ neniu IP-datumbazo.",
+    "field": {
+      "address": "IP-adreso",
+      "name": "Nomo",
+      "priority": "Prioritato",
+      "source": "Fonto",
+      "license": "Permesilo",
+      "file": "Datumbaza dosiero"
+    },
+    "hint": {
+      "address": "La IPv4 aŭ IPv6 adreso por serĉi.",
+      "file": "Formatoj subtenataj de la instanco (ekz. xdb)."
+    },
+    "reviewTitle": "Anstataŭigi la IP-datumbazon?",
+    "reviewBody": "Konfirmita, ĝi efektiviĝas per ricevilo.",
+    "error": {
+      "invalid": "La dosiero aŭ parametroj ne akcepteblas.",
+      "forbidden": "IP-datumbaza administrado bezonas administranton."
+    },
+    "result": {
+      "applied": "Aplikita."
+    }
   }
 }

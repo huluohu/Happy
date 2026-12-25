@@ -39,5 +39,43 @@
     "result": {
       "applied": "已應用。"
     }
+  },
+  "ipdb": {
+    "title": "IP 位址庫",
+    "description": "把 IP 庫檔案接入實例：按位址查詢歸屬，或上傳替換。",
+    "upload": "上傳資料庫",
+    "uploadTitle": "上傳 IP 庫檔案",
+    "resolve": "查詢歸屬",
+    "resolveAction": "查詢",
+    "matched": "命中",
+    "yes": "是",
+    "no": "否",
+    "region": "區域",
+    "databases": "已部署的庫",
+    "deployed": "已部署",
+    "stopped": "已停用",
+    "bytes": "位元組",
+    "empty": "還沒有 IP 庫。",
+    "field": {
+      "address": "IP 位址",
+      "name": "名稱",
+      "priority": "優先級",
+      "source": "來源",
+      "license": "授權",
+      "file": "庫檔案"
+    },
+    "hint": {
+      "address": "要查詢的 IPv4 或 IPv6 位址。",
+      "file": "格式受實例支援的類型（如 xdb）。"
+    },
+    "reviewTitle": "替換 IP 庫？",
+    "reviewBody": "確認後按收據生效。",
+    "error": {
+      "invalid": "IP 庫檔案或參數無法接受。",
+      "forbidden": "IP 庫管理需要管理員。"
+    },
+    "result": {
+      "applied": "已應用。"
+    }
   }
 }

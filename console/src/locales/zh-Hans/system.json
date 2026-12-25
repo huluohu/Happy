@@ -39,5 +39,43 @@
     "result": {
       "applied": "已应用。"
     }
+  },
+  "ipdb": {
+    "title": "IP 地址库",
+    "description": "把 IP 库文件接入实例：按地址查询归属，或上传替换。",
+    "upload": "上传数据库",
+    "uploadTitle": "上传 IP 库文件",
+    "resolve": "查询归属",
+    "resolveAction": "查询",
+    "matched": "命中",
+    "yes": "是",
+    "no": "否",
+    "region": "区域",
+    "databases": "已部署的库",
+    "deployed": "已部署",
+    "stopped": "已停用",
+    "bytes": "字节",
+    "empty": "还没有 IP 库。",
+    "field": {
+      "address": "IP 地址",
+      "name": "名称",
+      "priority": "优先级",
+      "source": "来源",
+      "license": "许可",
+      "file": "库文件"
+    },
+    "hint": {
+      "address": "要查询的 IPv4 或 IPv6 地址。",
+      "file": "格式受实例支持的类型（如 xdb）。"
+    },
+    "reviewTitle": "替换 IP 库？",
+    "reviewBody": "确认后按收据生效。",
+    "error": {
+      "invalid": "IP 库文件或参数无法接受。",
+      "forbidden": "IP 库管理需要管理员。"
+    },
+    "result": {
+      "applied": "已应用。"
+    }
   }
 }

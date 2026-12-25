@@ -39,5 +39,43 @@
     "result": {
       "applied": "Applied."
     }
+  },
+  "ipdb": {
+    "title": "IP database",
+    "description": "Connect an IP database file: query an address's region, or upload a replacement.",
+    "upload": "Upload database",
+    "uploadTitle": "Upload an IP database file",
+    "resolve": "Resolve",
+    "resolveAction": "Resolve",
+    "matched": "Matched",
+    "yes": "Yes",
+    "no": "No",
+    "region": "Region",
+    "databases": "Deployed databases",
+    "deployed": "Deployed",
+    "stopped": "Stopped",
+    "bytes": "bytes",
+    "empty": "No IP databases yet.",
+    "field": {
+      "address": "IP address",
+      "name": "Name",
+      "priority": "Priority",
+      "source": "Source",
+      "license": "License",
+      "file": "Database file"
+    },
+    "hint": {
+      "address": "The IPv4 or IPv6 address to look up.",
+      "file": "Formats the instance supports (e.g. xdb)."
+    },
+    "reviewTitle": "Replace the IP database?",
+    "reviewBody": "Once confirmed it takes effect by receipt.",
+    "error": {
+      "invalid": "The IP database file or parameters cannot be accepted.",
+      "forbidden": "IP database management needs an administrator."
+    },
+    "result": {
+      "applied": "Applied."
+    }
   }
 }

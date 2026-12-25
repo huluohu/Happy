@@ -39,5 +39,43 @@
     "result": {
       "applied": "Appliqué."
     }
+  },
+  "ipdb": {
+    "title": "Base IP",
+    "description": "Connectez un fichier de base IP : interrogez la région d'une adresse, ou téléversez un remplacement.",
+    "upload": "Téléverser une base",
+    "uploadTitle": "Téléverser un fichier de base IP",
+    "resolve": "Résoudre",
+    "resolveAction": "Résoudre",
+    "matched": "Correspondance",
+    "yes": "Oui",
+    "no": "Non",
+    "region": "Région",
+    "databases": "Bases déployées",
+    "deployed": "Déployée",
+    "stopped": "Arrêtée",
+    "bytes": "octets",
+    "empty": "Aucune base IP.",
+    "field": {
+      "address": "Adresse IP",
+      "name": "Nom",
+      "priority": "Priorité",
+      "source": "Source",
+      "license": "Licence",
+      "file": "Fichier de base"
+    },
+    "hint": {
+      "address": "L'adresse IPv4 ou IPv6 à interroger.",
+      "file": "Formats pris en charge par l'instance (p. ex. xdb)."
+    },
+    "reviewTitle": "Remplacer la base IP ?",
+    "reviewBody": "Confirmé, cela prend effet par reçu.",
+    "error": {
+      "invalid": "Le fichier ou les paramètres ne peuvent être acceptés.",
+      "forbidden": "La gestion des bases IP exige un administrateur."
+    },
+    "result": {
+      "applied": "Appliqué."
+    }
   }
 }
