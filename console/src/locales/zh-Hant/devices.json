@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "發送喚醒",
-      "go": "發送"
+      "go": "發送",
+      "target": "目標服務的名稱",
+      "targetHint": "已配置的 WOL 服務名。"
     },
     "field": {
-      "name": "目標服務的名稱"
+      "name": "名稱",
+      "mac": "MAC 位址",
+      "interface": "網卡",
+      "mode": "發送方式",
+      "destination": "目標位址",
+      "enabled": "啟用"
     },
     "hint": {
       "name": "已配置的 WOL 服務名。"

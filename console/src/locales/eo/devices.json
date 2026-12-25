@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "Sendi vekon",
-      "go": "Sendi"
+      "go": "Sendi",
+      "target": "La nomo de la cela servo",
+      "targetHint": "Agordita WOL-serva nomo."
     },
     "field": {
-      "name": "La nomo de la cela servo"
+      "name": "Nomo",
+      "mac": "MAC-adreso",
+      "interface": "Interfaco",
+      "mode": "Sendreĝimo",
+      "destination": "Celadreso",
+      "enabled": "Ŝalti"
     },
     "hint": {
       "name": "Agordita WOL-serva nomo."

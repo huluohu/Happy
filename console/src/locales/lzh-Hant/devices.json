@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "發喚",
-      "go": "發"
+      "go": "發",
+      "target": "標的服務之名",
+      "targetHint": "已設之 WOL 服務名。"
     },
     "field": {
-      "name": "標的服務之名"
+      "name": "名",
+      "mac": "MAC 址",
+      "interface": "網卡",
+      "mode": "發之法",
+      "destination": "標的之址",
+      "enabled": "啟"
     },
     "hint": {
       "name": "已設之 WOL 服務名。"

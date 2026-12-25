@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "Envoyer un réveil",
-      "go": "Envoyer"
+      "go": "Envoyer",
+      "target": "Le nom du service cible",
+      "targetHint": "Un nom de service WOL configuré."
     },
     "field": {
-      "name": "Le nom du service cible"
+      "name": "Nom",
+      "mac": "Adresse MAC",
+      "interface": "Interface",
+      "mode": "Mode d'envoi",
+      "destination": "Adresse de destination",
+      "enabled": "Activer"
     },
     "hint": {
       "name": "Un nom de service WOL configuré."

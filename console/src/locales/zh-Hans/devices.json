@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "发送唤醒",
-      "go": "发送"
+      "go": "发送",
+      "target": "目标服务的名称",
+      "targetHint": "已配置的 WOL 服务名。"
     },
     "field": {
-      "name": "目标服务的名称"
+      "name": "名称",
+      "mac": "MAC 地址",
+      "interface": "网卡",
+      "mode": "发送方式",
+      "destination": "目标地址",
+      "enabled": "启用"
     },
     "hint": {
       "name": "已配置的 WOL 服务名。"

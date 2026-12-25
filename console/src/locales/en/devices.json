@@ -59,10 +59,17 @@
     },
     "send": {
       "title": "Send a wake-up",
-      "go": "Send"
+      "go": "Send",
+      "target": "The target service's name",
+      "targetHint": "A configured WOL service name."
     },
     "field": {
-      "name": "The target service's name"
+      "name": "Name",
+      "mac": "MAC address",
+      "interface": "Interface",
+      "mode": "Send mode",
+      "destination": "Destination address",
+      "enabled": "Enable"
     },
     "hint": {
       "name": "A configured WOL service name."

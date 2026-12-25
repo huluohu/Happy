@@ -222,8 +222,8 @@ function dismissReview(): void {
         >
           <AppField
             v-slot="{ id, describedBy, invalid }"
-            :label="t('devices.wol.field.name')"
-            :hint="t('devices.wol.hint.name')"
+            :label="t('devices.wol.send.target')"
+            :hint="t('devices.wol.send.targetHint')"
           >
             <AppInput
               :id="id"
