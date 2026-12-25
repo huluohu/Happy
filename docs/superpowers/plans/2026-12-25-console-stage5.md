@@ -62,3 +62,13 @@
 - 计划任务：ScheduleState/Plan/Receipt/RemovalPlan/RemovalReceipt；Timing 三模式各有专属键集。
 - AI：local 七端点（202 Accepted 异步、PascalCase ModelDescriptor）+ cloud 五端点（consent 字符串固定）；MCP 七端点（grants/preview/execute/revoke/retire）。
 - WOL 是唯一的 Spec kind（`{kind:"wol",name,enabled,wol}`）；Docker/Terminal/DLNA/调度是独立子系统，不经 Spec。
+
+**实现说明（2026-12-25，第五期与第六期全部完成）**：
+- Task 1 Docker（56a9f45a）：status/inspect/stats 七端点模型（PascalCase DockerTarget）、启停经 review、blocked/restart_locked 如实禁用、历史列 receipts。
+- Task 2 终端（fd4f5078）：会话与剩余容量如实显示；HTTPS 如实提示；会话交互留旧控制台的终端面板（WebSocket 票据+二进制帧协议不在本期范围）。
+- Task 3 WOL（59fcd0e0）：interfaces 五种不可用原因如实显示；send preview→review→execute→result→unknown-acknowledge。WOL 配置（Spec kind wol）的编辑仍走旧控制台。
+- Task 4 DLNA（f1d917ab）：saved 服务清单（地址/状态）、文件夹浏览器（树导航+排除计数）、停止经 stop-preview。完整配置表单留旧控制台。
+- Task 5 计划任务（c617f635）：清单（条件/模式/服务）+ 移除经 removal preview→execute；新建/编辑留旧控制台（页面如实说明）。
+- Task 6 MCP（52eb3f88）：授权清单（状态/服务名）+ 撤销；retire 留旧控制台。
+- Task 7 AI（52eb3f88）：local/cloud descriptor 可用性如实显示；会话交互留旧控制台。
+- Task 8 收尾：验收走查+happy-local 重建随后。
