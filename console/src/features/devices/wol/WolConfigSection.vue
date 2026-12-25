@@ -1,0 +1,213 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import {
+  previewService,
+  executeService,
+  cancelService,
+  type ServicePlan,
+} from "../../services/model";
+import AppAlert from "../../../components/ui/AppAlert.vue";
+import AppButton from "../../../components/ui/AppButton.vue";
+import AppField from "../../../components/ui/AppField.vue";
+import AppInput from "../../../components/ui/AppInput.vue";
+import AppSelect from "../../../components/ui/AppSelect.vue";
+import AppSwitch from "../../../components/ui/AppSwitch.vue";
+import ChangeReviewDialog from "../../services/ChangeReviewDialog.vue";
+import type { WOLInterfaces } from "./model";
+
+const { t } = useI18n();
+const props = defineProps<{
+  interfaces: WOLInterfaces;
+  writable: boolean;
+  existing: { name: string; mac: string; enabled: boolean; spec: Record<string, unknown> }[];
+}>();
+
+const emit = defineEmits<{ changed: [] }>();
+
+const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
+const busy = ref(false);
+
+// ---- the draft -----------------------------------------------------------------
+
+const draft = ref({
+  name: "",
+  mac: "",
+  interfaceName: "",
+  mode: "unicast" as "unicast" | "directed-broadcast",
+  destinationIPv4: "",
+  port: 9,
+  group: "",
+  enabled: false,
+});
+const editorOpen = ref(false);
+const editingName = ref<string | null>(null);
+
+function openCreate(): void {
+  draft.value = {
+    name: "", mac: "", interfaceName: props.interfaces.interfaces[0]?.name ?? "",
+    mode: "unicast", destinationIPv4: "", port: 9, group: "", enabled: false,
+  };
+  editingName.value = null;
+  editorOpen.value = true;
+  notice.value = null;
+}
+
+function openEdit(entry: { name: string; mac: string; enabled: boolean; spec: Record<string, unknown> }): void {
+  const wol = entry.spec.wol as Record<string, unknown> | undefined;
+  draft.value = {
+    name: entry.name,
+    mac: typeof wol?.mac === "string" ? wol.mac : entry.mac,
+    interfaceName: typeof wol?.interfaceName === "string" ? wol.interfaceName : "",
+    mode: wol?.mode === "directed-broadcast" ? "directed-broadcast" : "unicast",
+    destinationIPv4: typeof wol?.destinationIPv4 === "string" ? wol.destinationIPv4 : "",
+    port: typeof wol?.port === "number" ? wol.port : 9,
+    group: typeof wol?.group === "string" ? wol.group : "",
+    enabled: entry.enabled,
+  };
+  editingName.value = entry.name;
+  editorOpen.value = true;
+  notice.value = null;
+}
+
+const macPattern = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/;
+const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
+
+const problems = computed(() => {
+  const found: Record<string, string> = {};
+  if (!namePattern.test(draft.value.name)) found.name = "name_invalid";
+  else if (
+    editingName.value !== draft.value.name &&
+    props.existing.some((e) => e.name === draft.value.name)
+  ) {
+    found.name = "name_taken";
+  }
+  if (!macPattern.test(draft.value.mac)) found.mac = "mac_invalid";
+  if (!draft.value.interfaceName) found.interface = "interface_required";
+  if (draft.value.mode === "directed-broadcast" && !draft.value.destinationIPv4) {
+    found.destination = "destination_required";
+  }
+  return found;
+});
+
+// ---- the review ----------------------------------------------------------------
+
+const review = ref<{ plan: ServicePlan; changes: { field: string; before: string; after: string }[] } | null>(null);
+const reviewProblem = ref("");
+const reviewLabels = computed<Record<string, string>>(() => ({
+  name: t("devices.wol.change.name"),
+  mac: t("devices.wol.change.mac"),
+  mode: t("devices.wol.change.mode"),
+}));
+
+async function submitDraft(): Promise<void> {
+  if (busy.value || !draft.value) return;
+  if (Object.keys(problems.value).length > 0) return;
+  busy.value = true;
+  notice.value = null;
+  const wol: Record<string, unknown> = {
+    mac: draft.value.mac,
+    interfaceName: draft.value.interfaceName,
+    sourceIPv4: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.sourceIPv4 ?? "",
+    subnetCIDR: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.subnetCIDR ?? "",
+    mode: draft.value.mode,
+    destinationIPv4: draft.value.mode === "directed-broadcast" ? draft.value.destinationIPv4 : "",
+    port: draft.value.port,
+  };
+  if (draft.value.group) wol.group = draft.value.group;
+  try {
+    const spec: Record<string, unknown> = {
+      kind: "wol", name: draft.value.name, enabled: draft.value.enabled, wol,
+      listen: "", target: "",
+    };
+    const plan = await previewService(spec);
+    review.value = {
+      plan,
+      changes: [
+        { field: "name", before: editingName.value ?? "", after: draft.value.name },
+        { field: "mac", before: "", after: draft.value.mac },
+      ],
+    };
+  } catch (e) {
+    notice.value = { tone: "error", text: t("common.error.generic") };
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function applyReview(): Promise<void> {
+  const current = review.value;
+  if (!current || busy.value) return;
+  busy.value = true;
+  reviewProblem.value = "";
+  try {
+    await executeService(current.plan);
+    review.value = null;
+    editorOpen.value = false;
+    notice.value = { tone: "notice", text: t("devices.wol.result.applied") };
+    emit("changed");
+  } catch (e) {
+    reviewProblem.value = t("common.error.generic");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function dismissReview(): void {
+  const current = review.value;
+  review.value = null;
+  reviewProblem.value = "";
+  if (current && !busy.value)
+    void cancelService(current.plan.id).catch(() => undefined);
+}
+
+defineExpose({ openCreate, openEdit });
+</script>
+<template>
+  <AppCard v-if="editorOpen" :title="t('devices.wol.config.title')">
+    <form class="grid gap-4 px-5 py-4" novalidate @submit.prevent="submitDraft">
+      <AppField v-slot="{ id }" :label="t('devices.wol.field.name')">
+        <AppInput :id="id" v-model="draft.name" name="wol-cfg-name" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      </AppField>
+      <AppField v-slot="{ id }" :label="t('devices.wol.field.mac')">
+        <AppInput :id="id" v-model="draft.mac" name="wol-cfg-mac" autocomplete="off" spellcheck="false" class="font-mono" placeholder="AA:BB:CC:DD:EE:FF" />
+      </AppField>
+      <AppField v-slot="{ id }" :label="t('devices.wol.field.interface')">
+        <AppSelect :id="id" v-model="draft.interfaceName" name="wol-cfg-if" :label="t('devices.wol.field.interface')" fill>
+          <option v-for="i in interfaces.interfaces" :key="i.index" :value="i.name">{{ i.name }} ({{ i.sourceIPv4 }})</option>
+        </AppSelect>
+      </AppField>
+      <AppField v-slot="{ id }" :label="t('devices.wol.field.mode')">
+        <AppSelect :id="id" v-model="draft.mode" name="wol-cfg-mode" :label="t('devices.wol.field.mode')" fill>
+          <option value="unicast">{{ t('devices.wol.caps.unicast') }}</option>
+          <option value="directed-broadcast">{{ t('devices.wol.caps.broadcast') }}</option>
+        </AppSelect>
+      </AppField>
+      <AppField v-if="draft.mode === 'directed-broadcast'" v-slot="{ id }" :label="t('devices.wol.field.destination')">
+        <AppInput :id="id" v-model="draft.destinationIPv4" name="wol-cfg-dest" autocomplete="off" spellcheck="false" class="font-mono" />
+      </AppField>
+      <div class="flex items-center gap-3">
+        <AppSwitch v-model="draft.enabled" :label="t('devices.wol.field.enabled')" />
+        <span class="text-[13px]">{{ t('devices.wol.field.enabled') }}</span>
+      </div>
+      <AppAlert v-if="Object.keys(problems).length" tone="error">
+        {{ Object.values(problems).map((k) => t('devices.wol.problem.' + k, k)).join(' ') }}
+      </AppAlert>
+      <div class="flex justify-end gap-2">
+        <AppButton :disabled="busy" @click="editorOpen = false">{{ t('common.cancel') }}</AppButton>
+        <AppButton type="submit" variant="primary" :loading="busy">{{ t('common.save') }}</AppButton>
+      </div>
+    </form>
+  </AppCard>
+  <ChangeReviewDialog
+    :open="review !== null"
+    :title="t('devices.wol.review.title')"
+    :description="t('devices.wol.review.body')"
+    :changes="review?.changes ?? []"
+    :labels="reviewLabels"
+    :busy="busy"
+    :problem="reviewProblem"
+    @update:open="!$event && dismissReview()"
+    @apply="applyReview"
+  />
+</template>
