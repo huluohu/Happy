@@ -282,5 +282,64 @@
       "link": "請擇提供者、書用者之識、擇帳戶。",
       "subject": "用者之識一至二百五十五字，不可含空。"
     }
+  },
+  "deviceIdentity": {
+    "title": "跨器身分",
+    "description": "使手機或他器，於限期之內，以爾之身分用此 Happy。",
+    "devices": "諸器",
+    "explainer": "諸器皆由其所示之碼而授。至所示之時則罷，撤之則立廢。",
+    "empty": "尚未授任何器。",
+    "authorize": "授權於器",
+    "authorizeTitle": "授權於器",
+    "authorizeBody": "於他器啟 Happy，擇以此器行跨器之訪。其將示一碼，書之於此。",
+    "continue": "續",
+    "revoke": "撤",
+    "revokeTitle": "撤此器之權",
+    "revokeBody": "撤「{name}」乎？撤則立止其以爾身行事。",
+    "allServices": "諸務皆可",
+    "someServices": "{n} 務",
+    "hour": "一時",
+    "hours": "{n} 時",
+    "column": {
+      "label": "器",
+      "access": "所及",
+      "created": "授於",
+      "expires": "訖於",
+      "state": "勢",
+      "actions": "操作"
+    },
+    "field": {
+      "operation": "所改",
+      "code": "器上之碼",
+      "duration": "可行幾時",
+      "role": "職"
+    },
+    "hint": {
+      "code": "十二字，字母或數字，器上分三組示之。"
+    },
+    "state": {
+      "active": "有效",
+      "revoked": "已撤",
+      "expired": "已期"
+    },
+    "operation": {
+      "authorize": "授",
+      "revoke": "撤"
+    },
+    "reviewTitle": "察器之改",
+    "reviewBody": "未施則無所變。",
+    "result": {
+      "applied": "改已施矣。"
+    },
+    "error": {
+      "transport": "跨器身分，須以 HTTPS 開此頁。",
+      "unavailable": "此例未啟跨器身分。Happy 以 HTTPS 之址啟時，方啟之。",
+      "request": "無器持此碼而待授。請於器上核之，且視其仍在待否。",
+      "approval": "碼或時不見納。器必方待，時毋逾一日。",
+      "changed": "爾操作之際，諸器已變，請重為之。",
+      "invalid": "請察所書。",
+      "forbidden": "唯不受限之管理者可授權於器。",
+      "code": "請書器上所示之碼：十二字母或數字。"
+    }
   }
 }

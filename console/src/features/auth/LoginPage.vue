@@ -21,6 +21,7 @@ import {
   type LoginForm,
   type Message,
 } from "./model";
+import { fetchDeviceMode } from "../system/deviceidentity/model";
 import {
   fetchSignInProviders,
   thirdPartySignInURL,
@@ -67,6 +68,16 @@ onMounted(() => {
   void passkeySignInOffered()
     .then((offered) => {
       passkeyOffered.value = offered;
+    })
+    .catch(() => undefined);
+});
+
+// Another device can be set up to act as the account, from a page beside this one.
+const deviceOffered = ref(false);
+onMounted(() => {
+  void fetchDeviceMode()
+    .then((offered) => {
+      deviceOffered.value = offered;
     })
     .catch(() => undefined);
 });
@@ -277,11 +288,24 @@ async function submit(): Promise<void> {
           }}
         </AppButton>
       </template>
+      <p v-if="deviceOffered" class="text-center text-[13px]">
+        <RouterLink class="link" :to="{ name: 'authorize' }">{{
+          t("auth.device.entry")
+        }}</RouterLink>
+      </p>
     </form>
   </AuthLayout>
 </template>
 
 <style scoped>
+.link {
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: none;
+}
+.link:hover {
+  text-decoration: underline;
+}
 /* The line between the password and the passkey: a rule on each side of one word. */
 .divider {
   display: flex;

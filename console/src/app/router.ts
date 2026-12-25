@@ -13,7 +13,7 @@ import { useSession } from "./session";
 declare module "vue-router" {
   interface RouteMeta {
     /** The one authentication page a route is, when it is one. */
-    auth?: "setup" | "login" | "recovery";
+    auth?: "setup" | "login" | "recovery" | "device";
     /** Message key of the page title. */
     title?: string;
   }
@@ -37,6 +37,14 @@ const routes: RouteRecordRaw[] = [
     name: "recovery",
     component: () => import("../features/auth/RecoveryPage.vue"),
     meta: { auth: "recovery", title: "auth.recovery.title" },
+  },
+  {
+    // A device that is not signed in asks to act as an account; the owner
+    // approves it from where they are signed in.
+    path: "/authorize",
+    name: "authorize",
+    component: () => import("../features/auth/DeviceAuthorizationPage.vue"),
+    meta: { auth: "device", title: "auth.device.title" },
   },
   {
     path: "/",
@@ -138,6 +146,12 @@ const routes: RouteRecordRaw[] = [
         name: "thirdParty",
         component: () => import("../features/system/ThirdPartyPage.vue"),
         meta: { title: "system.thirdParty.title" },
+      },
+      {
+        path: "system/device-identity",
+        name: "deviceIdentity",
+        component: () => import("../features/system/DeviceIdentityPage.vue"),
+        meta: { title: "system.deviceIdentity.title" },
       },
       {
         path: "files/storage",
@@ -291,6 +305,12 @@ export function createAppRouter(history: RouterHistory): Router {
     const mode = store.mode;
     if (mode === null) throw new Error("auth_mode_unknown");
 
+    if (to.meta.auth === "device") {
+      // Until an owner exists, setup is the only page; in recovery, the guide is.
+      // A browser that is signed in already acts as the account.
+      if (mode !== "local-account") return { name: mode };
+      return store.signedIn ? { name: "overview" } : true;
+    }
     if (to.meta.auth) {
       // Until an owner exists, setup is the only page; in recovery, the guide is.
       if (mode !== "local-account")

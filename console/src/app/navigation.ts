@@ -86,7 +86,11 @@ export const navigation: NavGroup[] = [
         icon: "scanFace",
         to: { name: "thirdParty" },
       },
-      { key: "deviceIdentity", icon: "monitorSmartphone" },
+      {
+        key: "deviceIdentity",
+        icon: "monitorSmartphone",
+        to: { name: "deviceIdentity" },
+      },
       { key: "history", icon: "history", to: { name: "history" } },
       { key: "ipdb", icon: "database", to: { name: "ipdb" } },
       { key: "icons", icon: "image", to: { name: "icons" } },

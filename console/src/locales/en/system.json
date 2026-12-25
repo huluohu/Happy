@@ -282,5 +282,64 @@
       "link": "Choose a provider, type the subject and choose an account.",
       "subject": "The subject is 1–255 characters, without spaces."
     }
+  },
+  "deviceIdentity": {
+    "title": "Cross-device identity",
+    "description": "Let a phone or another computer act as you on this Happy, for a limited time.",
+    "devices": "Devices",
+    "explainer": "Each one was authorized by a code it showed. Its authorization ends at the time shown, or as soon as it is revoked.",
+    "empty": "No device is authorized.",
+    "authorize": "Authorize a device",
+    "authorizeTitle": "Authorize a device",
+    "authorizeBody": "On the other device, open Happy and choose to set it up for cross-device access. It shows a code: enter it here.",
+    "continue": "Continue",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke the device",
+    "revokeBody": "Revoke “{name}”? It stops acting as you at once.",
+    "allServices": "All services",
+    "someServices": "{n} services",
+    "hour": "1 hour",
+    "hours": "{n} hours",
+    "column": {
+      "label": "Device",
+      "access": "Access",
+      "created": "Authorized",
+      "expires": "Ends",
+      "state": "Status",
+      "actions": "Actions"
+    },
+    "field": {
+      "operation": "Change",
+      "code": "The device's code",
+      "duration": "May act for",
+      "role": "Role"
+    },
+    "hint": {
+      "code": "Twelve letters and digits, shown on the device in three groups."
+    },
+    "state": {
+      "active": "Active",
+      "revoked": "Revoked",
+      "expired": "Ended"
+    },
+    "operation": {
+      "authorize": "Authorize",
+      "revoke": "Revoke"
+    },
+    "reviewTitle": "Check the device change",
+    "reviewBody": "Nothing changes until you apply it.",
+    "result": {
+      "applied": "The change was applied."
+    },
+    "error": {
+      "transport": "Cross-device identity needs this page to be opened over HTTPS.",
+      "unavailable": "Cross-device identity is off on this instance. It is switched on when Happy is started, on an HTTPS address.",
+      "request": "No device is waiting with that code. Check it on the device, and that it is still waiting.",
+      "approval": "The code or the time is not accepted. The device has to be waiting now, and the time no further than a day ahead.",
+      "changed": "The devices changed while you worked. Start again.",
+      "invalid": "Check what you entered.",
+      "forbidden": "Only an unrestricted administrator may authorize devices.",
+      "code": "Enter the code the device shows: twelve letters and digits."
+    }
   }
 }

@@ -282,5 +282,64 @@
       "link": "Choisissez un fournisseur, saisissez le sujet et choisissez un compte.",
       "subject": "Le sujet compte de 1 à 255 caractères, sans espaces."
     }
+  },
+  "deviceIdentity": {
+    "title": "Identité multiappareil",
+    "description": "Laissez un téléphone ou un autre ordinateur agir à votre place sur ce Happy, pour un temps limité.",
+    "devices": "Appareils",
+    "explainer": "Chacun a été autorisé par un code qu’il a affiché. Son autorisation finit à l’heure indiquée, ou dès qu’elle est révoquée.",
+    "empty": "Aucun appareil n’est autorisé.",
+    "authorize": "Autoriser un appareil",
+    "authorizeTitle": "Autoriser un appareil",
+    "authorizeBody": "Sur l’autre appareil, ouvrez Happy et choisissez de le configurer pour l’accès multiappareil. Il affiche un code : saisissez-le ici.",
+    "continue": "Continuer",
+    "revoke": "Révoquer",
+    "revokeTitle": "Révoquer l’appareil",
+    "revokeBody": "Révoquer « {name} » ? Il cesse aussitôt d’agir à votre place.",
+    "allServices": "Tous les services",
+    "someServices": "{n} services",
+    "hour": "1 heure",
+    "hours": "{n} heures",
+    "column": {
+      "label": "Appareil",
+      "access": "Accès",
+      "created": "Autorisé",
+      "expires": "Prend fin",
+      "state": "État",
+      "actions": "Actions"
+    },
+    "field": {
+      "operation": "Modification",
+      "code": "Le code de l’appareil",
+      "duration": "Peut agir pendant",
+      "role": "Rôle"
+    },
+    "hint": {
+      "code": "Douze lettres et chiffres, affichés sur l’appareil en trois groupes."
+    },
+    "state": {
+      "active": "Actif",
+      "revoked": "Révoqué",
+      "expired": "Terminé"
+    },
+    "operation": {
+      "authorize": "Autoriser",
+      "revoke": "Révoquer"
+    },
+    "reviewTitle": "Vérifiez la modification d’appareil",
+    "reviewBody": "Rien ne change tant que vous ne l’appliquez pas.",
+    "result": {
+      "applied": "La modification a été appliquée."
+    },
+    "error": {
+      "transport": "L’identité multiappareil exige que cette page soit ouverte en HTTPS.",
+      "unavailable": "L’identité multiappareil est désactivée sur cette instance. Elle s’active lorsque Happy démarre sur une adresse HTTPS.",
+      "request": "Aucun appareil n’attend avec ce code. Vérifiez-le sur l’appareil, et qu’il attend toujours.",
+      "approval": "Le code ou la durée n’est pas accepté. L’appareil doit attendre en ce moment, et la durée ne pas dépasser un jour.",
+      "changed": "Les appareils ont changé pendant votre opération. Recommencez.",
+      "invalid": "Vérifiez ce que vous avez saisi.",
+      "forbidden": "Seul un administrateur sans restriction peut autoriser des appareils.",
+      "code": "Saisissez le code affiché par l’appareil : douze lettres et chiffres."
+    }
   }
 }

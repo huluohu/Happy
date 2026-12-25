@@ -282,5 +282,64 @@
       "link": "請選擇提供者、填寫使用者識別碼並選擇帳戶。",
       "subject": "使用者識別碼為 1–255 個字元，不可含空格。"
     }
+  },
+  "deviceIdentity": {
+    "title": "跨裝置身分",
+    "description": "讓手機或另一台電腦在限期內以你的身分使用這個 Happy。",
+    "devices": "裝置",
+    "explainer": "每台裝置都由它出示的碼授權。授權於所示時間到期，撤銷時立即失效。",
+    "empty": "尚未授權任何裝置。",
+    "authorize": "授權裝置",
+    "authorizeTitle": "授權裝置",
+    "authorizeBody": "在另一台裝置上開啟 Happy，選擇將它設定為跨裝置存取。它會顯示一組碼，在此輸入。",
+    "continue": "繼續",
+    "revoke": "撤銷",
+    "revokeTitle": "撤銷裝置",
+    "revokeBody": "撤銷「{name}」？它會立即停止以你的身分行事。",
+    "allServices": "全部服務",
+    "someServices": "{n} 項服務",
+    "hour": "1 小時",
+    "hours": "{n} 小時",
+    "column": {
+      "label": "裝置",
+      "access": "權限範圍",
+      "created": "授權於",
+      "expires": "有效期至",
+      "state": "狀態",
+      "actions": "操作"
+    },
+    "field": {
+      "operation": "變更",
+      "code": "裝置上的碼",
+      "duration": "有效時長",
+      "role": "角色"
+    },
+    "hint": {
+      "code": "十二個字母或數字，在裝置上分三組顯示。"
+    },
+    "state": {
+      "active": "有效",
+      "revoked": "已撤銷",
+      "expired": "已到期"
+    },
+    "operation": {
+      "authorize": "授權",
+      "revoke": "撤銷"
+    },
+    "reviewTitle": "確認裝置變更",
+    "reviewBody": "套用前不會有任何變動。",
+    "result": {
+      "applied": "變更已套用。"
+    },
+    "error": {
+      "transport": "跨裝置身分需要透過 HTTPS 開啟本頁。",
+      "unavailable": "本實例未開啟跨裝置身分。它要在 Happy 以 HTTPS 位址啟動時開啟。",
+      "request": "沒有等待授權的裝置出示這組碼。請在裝置上核對，並確認它仍在等待。",
+      "approval": "碼或時間不被接受。裝置必須正在等待，時長不超過一天。",
+      "changed": "你操作期間裝置清單有所變動，請重新開始。",
+      "invalid": "請檢查你填寫的內容。",
+      "forbidden": "只有不受限的管理員才能授權裝置。",
+      "code": "請輸入裝置上顯示的碼：十二個字母或數字。"
+    }
   }
 }

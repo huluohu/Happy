@@ -282,5 +282,64 @@
       "link": "请选择提供方、填写用户标识并选择账户。",
       "subject": "用户标识为 1–255 个字符，不能含空格。"
     }
+  },
+  "deviceIdentity": {
+    "title": "跨设备身份",
+    "description": "让手机或另一台电脑在限定时间内以你的身份使用这个 Happy。",
+    "devices": "设备",
+    "explainer": "每台设备都由它出示的码授权。授权在所示时间到期，被撤销时立即失效。",
+    "empty": "还没有授权任何设备。",
+    "authorize": "授权设备",
+    "authorizeTitle": "授权设备",
+    "authorizeBody": "在另一台设备上打开 Happy，选择把它设置为跨设备访问。它会显示一个码，在这里输入。",
+    "continue": "继续",
+    "revoke": "撤销",
+    "revokeTitle": "撤销设备",
+    "revokeBody": "撤销“{name}”？它会立即停止以你的身份行事。",
+    "allServices": "全部服务",
+    "someServices": "{n} 项服务",
+    "hour": "1 小时",
+    "hours": "{n} 小时",
+    "column": {
+      "label": "设备",
+      "access": "权限范围",
+      "created": "授权于",
+      "expires": "有效期至",
+      "state": "状态",
+      "actions": "操作"
+    },
+    "field": {
+      "operation": "改动",
+      "code": "设备上的码",
+      "duration": "有效时长",
+      "role": "角色"
+    },
+    "hint": {
+      "code": "十二个字母或数字，在设备上分三组显示。"
+    },
+    "state": {
+      "active": "有效",
+      "revoked": "已撤销",
+      "expired": "已到期"
+    },
+    "operation": {
+      "authorize": "授权",
+      "revoke": "撤销"
+    },
+    "reviewTitle": "确认设备改动",
+    "reviewBody": "应用之前不会有任何变化。",
+    "result": {
+      "applied": "改动已应用。"
+    },
+    "error": {
+      "transport": "跨设备身份需要通过 HTTPS 打开本页。",
+      "unavailable": "本实例未开启跨设备身份。它要在 Happy 以 HTTPS 地址启动时开启。",
+      "request": "没有等待授权的设备出示这个码。请在设备上核对，并确认它仍在等待。",
+      "approval": "码或时间不被接受。设备必须正在等待，时长不超过一天。",
+      "changed": "你操作期间设备列表发生了变化，请重新开始。",
+      "invalid": "请检查你填写的内容。",
+      "forbidden": "只有不受限的管理员才能授权设备。",
+      "code": "请输入设备上显示的码：十二个字母或数字。"
+    }
   }
 }

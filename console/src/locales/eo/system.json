@@ -282,5 +282,64 @@
       "link": "Elektu provizanton, tajpu la subjekton kaj elektu konton.",
       "subject": "La subjekto havas 1–255 signojn, sen spacoj."
     }
+  },
+  "deviceIdentity": {
+    "title": "Pluraparata identeco",
+    "description": "Lasu telefonon aŭ alian komputilon agi kiel vi en ĉi tiu Happy, por limigita tempo.",
+    "devices": "Aparatoj",
+    "explainer": "Ĉiu estis rajtigita per kodo, kiun ĝi montris. Ĝia rajtigo finiĝas ĉe la montrata tempo, aŭ tuj kiam ĝi estas revokita.",
+    "empty": "Neniu aparato estas rajtigita.",
+    "authorize": "Rajtigi aparaton",
+    "authorizeTitle": "Rajtigi aparaton",
+    "authorizeBody": "En la alia aparato, malfermu Happy kaj elektu agordi ĝin por pluraparata aliro. Ĝi montras kodon: enigu ĝin ĉi tie.",
+    "continue": "Daŭrigi",
+    "revoke": "Revoki",
+    "revokeTitle": "Revoki la aparaton",
+    "revokeBody": "Ĉu revoki “{name}”? Ĝi tuj ĉesas agi kiel vi.",
+    "allServices": "Ĉiuj servoj",
+    "someServices": "{n} servoj",
+    "hour": "1 horo",
+    "hours": "{n} horoj",
+    "column": {
+      "label": "Aparato",
+      "access": "Aliro",
+      "created": "Rajtigita",
+      "expires": "Finiĝas",
+      "state": "Stato",
+      "actions": "Agoj"
+    },
+    "field": {
+      "operation": "Ŝanĝo",
+      "code": "La kodo de la aparato",
+      "duration": "Povas agi dum",
+      "role": "Rolo"
+    },
+    "hint": {
+      "code": "Dek du literoj kaj ciferoj, montrataj sur la aparato en tri grupoj."
+    },
+    "state": {
+      "active": "Aktiva",
+      "revoked": "Revokita",
+      "expired": "Finiĝinta"
+    },
+    "operation": {
+      "authorize": "Rajtigi",
+      "revoke": "Revoki"
+    },
+    "reviewTitle": "Kontrolu la aparatan ŝanĝon",
+    "reviewBody": "Nenio ŝanĝiĝas ĝis vi aplikas ĝin.",
+    "result": {
+      "applied": "La ŝanĝo estas aplikita."
+    },
+    "error": {
+      "transport": "Pluraparata identeco bezonas, ke ĉi tiu paĝo malfermiĝu per HTTPS.",
+      "unavailable": "Pluraparata identeco estas malŝaltita en ĉi tiu instanco. Ĝi ŝaltiĝas, kiam Happy ekas je HTTPS-adreso.",
+      "request": "Neniu aparato atendas kun tiu kodo. Kontrolu ĝin sur la aparato, kaj ke ĝi ankoraŭ atendas.",
+      "approval": "La kodo aŭ la tempo ne estas akceptata. La aparato devas atendi nun, kaj la tempo ne pli frue ol unu tago antaŭen.",
+      "changed": "La aparatoj ŝanĝiĝis dum vi laboris. Komencu denove.",
+      "invalid": "Kontrolu, kion vi enigis.",
+      "forbidden": "Nur senrestrikta administranto povas rajtigi aparatojn.",
+      "code": "Enigu la kodon, kiun la aparato montras: dek du literoj kaj ciferoj."
+    }
   }
 }

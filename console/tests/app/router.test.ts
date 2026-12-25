@@ -79,6 +79,19 @@ describe("the route guard", () => {
     );
   });
 
+  it("keeps the device set-up page for a browser that is not signed in", async () => {
+    expect((await arrive("local-account", false, "/authorize")).name).toBe(
+      "authorize",
+    );
+    // A browser that is signed in already acts as the account.
+    expect((await arrive("local-account", true, "/authorize")).name).toBe(
+      "overview",
+    );
+    expect((await arrive("setup", false, "/authorize")).fullPath).toBe(
+      "/setup",
+    );
+  });
+
   it("stops when the instance cannot be asked what it is", async () => {
     vi.stubGlobal(
       "fetch",
