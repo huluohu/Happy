@@ -183,6 +183,19 @@ async function applyAccount(): Promise<void> {
       },
     });
     const runId = (result as Record<string, unknown>).runId as string;
+    // The suspension is a review of its own: preview it, then confirm it.
+    const preview = (await request<unknown>("/api/ftp/account-preview", {
+      method: "POST",
+      body: {
+        name: service.name,
+        revision: service.revision,
+        recordDigest: service.digest ?? "",
+        resourceId: service.resourceId,
+        username: account.username,
+        subjectId: subject?.subjectId ?? "",
+        runId,
+      },
+    })) as Record<string, unknown>;
     await request("/api/ftp/account-suspend", {
       method: "POST",
       body: {
@@ -193,7 +206,7 @@ async function applyAccount(): Promise<void> {
         username: account.username,
         subjectId: subject?.subjectId ?? "",
         runId,
-        reviewId: (result as Record<string, unknown>).reviewId ?? "",
+        reviewId: preview.reviewId ?? "",
         confirm: true,
       },
     });
