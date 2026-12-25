@@ -121,7 +121,8 @@
       "invalid": "DLNA 的應答無法解讀。",
       "requires_stop": "先停用服務，再改配置。",
       "device_in_use": "設備被佔用。",
-      "conflict": "資料夾已變化；請重新整理後重試。"
+      "conflict": "資料夾已變化；請重新整理後重試。",
+      "picked": "至少選擇一個媒體檔案。"
     },
     "empty": "還沒有 DLNA 服務。",
     "start": "新增 DLNA 服務",
@@ -130,8 +131,17 @@
       "name": "名稱",
       "friendlyName": "顯示名稱",
       "listen": "HTTP 監聽",
-      "allowedClients": "允許的客戶端"
-    }
+      "allowedClients": "允許的客戶端",
+      "media": "共享媒體"
+    },
+    "hint": {
+      "clients": "CIDR 網段，用逗號或空格分隔，最多 8 個。"
+    },
+    "picked": "已選 {count} 項",
+    "unsupported": "不支援的類型",
+    "overLimit": "這個資料夾的媒體太多，不能整包共享。",
+    "reviewTitle": "啟動 {name}？",
+    "reviewBody": "確認後按收據生效；共享的是所選檔案的快照。"
   },
   "terminal": {
     "title": "Web 終端",

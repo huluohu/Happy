@@ -121,7 +121,8 @@
       "invalid": "La réponse DLNA ne se laisse pas lire.",
       "requires_stop": "Arrêtez le service avant de changer sa configuration.",
       "device_in_use": "L'appareil est occupé.",
-      "conflict": "Le dossier a changé ; rafraîchissez et réessayez."
+      "conflict": "Le dossier a changé ; rafraîchissez et réessayez.",
+      "picked": "Choisissez au moins un fichier média."
     },
     "empty": "Pas encore de service DLNA.",
     "start": "Nouveau service DLNA",
@@ -130,8 +131,17 @@
       "name": "Nom",
       "friendlyName": "Nom affiché",
       "listen": "Écoute HTTP",
-      "allowedClients": "Clients autorisés"
-    }
+      "allowedClients": "Clients autorisés",
+      "media": "Médias partagés"
+    },
+    "hint": {
+      "clients": "Réseaux CIDR, séparés par virgules ou espaces, 8 au plus."
+    },
+    "picked": "{count} sélectionnés",
+    "unsupported": "Type non pris en charge",
+    "overLimit": "Ce dossier contient trop de médias pour un partage entier.",
+    "reviewTitle": "Démarrer {name} ?",
+    "reviewBody": "Confirmé, il prend effet par reçu ; le partage est un instantané des fichiers choisis."
   },
   "terminal": {
     "title": "Terminal Web",

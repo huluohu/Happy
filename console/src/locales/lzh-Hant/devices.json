@@ -121,7 +121,8 @@
       "invalid": "DLNA 之應不可讀。",
       "requires_stop": "先止其服，後改其設。",
       "device_in_use": "器為他用。",
-      "conflict": "夾已變；復試之。"
+      "conflict": "夾已變；復試之。",
+      "picked": "擇一媒方可。"
     },
     "empty": "未有 DLNA 之服。",
     "start": "立 DLNA 之服",
@@ -130,8 +131,17 @@
       "name": "名",
       "friendlyName": "顯之名",
       "listen": "HTTP 之聽",
-      "allowedClients": "許之客"
-    }
+      "allowedClients": "許之客",
+      "media": "所共之媒"
+    },
+    "hint": {
+      "clients": "CIDR 之域，以逗號或空隔之，至多八。"
+    },
+    "picked": "已擇 {count} 項",
+    "unsupported": "不許之類",
+    "overLimit": "此庫之媒太眾，不可全共。",
+    "reviewTitle": "啟 {name} 乎？",
+    "reviewBody": "認後依收據而行；所共乃擇檔之影。"
   },
   "terminal": {
     "title": "Web 之端",

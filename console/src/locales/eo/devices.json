@@ -121,7 +121,8 @@
       "invalid": "La DLNA-respondo ne legeblas.",
       "requires_stop": "Unue haltigu la servon anta\\u016d ol \\u015dan\\u011di \\u011din.",
       "device_in_use": "La aparato estas uzata.",
-      "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu."
+      "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu.",
+      "picked": "Elektu almenaŭ unu dosieron."
     },
     "empty": "Ankoraý ne DLNA-servoj.",
     "start": "Nova DLNA-servo",
@@ -130,8 +131,17 @@
       "name": "Nomo",
       "friendlyName": "Montrata nomo",
       "listen": "HTTP aüdskulto",
-      "allowedClients": "Permesitaj klientoj"
-    }
+      "allowedClients": "Permesitaj klientoj",
+      "media": "Kunhavataj aŭdaŭvidaĵoj"
+    },
+    "hint": {
+      "clients": "CIDR-retoj, per komoj aŭ spacoj, maksimume 8."
+    },
+    "picked": "{count} elektitaj",
+    "unsupported": "Nesubtenata tipo",
+    "overLimit": "Ĉi tiu dosierujo havas tro da aŭdaŭvidaĵoj por tuta kunhavo.",
+    "reviewTitle": "Startigi {name}?",
+    "reviewBody": "Konfirmita, ĝi efektiviĝas per ricevilo; la kunhavo estas foto de la elektitaj dosieroj."
   },
   "terminal": {
     "title": "Web-terminalo",

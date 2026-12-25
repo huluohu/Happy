@@ -49,7 +49,7 @@ export function fetchDLNAStatus(): Promise<DLNAStatus> {
 }
 
 export interface DLNAFolderView {
-  current: { id: string; parent: string; name: string };
+  current: { id: string; parent: string; name: string; revision: number };
   children: { id: string; name: string }[];
   items: {
     id: string;
@@ -77,6 +77,7 @@ export function parseFolderView(value: unknown): DLNAFolderView {
       id: isText(current.id) ? current.id : "",
       parent: isText(current.parent) ? current.parent : "",
       name: isText(current.name) ? current.name : "",
+      revision: isCount(current.revision) ? current.revision : 0,
     },
     children: Array.isArray(v.children)
       ? (v.children as unknown[]).map((child) => {
@@ -104,6 +105,41 @@ export function parseFolderView(value: unknown): DLNAFolderView {
   };
 }
 
+/** What a shared file announces to players; the instance allows these only. */
+export const DLNA_MIMES = [
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/flac",
+  "audio/wav",
+  "audio/ogg",
+  "video/mp4",
+  "video/mpeg",
+  "video/webm",
+  "image/jpeg",
+  "image/png",
+] as const;
+
+export function guessMIME(name: string): string {
+  const extension = name.toLowerCase().split(".").at(-1);
+  return (
+    (
+      {
+        mp3: "audio/mpeg",
+        m4a: "audio/mp4",
+        flac: "audio/flac",
+        wav: "audio/wav",
+        ogg: "audio/ogg",
+        mp4: "video/mp4",
+        mpeg: "video/mpeg",
+        webm: "video/webm",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        png: "image/png",
+      } as Record<string, string>
+    )[extension ?? ""] ?? ""
+  );
+}
+
 export function browseFolder(id: string): Promise<DLNAFolderView> {
   return request<unknown>("/api/dlna/folder", {
     method: "POST",
@@ -114,7 +150,7 @@ export function browseFolder(id: string): Promise<DLNAFolderView> {
 export function stopPreview(input: {
   name: string;
   version: number;
-}): Promise<{ id: string }> {
+}): Promise<{ id: string; digest: string }> {
   return request<unknown>("/api/dlna/stop-preview", {
     method: "POST",
     body: input,
@@ -126,7 +162,11 @@ export function stopPreview(input: {
     ) {
       throw new Error("dlna_invalid");
     }
-    return { id: (value as Record<string, string>).id };
+    const v = value as Record<string, unknown>;
+    return {
+      id: v.id as string,
+      digest: isText(v.digest) ? v.digest : "",
+    };
   });
 }
 

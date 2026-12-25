@@ -121,7 +121,8 @@
       "invalid": "The DLNA answer cannot be read.",
       "requires_stop": "Stop the service before changing its configuration.",
       "device_in_use": "The device is in use.",
-      "conflict": "The folder moved on; refresh and try again."
+      "conflict": "The folder moved on; refresh and try again.",
+      "picked": "Pick at least one media file."
     },
     "empty": "No DLNA services yet.",
     "start": "New DLNA service",
@@ -130,8 +131,17 @@
       "name": "Name",
       "friendlyName": "Friendly name",
       "listen": "HTTP listen",
-      "allowedClients": "Allowed clients"
-    }
+      "allowedClients": "Allowed clients",
+      "media": "Shared media"
+    },
+    "hint": {
+      "clients": "CIDR networks, comma or space separated, at most 8."
+    },
+    "picked": "{count} picked",
+    "unsupported": "Unsupported type",
+    "overLimit": "This folder holds too much media to share whole.",
+    "reviewTitle": "Start {name}?",
+    "reviewBody": "Once confirmed it takes effect by receipt; the share is a snapshot of the picked files."
   },
   "terminal": {
     "title": "Web terminal",

@@ -121,7 +121,8 @@
       "invalid": "DLNA 的应答无法解读。",
       "requires_stop": "先停用服务，再改配置。",
       "device_in_use": "设备被占用。",
-      "conflict": "文件夹已变化；请刷新后重试。"
+      "conflict": "文件夹已变化；请刷新后重试。",
+      "picked": "至少选择一个媒体文件。"
     },
     "empty": "还没有 DLNA 服务。",
     "start": "新建 DLNA 服务",
@@ -130,8 +131,17 @@
       "name": "名称",
       "friendlyName": "显示名称",
       "listen": "HTTP 监听",
-      "allowedClients": "允许的客户端"
-    }
+      "allowedClients": "允许的客户端",
+      "media": "共享媒体"
+    },
+    "hint": {
+      "clients": "CIDR 网段，用逗号或空格分隔，最多 8 个。"
+    },
+    "picked": "已选 {count} 项",
+    "unsupported": "不支持的类型",
+    "overLimit": "这个文件夹的媒体太多，不能整包共享。",
+    "reviewTitle": "启动 {name}？",
+    "reviewBody": "确认后按收据生效；共享的是所选文件的快照。"
   },
   "terminal": {
     "title": "Web 终端",

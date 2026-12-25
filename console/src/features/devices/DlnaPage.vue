@@ -14,12 +14,15 @@ import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import { useServices } from "../services/useServices";
+import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import {
   browseFolder,
   cancelDLNA,
+  DLNA_MIMES,
   dlnaProblem,
   executeDLNA,
   fetchDLNAStatus,
+  guessMIME,
   stopPreview,
   type DLNAFolderView,
   type DLNAStatus,
@@ -52,32 +55,124 @@ const busy = ref(false);
 
 const saved = computed(() => status.value?.services ?? []);
 
-const stopReview = ref<{ planId: string; name: string } | null>(null);
-const showStart = ref(false);
+const stopReview = ref<{ planId: string; digest: string; name: string } | null>(null);
+
+// ---- starting a service: fields, media intake, review --------------------------
+
 const startForm = ref({
   name: "",
-  friendlyName: "",
-  httpListen: "0.0.0.0:8200",
-  allowedClients: "",
+  friendlyName: "Happy media",
+  httpListen: "127.0.0.1:23020",
+  allowedClients: "127.0.0.1/32",
 });
+const deviceId = ref("");
+const showStart = ref(false);
 const startProblem = ref("");
 
+// The share speaks about concrete files: everything picked comes from the one
+// folder on view, vault files carry no folder at all.
+const pickFolderId = ref("root");
+const pickQuery = useQuery({
+  queryKey: ["dlna-pick", pickFolderId],
+  queryFn: () => browseFolder(pickFolderId.value),
+  retry: false,
+  enabled: writable,
+});
+const pick = computed(() => pickQuery.data.value as DLNAFolderView | undefined);
+const pickError = computed(() => pickQuery.error.value);
+const picked = ref<Set<string>>(new Set());
+
+function openStart(): void {
+  startForm.value = {
+    name: "",
+    friendlyName: "Happy media",
+    httpListen: "127.0.0.1:23020",
+    allowedClients: "127.0.0.1/32",
+  };
+  deviceId.value =
+    typeof crypto.randomUUID === "function" ? crypto.randomUUID() : "";
+  pickFolderId.value = "root";
+  picked.value = new Set();
+  startProblem.value = "";
+  showStart.value = true;
+}
+
+const pickRows = computed(() =>
+  pick.value
+    ? [
+        ...pick.value.children.map((c) => ({ id: c.id, name: c.name, isFolder: true })),
+        ...pick.value.items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          isFolder: false,
+        })),
+      ]
+    : [],
+);
+
+function togglePick(id: string): void {
+  const next = new Set(picked.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  picked.value = next;
+}
+
+const pickable = computed(
+  () => !!pick.value && !pick.value.overLimit && pick.value.items.length > 0,
+);
+
+const shareScope = computed(() => {
+  const view = pick.value;
+  if (!view || picked.value.size === 0) return null;
+  const folderId = view.current.id === "root" ? "" : view.current.id;
+  const whole = folderId !== "" && picked.value.size === view.items.length;
+  if (folderId !== "" && !whole)
+    return { mode: "exact-members", folderId, folderRevision: view.current.revision };
+  return null;
+});
+
+const pickedCount = computed(() => picked.value.size);
+
 async function submitStart(): Promise<void> {
-  if (busy.value || !status.value) return;
+  const view = pick.value;
+  if (!view || busy.value || !deviceId.value) return;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(startForm.value.name)) {
+    startProblem.value = t("devices.dlna.error.invalid");
+    return;
+  }
+  if (picked.value.size === 0 || view.overLimit) {
+    startProblem.value = t("devices.dlna.error.picked");
+    return;
+  }
   busy.value = true;
   startProblem.value = "";
   try {
+    const byId = new Map(view.items.map((i) => [i.id, i]));
+    const folderId = view.current.id === "root" ? "" : view.current.id;
+    const selections = [...picked.value].map((id) => {
+      const item = byId.get(id)!;
+      return {
+        ...(folderId ? { folderId } : {}),
+        fileId: item.id,
+        revision: item.revision,
+        sha256: item.sha256,
+        title: item.name,
+        mime: guessMIME(item.name),
+      };
+    });
     const allowed = startForm.value.allowedClients
       .split(/[,\s]+/)
+      .map((cidr) => cidr.trim())
       .filter(Boolean);
     const draft = {
       name: startForm.value.name,
-      version: status.value.version,
-      selections: [] as Record<string, unknown>[],
+      version: status.value?.version ?? 0,
+      selections,
+      ...(shareScope.value ? { folderScope: shareScope.value } : {}),
       config: {
         Network: null,
-        ApprovedNetworkDigest: "0".repeat(64),
-        DeviceID: "",
+        ApprovedNetworkDigest: "",
+        DeviceID: deviceId.value,
         FriendlyName: startForm.value.friendlyName,
         HTTPListen: startForm.value.httpListen,
         AdvertiseURL: "",
@@ -96,22 +191,58 @@ async function submitStart(): Promise<void> {
         },
       },
     };
-    const response = await request<unknown>("/api/dlna/preview", {
+    const response = (await request<unknown>("/api/dlna/preview", {
       method: "POST",
       body: draft,
-    });
-    const planId = (response as Record<string, unknown>).id as string;
-    const digest = (response as Record<string, unknown>).digest as string;
-    await executeDLNA(planId, digest);
+    })) as Record<string, unknown>;
+    const planId = response.id as string;
+    const digest = response.digest as string;
+    startReview.value = {
+      planId,
+      digest,
+      name: startForm.value.name,
+      media: picked.value.size,
+      listen: startForm.value.httpListen,
+    };
     showStart.value = false;
-    notice.value = { tone: "notice", text: t("devices.dlna.result.started") };
-    await refresh();
   } catch (e) {
     startProblem.value = t(dlnaProblem(e));
   } finally {
     busy.value = false;
   }
 }
+
+const startReview = ref<{
+  planId: string;
+  digest: string;
+  name: string;
+  media: number;
+  listen: string;
+} | null>(null);
+const startReviewProblem = ref("");
+
+async function applyStart(): Promise<void> {
+  const current = startReview.value;
+  if (!current || busy.value) return;
+  busy.value = true;
+  startReviewProblem.value = "";
+  try {
+    await executeDLNA(current.planId, current.digest);
+    startReview.value = null;
+    notice.value = { tone: "notice", text: t("devices.dlna.result.started") };
+    await refresh();
+  } catch (e) {
+    startReviewProblem.value = t(dlnaProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+function dismissStart(): void {
+  startReview.value = null;
+  startReviewProblem.value = "";
+}
+
 const stopProblem = ref("");
 
 async function askStop(name: string): Promise<void> {
@@ -122,7 +253,7 @@ async function askStop(name: string): Promise<void> {
   stopProblem.value = "";
   try {
     const plan = await stopPreview({ name, version: current.version });
-    stopReview.value = { planId: plan.id, name };
+    stopReview.value = { planId: plan.id, digest: plan.digest, name };
   } catch (e) {
     notice.value = { tone: "error", text: t(dlnaProblem(e)) };
   } finally {
@@ -136,8 +267,7 @@ async function applyStop(): Promise<void> {
   busy.value = true;
   stopProblem.value = "";
   try {
-    const service = saved.value.find((s) => s.name === current.name);
-    await executeDLNA(current.planId, service?.revision ? "" : "");
+    await executeDLNA(current.planId, current.digest);
     stopReview.value = null;
     notice.value = { tone: "notice", text: t("devices.dlna.result.stopped") };
     await refresh();
@@ -221,7 +351,7 @@ const folderRows = computed<FolderRow[]>(() => {
 
     <AppCard :title="t('devices.dlna.services')">
       <template #actions>
-        <AppButton variant="primary" :loading="busy" @click="showStart = true">
+        <AppButton variant="primary" :loading="busy" @click="openStart">
           {{ t("devices.dlna.start") }}
         </AppButton>
       </template>
@@ -372,6 +502,7 @@ const folderRows = computed<FolderRow[]>(() => {
         <AppField
           v-slot="{ id }"
           :label="t('devices.dlna.field.allowedClients')"
+          :hint="t('devices.dlna.hint.clients')"
         >
           <AppInput
             :id="id"
@@ -382,17 +513,121 @@ const folderRows = computed<FolderRow[]>(() => {
             class="font-mono"
           />
         </AppField>
+
+        <!-- the media: pick files in the folder on view -->
+        <div class="grid gap-2">
+          <div class="flex flex-wrap items-center gap-x-2 text-[13px]">
+            <span class="font-medium">{{
+              t("devices.dlna.field.media")
+            }}</span>
+            <button
+              type="button"
+              class="linkbtn"
+              @click="pickFolderId = 'root'"
+            >
+              {{ t("files.folders.root") }}
+            </button>
+            <span v-if="pick" aria-hidden="true" class="text-faint"
+              >/ {{ pick.current.name }}</span
+            >
+            <span v-if="pickedCount" class="tnum text-muted">
+              {{ t("devices.dlna.picked", { count: pickedCount }) }}
+            </span>
+          </div>
+          <AppAlert v-if="pickError" tone="error">{{
+            t(dlnaProblem(pickError))
+          }}</AppAlert>
+          <div
+            v-if="pick && (pick.children.length || pick.items.length)"
+            class="max-h-56 overflow-y-auto rounded-control border border-line"
+          >
+            <ul class="grid">
+              <li
+                v-for="row in pickRows"
+                :key="row.id"
+                class="flex items-center gap-2 border-b border-hair px-3 py-2 last:border-b-0 text-[13px]"
+              >
+                <button
+                  v-if="row.isFolder"
+                  type="button"
+                  class="linkbtn"
+                  @click="pickFolderId = row.id; picked = new Set()"
+                >
+                  {{ row.name }}
+                </button>
+                <template v-else>
+                  <input
+                    :id="'pick-' + row.id"
+                    type="checkbox"
+                    class="accent-accent"
+                    :checked="picked.has(row.id)"
+                    @change="togglePick(row.id)"
+                  />
+                  <label :for="'pick-' + row.id" class="min-w-0 flex-1 cursor-pointer truncate">
+                    {{ row.name }}
+                  </label>
+                  <span
+                    v-if="!DLNA_MIMES.includes(guessMIME(row.name) as (typeof DLNA_MIMES)[number])"
+                    class="text-xs text-muted"
+                    >{{ t("devices.dlna.unsupported") }}</span
+                  >
+                </template>
+              </li>
+            </ul>
+          </div>
+          <p v-else-if="pick" class="text-[13px] text-muted">
+            {{ t("files.folders.empty") }}
+          </p>
+          <p v-if="pick?.overLimit" class="text-xs text-muted">
+            {{ t("devices.dlna.overLimit") }}
+          </p>
+        </div>
+
         <AppAlert v-if="startProblem" tone="error">{{ startProblem }}</AppAlert>
         <div class="flex justify-end gap-2">
           <AppButton :disabled="busy" @click="showStart = false">{{
             t("common.cancel")
           }}</AppButton>
-          <AppButton type="submit" variant="primary" :loading="busy">{{
-            t("common.save")
-          }}</AppButton>
+          <AppButton
+            type="submit"
+            variant="primary"
+            :loading="busy"
+            :disabled="!pickable"
+            >{{ t("common.save") }}</AppButton
+          >
         </div>
       </form>
     </AppDialog>
+
+    <!-- the review before a service is stored -->
+    <ChangeReviewDialog
+      :open="startReview !== null"
+      :title="
+        startReview
+          ? t('devices.dlna.reviewTitle', { name: startReview.name })
+          : ''
+      "
+      :description="t('devices.dlna.reviewBody')"
+      :changes="[
+        { field: 'name', before: '', after: startReview?.name ?? '' },
+        {
+          field: 'media',
+          before: '',
+          after: String(startReview?.media ?? 0),
+        },
+        { field: 'listen', before: '', after: startReview?.listen ?? '' },
+      ]"
+      :labels="{
+        name: t('devices.dlna.field.name'),
+        media: t('devices.dlna.field.media'),
+        listen: t('devices.dlna.field.listen'),
+      }"
+      :values="{}"
+      :busy="busy"
+      :problem="startReviewProblem"
+      @update:open="!$event && dismissStart()"
+      @apply="applyStart"
+    />
 
     <AppDialog
       :open="stopReview !== null"
