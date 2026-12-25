@@ -540,7 +540,7 @@ async function submitEditor(): Promise<void> {
           <span v-if="row.rule.network" class="block text-xs text-muted">
             {{ t("network.forwarding.privateNetwork") }}
           </span>
-          <span class="phone-only mt-1 block text-xs text-muted">
+          <span class="phone-only mt-1 text-xs text-muted">
             <span class="font-medium">{{
               row.rule.protocol.toUpperCase()
             }}</span>
@@ -965,13 +965,4 @@ async function submitEditor(): Promise<void> {
   color: var(--ink);
 }
 /* On a phone the route moves under the name and its columns step aside. */
-.phone-only {
-  display: none;
-}
-@container page (max-width: 560px) {
-  .phone-only {
-    display: block;
-    overflow-wrap: anywhere;
-  }
-}
 </style>

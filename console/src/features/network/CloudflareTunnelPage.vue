@@ -345,7 +345,7 @@ const shortTunnel = (id: string) => `${id.slice(0, 8)}…${id.slice(-4)}`;
           <span class="block max-w-full truncate font-medium">{{
             row.name
           }}</span>
-          <span class="phone-only mt-1 block text-xs text-muted">
+          <span class="phone-only mt-1 text-xs text-muted">
             <span class="font-mono">{{ row.definition.hostname }}</span>
             <span class="font-mono">{{
               " · " + shortTunnel(row.definition.tunnelID)
@@ -523,14 +523,5 @@ const shortTunnel = (id: string) => `${id.slice(0, 8)}…${id.slice(-4)}`;
   font-size: 12px;
   font-weight: 500;
   color: var(--count);
-}
-.phone-only {
-  display: none;
-}
-@container page (max-width: 560px) {
-  .phone-only {
-    display: block;
-    overflow-wrap: anywhere;
-  }
 }
 </style>

@@ -462,7 +462,7 @@ const stateOf = (stun: Stun, runtime: string) =>
           <span v-else class="block max-w-full truncate font-medium">{{
             row.stun.name
           }}</span>
-          <span class="phone-only mt-1 block text-xs text-muted">
+          <span class="phone-only mt-1 text-xs text-muted">
             <span class="font-medium">{{
               row.stun.transport.toUpperCase()
             }}</span>
@@ -709,14 +709,5 @@ const stateOf = (stun: Stun, runtime: string) =>
 .linkbtn:hover {
   background: var(--raised);
   color: var(--ink);
-}
-.phone-only {
-  display: none;
-}
-@container page (max-width: 560px) {
-  .phone-only {
-    display: block;
-    overflow-wrap: anywhere;
-  }
 }
 </style>
