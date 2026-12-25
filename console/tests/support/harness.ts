@@ -39,6 +39,7 @@ export async function routesAt(path: string): Promise<Router> {
       { path: "/files/webdav", name: "webdav", component: stub },
       { path: "/files/smb", name: "smb", component: stub },
       { path: "/files/ftp", name: "ftp", component: stub },
+      { path: "/files/rclone", name: "rclone", component: stub },
       { path: "/network/stun", name: "stun", component: stub },
       { path: "/network/forwarding", name: "forwarding", component: stub },
       { path: "/system/members", name: "members", component: stub },

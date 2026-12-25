@@ -301,5 +301,58 @@
       "stage_unavailable": "Credential staging is unavailable.",
       "forbidden": "FTP management is for administrators over HTTPS."
     }
+  },
+  "rclone": {
+    "title": "Rclone",
+    "description": "Copy the vault's files to a configured remote with rclone; jobs poll, reconcile and download.",
+    "readonly": "You can only look; changes take an administrator.",
+    "component": {
+      "title": "The rclone component",
+      "available": "Available",
+      "missing": "Not installed",
+      "version": "Version",
+      "backends": "Supported remotes",
+      "crypt": "Crypt backend"
+    },
+    "copy": "Copy",
+    "pick": "Pick a file",
+    "pickAll": "Show all",
+    "job": {
+      "title": "The job",
+      "status": {
+        "running": "Running",
+        "pending": "Queued",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "unknown": "Unknown"
+      },
+      "bytes": "Bytes",
+      "transfers": "Transfers",
+      "errors": "Errors",
+      "reconciled": "Reconciled: remote {status}",
+      "reconcile": "Reconcile",
+      "download": "Download the result"
+    },
+    "change": {
+      "name": "File"
+    },
+    "review": {
+      "title": "Copy {name}?",
+      "body": "Once confirmed the job starts, its progress below."
+    },
+    "result": {
+      "started": "The job has started."
+    },
+    "column": {
+      "actions": "Actions"
+    },
+    "error": {
+      "invalid": "The rclone answer cannot be read.",
+      "forbidden": "rclone is for administrators over HTTPS.",
+      "not_found": "The job or its result is gone.",
+      "source_changed": "The file moved on; pick it again.",
+      "not_running": "The job is not running.",
+      "unavailable": "rclone is unavailable right now."
+    }
   }
 }

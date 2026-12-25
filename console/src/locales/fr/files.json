@@ -301,5 +301,58 @@
       "stage_unavailable": "La mise en attente des identifiants est indisponible.",
       "forbidden": "La gestion FTP est pour les administrateurs en HTTPS."
     }
+  },
+  "rclone": {
+    "title": "Rclone",
+    "description": "Copier les fichiers du coffre vers un distant configuré avec rclone ; les travaux s'interrogent, se réconcilient et se téléchargent.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "component": {
+      "title": "Le composant rclone",
+      "available": "Disponible",
+      "missing": "Non installé",
+      "version": "Version",
+      "backends": "Distants pris en charge",
+      "crypt": "Backend de chiffrement"
+    },
+    "copy": "Copier",
+    "pick": "Choisir un fichier",
+    "pickAll": "Tout afficher",
+    "job": {
+      "title": "Le travail",
+      "status": {
+        "running": "En cours",
+        "pending": "En attente",
+        "succeeded": "Réussi",
+        "failed": "En échec",
+        "unknown": "Inconnu"
+      },
+      "bytes": "Octets",
+      "transfers": "Transferts",
+      "errors": "Erreurs",
+      "reconciled": "Réconcilié : distant {status}",
+      "reconcile": "Réconcilier",
+      "download": "Télécharger le résultat"
+    },
+    "change": {
+      "name": "Fichier"
+    },
+    "review": {
+      "title": "Copier {name} ?",
+      "body": "Confirmé, le travail démarre, sa progression ci-dessous."
+    },
+    "result": {
+      "started": "Le travail a démarré."
+    },
+    "column": {
+      "actions": "Actions"
+    },
+    "error": {
+      "invalid": "La réponse de rclone ne se laisse pas lire.",
+      "forbidden": "rclone est pour les administrateurs en HTTPS.",
+      "not_found": "Le travail ou son résultat a disparu.",
+      "source_changed": "Le fichier a changé ; choisissez-le de nouveau.",
+      "not_running": "Le travail ne tourne pas.",
+      "unavailable": "rclone est indisponible pour l'instant."
+    }
   }
 }

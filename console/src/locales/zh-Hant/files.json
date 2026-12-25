@@ -301,5 +301,58 @@
       "stage_unavailable": "憑據暫存不可用。",
       "forbidden": "FTP 管理只對 HTTPS 下的管理員開放。"
     }
+  },
+  "rclone": {
+    "title": "Rclone",
+    "description": "把檔案庫裡的檔案用 rclone 複製到已配置的遠端；作業可輪詢、對賬與下載。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "component": {
+      "title": "rclone 組件",
+      "available": "可用",
+      "missing": "未安裝",
+      "version": "版本",
+      "backends": "支援的遠端",
+      "crypt": "加密後端"
+    },
+    "copy": "複製",
+    "pick": "選一個檔案",
+    "pickAll": "全部顯示",
+    "job": {
+      "title": "作業",
+      "status": {
+        "running": "進行中",
+        "pending": "排隊中",
+        "succeeded": "成功",
+        "failed": "失敗",
+        "unknown": "未知"
+      },
+      "bytes": "位元組",
+      "transfers": "傳輸",
+      "errors": "錯誤",
+      "reconciled": "對賬結果：遠端 {status}",
+      "reconcile": "對賬",
+      "download": "下載結果"
+    },
+    "change": {
+      "name": "檔案"
+    },
+    "review": {
+      "title": "複製 {name}？",
+      "body": "確認後作業開始，進度在下方顯示。"
+    },
+    "result": {
+      "started": "作業已開始。"
+    },
+    "column": {
+      "actions": "操作"
+    },
+    "error": {
+      "invalid": "rclone 的應答無法解讀。",
+      "forbidden": "rclone 只對 HTTPS 下的管理員開放。",
+      "not_found": "作業或結果不在了。",
+      "source_changed": "檔案已變化；請重新選擇。",
+      "not_running": "作業沒有在跑。",
+      "unavailable": "rclone 暫時不可用。"
+    }
   }
 }

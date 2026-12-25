@@ -301,5 +301,58 @@
       "stage_unavailable": "憑之暫不可得。",
       "forbidden": "FTP 之掌惟 HTTPS 下管理員有之。"
     }
+  },
+  "rclone": {
+    "title": "Rclone",
+    "description": "以 rclone 復庫中之檔於既設之遠端；業可輪問、對賬與取回。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "component": {
+      "title": "rclone 之件",
+      "available": "可用",
+      "missing": "未安",
+      "version": "版",
+      "backends": "所佐之遠",
+      "crypt": "密之後端"
+    },
+    "copy": "復",
+    "pick": "擇一檔",
+    "pickAll": "盡顯",
+    "job": {
+      "title": "業",
+      "status": {
+        "running": "行中",
+        "pending": "候中",
+        "succeeded": "成",
+        "failed": "敗",
+        "unknown": "未知"
+      },
+      "bytes": "字節",
+      "transfers": "傳",
+      "errors": "誤",
+      "reconciled": "對賬之果：遠端 {status}",
+      "reconcile": "對賬",
+      "download": "取其果"
+    },
+    "change": {
+      "name": "檔"
+    },
+    "review": {
+      "title": "復 {name} 乎？",
+      "body": "認後業起，其進顯於下。"
+    },
+    "result": {
+      "started": "業已起。"
+    },
+    "column": {
+      "actions": "行"
+    },
+    "error": {
+      "invalid": "rclone 之應不可讀。",
+      "forbidden": "rclone 惟 HTTPS 下管理員有之。",
+      "not_found": "業或其果無存。",
+      "source_changed": "檔已變；復擇之。",
+      "not_running": "業未行。",
+      "unavailable": "rclone 暫不可得。"
+    }
   }
 }

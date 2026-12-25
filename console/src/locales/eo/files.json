@@ -301,5 +301,58 @@
       "stage_unavailable": "Akreditaĵa enatendigo nedisponeblas.",
       "forbidden": "FTP-mastrumado estas por administrantoj per HTTPS."
     }
+  },
+  "rclone": {
+    "title": "Rclone",
+    "description": " Kopii la fontajn dosierojn al agordita malproksimo per rclone; laboroj enketas, kongruas kaj elŝutiĝas.",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "component": {
+      "title": "La rclone-komponanto",
+      "available": "Disponebla",
+      "missing": "Ne instalita",
+      "version": "Versio",
+      "backends": "Subtenataj malproksimoj",
+      "crypt": "Ĉifrada backend"
+    },
+    "copy": "Copii",
+    "pick": "Elekti dosieron",
+    "pickAll": "Montri ĉiujn",
+    "job": {
+      "title": "La laboro",
+      "status": {
+        "running": "Kuranta",
+        "pending": "Vicanta",
+        "succeeded": "Sukcesis",
+        "failed": "Malsukcesis",
+        "unknown": "Nekonata"
+      },
+      "bytes": "Bajtoj",
+      "transfers": "Transigoj",
+      "errors": "Eraroj",
+      "reconciled": "Kongruo: malproksimo {status}",
+      "reconcile": "Kongrui",
+      "download": "Elŝuti la rezulton"
+    },
+    "change": {
+      "name": "Dosiero"
+    },
+    "review": {
+      "title": "Copii {name}?",
+      "body": "Konfirmita, la laboro startas, ties progreso sube."
+    },
+    "result": {
+      "started": "La laboro startis."
+    },
+    "column": {
+      "actions": "Agoj"
+    },
+    "error": {
+      "invalid": "La rclone-respondo ne legeblas.",
+      "forbidden": "rclone estas por administrantoj per HTTPS.",
+      "not_found": "La laboro aŭ rezulto malaperis.",
+      "source_changed": "La dosiero ŝanĝiĝis; elektu ĝin denove.",
+      "not_running": "La laboro ne kuras.",
+      "unavailable": "rclone nuntempe nedisponeblas."
+    }
   }
 }

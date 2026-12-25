@@ -134,6 +134,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.ftp.title" },
       },
       {
+        path: "files/rclone",
+        name: "rclone",
+        component: () => import("../features/files/RclonePage.vue"),
+        meta: { title: "files.rclone.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),
