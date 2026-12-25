@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "Stockage",
+    "description": "La capacité du volume de données de gestion, observée par l'instance elle-même ; rafraîchissez à la demande.",
+    "refresh": "Rafraîchir",
+    "readonly": "Le rapport de capacité est réservé aux administrateurs.",
+    "target": "Volume de données de gestion",
+    "targetNote": "Le volume où vivent l'instance et sa configuration ; les fichiers des utilisateurs vivent dans leurs services.",
+    "sampledAt": "Observé à",
+    "status": {
+      "observed": "Observé",
+      "unsupported": "Non pris en charge",
+      "unavailable": "Inobservable pour l'instant"
+    },
+    "total": "Total",
+    "free": "Libre",
+    "available": "Disponible",
+    "readOnly": "Lecture seule",
+    "readOnlyYes": "Oui",
+    "readOnlyNo": "Non",
+    "reason": {
+      "platform_unsupported": "Cette plateforme ne sait pas observer la capacité.",
+      "filesystem_unsupported": "Ce système de fichiers ne rapporte pas la capacité.",
+      "observation_failed": "L'observation a échoué ; réessayez plus tard.",
+      "invalid_observation": "L'observation est revenue invalide."
+    },
+    "error": {
+      "forbidden": "Le rapport de capacité est réservé aux administrateurs."
+    }
+  }
+}

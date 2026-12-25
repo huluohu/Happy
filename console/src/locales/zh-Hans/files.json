@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "存储",
+    "description": "管理数据卷的容量：实例自己观测，按需刷新。",
+    "refresh": "刷新",
+    "readonly": "容量报告只对管理员开放。",
+    "target": "管理数据卷",
+    "targetNote": "实例程序与配置所在的数据卷；用户文件在各自的服务里。",
+    "sampledAt": "观测时间",
+    "status": {
+      "observed": "已观测",
+      "unsupported": "平台不支持",
+      "unavailable": "暂不可观测"
+    },
+    "total": "总容量",
+    "free": "空闲",
+    "available": "可用",
+    "readOnly": "只读",
+    "readOnlyYes": "是",
+    "readOnlyNo": "否",
+    "reason": {
+      "platform_unsupported": "此平台不支持容量观测。",
+      "filesystem_unsupported": "此文件系统不支持容量观测。",
+      "observation_failed": "观测失败，请稍后重试。",
+      "invalid_observation": "观测结果无效。"
+    },
+    "error": {
+      "forbidden": "容量报告只对管理员开放。"
+    }
+  }
+}

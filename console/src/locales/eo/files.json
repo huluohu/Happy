@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "Stokado",
+    "description": "La kapacito de la mastruma datena volumo, observita de la instalaĵo mem; refreŝigu laŭbezone.",
+    "refresh": "Refreŝigi",
+    "readonly": "La kapacita raporto estas nur por administrantoj.",
+    "target": "Mastruma datena volumo",
+    "targetNote": "La volumo, kie vivas la instalaĵo kaj ĝia agordo; la dosieroj de uzantoj vivas en siaj servoj.",
+    "sampledAt": "Observita je",
+    "status": {
+      "observed": "Observita",
+      "unsupported": "Nesubtenata",
+      "unavailable": "Nuntempe ne observebla"
+    },
+    "total": "Totalo",
+    "free": "Libera",
+    "available": "Disponebla",
+    "readOnly": "Nurlega",
+    "readOnlyYes": "Jes",
+    "readOnlyNo": "Ne",
+    "reason": {
+      "platform_unsupported": "Ĉi tiu platformo ne povas observi kapaciton.",
+      "filesystem_unsupported": "Ĉi tiu dosiersistemo ne raportas kapaciton.",
+      "observation_failed": "La observo malsukcesis; reprovu poste.",
+      "invalid_observation": "La observo revenis nevalida."
+    },
+    "error": {
+      "forbidden": "La kapacita raporto estas nur por administrantoj."
+    }
+  }
+}

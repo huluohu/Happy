@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "儲",
+    "description": "管理資料之卷，其容自測，隨時可復閱。",
+    "refresh": "復閱",
+    "readonly": "容之報，惟管理之員得閱。",
+    "target": "管理之卷",
+    "targetNote": "機之程與配置在焉；用者之文在各服。",
+    "sampledAt": "測時",
+    "status": {
+      "observed": "已測",
+      "unsupported": "器不佐",
+      "unavailable": "暫不可測"
+    },
+    "total": "總容",
+    "free": "空",
+    "available": "可用",
+    "readOnly": "唯讀",
+    "readOnlyYes": "然",
+    "readOnlyNo": "否",
+    "reason": {
+      "platform_unsupported": "此器不佐容測。",
+      "filesystem_unsupported": "此檔系不佐容測。",
+      "observation_failed": "測之不成，復試之。",
+      "invalid_observation": "所測無效。"
+    },
+    "error": {
+      "forbidden": "容之報，惟管理之員得閱。"
+    }
+  }
+}

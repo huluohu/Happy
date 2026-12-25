@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "Storage",
+    "description": "The management data volume's capacity, observed by the instance itself; refresh on demand.",
+    "refresh": "Refresh",
+    "readonly": "The capacity report is for administrators only.",
+    "target": "Management data volume",
+    "targetNote": "The volume the instance and its configuration live on; user files live in their own services.",
+    "sampledAt": "Observed at",
+    "status": {
+      "observed": "Observed",
+      "unsupported": "Unsupported here",
+      "unavailable": "Not observable right now"
+    },
+    "total": "Total",
+    "free": "Free",
+    "available": "Available",
+    "readOnly": "Read-only",
+    "readOnlyYes": "Yes",
+    "readOnlyNo": "No",
+    "reason": {
+      "platform_unsupported": "This platform cannot observe capacity.",
+      "filesystem_unsupported": "This filesystem cannot report capacity.",
+      "observation_failed": "The observation failed; try again later.",
+      "invalid_observation": "The observation came back invalid."
+    },
+    "error": {
+      "forbidden": "The capacity report is for administrators only."
+    }
+  }
+}

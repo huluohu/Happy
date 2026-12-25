@@ -104,6 +104,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.grpc.title" },
       },
       {
+        path: "files/storage",
+        name: "storage",
+        component: () => import("../features/files/StoragePage.vue"),
+        meta: { title: "files.storage.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

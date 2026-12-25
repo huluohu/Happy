@@ -1,0 +1,31 @@
+{
+  "storage": {
+    "title": "儲存",
+    "description": "管理資料捲的容量：實例自己觀測，按需重新整理。",
+    "refresh": "重新整理",
+    "readonly": "容量報告只對管理員開放。",
+    "target": "管理資料捲",
+    "targetNote": "實例程式與配置所在的資料捲；使用者檔案在各自的服務裡。",
+    "sampledAt": "觀測時間",
+    "status": {
+      "observed": "已觀測",
+      "unsupported": "平台不支援",
+      "unavailable": "暫不可觀測"
+    },
+    "total": "總容量",
+    "free": "空閒",
+    "available": "可用",
+    "readOnly": "唯讀",
+    "readOnlyYes": "是",
+    "readOnlyNo": "否",
+    "reason": {
+      "platform_unsupported": "此平台不支援容量觀測。",
+      "filesystem_unsupported": "此檔案系統不支援容量觀測。",
+      "observation_failed": "觀測失敗，請稍後重試。",
+      "invalid_observation": "觀測結果無效。"
+    },
+    "error": {
+      "forbidden": "容量報告只對管理員開放。"
+    }
+  }
+}

@@ -53,7 +53,7 @@ export const navigation: NavGroup[] = [
       { key: "ftp", icon: "folder" },
       { key: "smb", icon: "folder" },
       { key: "rclone", icon: "folder" },
-      { key: "storage", icon: "database" },
+      { key: "storage", icon: "database", to: { name: "storage" } },
     ],
   },
   {
