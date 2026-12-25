@@ -2,10 +2,13 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { request } from "../../app/api";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
 import AppEmptyState from "../../components/ui/AppEmptyState.vue";
+import AppField from "../../components/ui/AppField.vue";
+import AppInput from "../../components/ui/AppInput.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
@@ -49,6 +52,65 @@ const busy = ref(false);
 const saved = computed(() => status.value?.services ?? []);
 
 const stopReview = ref<{ planId: string; name: string } | null>(null);
+const showStart = ref(false);
+const startForm = ref({
+  name: "",
+  friendlyName: "",
+  httpListen: "0.0.0.0:8200",
+  allowedClients: "",
+});
+const startProblem = ref("");
+
+async function submitStart(): Promise<void> {
+  if (busy.value || !status.value) return;
+  busy.value = true;
+  startProblem.value = "";
+  try {
+    const allowed = startForm.value.allowedClients
+      .split(/[,\s]+/)
+      .filter(Boolean);
+    const draft = {
+      name: startForm.value.name,
+      version: status.value.version,
+      selections: [] as Record<string, unknown>[],
+      config: {
+        Network: null,
+        ApprovedNetworkDigest: "0".repeat(64),
+        DeviceID: "",
+        FriendlyName: startForm.value.friendlyName,
+        HTTPListen: startForm.value.httpListen,
+        AdvertiseURL: "",
+        ApprovedShareID: "",
+        ApprovedDigest: "",
+        AllowedClients: allowed,
+        EventTargets: null,
+        SSDP: null,
+        Limits: {
+          MaxSnapshotBytes: 0,
+          MaxItems: 0,
+          MaxConcurrent: 0,
+          MaxSOAPBytes: 0,
+          RequestTimeout: 0,
+          IdleTimeout: 0,
+        },
+      },
+    };
+    const response = await request<unknown>("/api/dlna/preview", {
+      method: "POST",
+      body: draft,
+    });
+    const planId = (response as Record<string, unknown>).id as string;
+    const digest = (response as Record<string, unknown>).digest as string;
+    await executeDLNA(planId, digest);
+    showStart.value = false;
+    notice.value = { tone: "notice", text: t("devices.dlna.result.started") };
+    await refresh();
+  } catch (e) {
+    startProblem.value = t(dlnaProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
 const stopProblem = ref("");
 
 async function askStop(name: string): Promise<void> {
@@ -157,6 +219,11 @@ const folderRows = computed<FolderRow[]>(() => {
     <AppAlert v-if="notice" :tone="notice.tone">{{ notice.text }}</AppAlert>
 
     <AppCard :title="t('devices.dlna.services')">
+      <template #actions>
+        <AppButton variant="primary" :loading="busy" @click="showStart = true">
+          {{ t("devices.dlna.start") }}
+        </AppButton>
+      </template>
       <template v-if="saved.length" #badge>
         <span class="count">{{ saved.length }}</span>
       </template>
@@ -263,6 +330,68 @@ const folderRows = computed<FolderRow[]>(() => {
         {{ t("devices.dlna.folder.excluded", { count: folder.excluded }) }}
       </p>
     </AppCard>
+
+    <AppDialog
+      v-if="showStart"
+      :open="showStart"
+      :title="t('devices.dlna.startTitle')"
+      :close="t('common.cancel')"
+      size="md"
+      :busy="busy"
+      @update:open="!$event && (showStart = false)"
+    >
+      <form class="grid gap-4" novalidate @submit.prevent="submitStart">
+        <AppField v-slot="{ id }" :label="t('devices.dlna.field.name')">
+          <AppInput
+            :id="id"
+            v-model="startForm.name"
+            name="dlna-name"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </AppField>
+        <AppField v-slot="{ id }" :label="t('devices.dlna.field.friendlyName')">
+          <AppInput
+            :id="id"
+            v-model="startForm.friendlyName"
+            name="dlna-friendly"
+            autocomplete="off"
+          />
+        </AppField>
+        <AppField v-slot="{ id }" :label="t('devices.dlna.field.listen')">
+          <AppInput
+            :id="id"
+            v-model="startForm.httpListen"
+            name="dlna-listen"
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+          />
+        </AppField>
+        <AppField
+          v-slot="{ id }"
+          :label="t('devices.dlna.field.allowedClients')"
+        >
+          <AppInput
+            :id="id"
+            v-model="startForm.allowedClients"
+            name="dlna-clients"
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+          />
+        </AppField>
+        <AppAlert v-if="startProblem" tone="error">{{ startProblem }}</AppAlert>
+        <div class="flex justify-end gap-2">
+          <AppButton :disabled="busy" @click="showStart = false">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton type="submit" variant="primary" :loading="busy">{{
+            t("common.save")
+          }}</AppButton>
+        </div>
+      </form>
+    </AppDialog>
 
     <AppDialog
       :open="stopReview !== null"

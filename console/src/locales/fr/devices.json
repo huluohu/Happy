@@ -114,6 +114,7 @@
       "excluded": "{count} fichiers sont exclus du partage."
     },
     "result": {
+      "started": "Démarré.",
       "stopped": "Arrêté."
     },
     "error": {
@@ -122,7 +123,15 @@
       "device_in_use": "L'appareil est occupé.",
       "conflict": "Le dossier a changé ; rafraîchissez et réessayez."
     },
-    "empty": "Pas encore de service DLNA."
+    "empty": "Pas encore de service DLNA.",
+    "start": "Nouveau service DLNA",
+    "startTitle": "Nouveau service DLNA",
+    "field": {
+      "name": "Nom",
+      "friendlyName": "Nom affiché",
+      "listen": "Écoute HTTP",
+      "allowedClients": "Clients autorisés"
+    }
   },
   "terminal": {
     "title": "Terminal Web",

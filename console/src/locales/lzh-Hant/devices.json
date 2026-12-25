@@ -114,6 +114,7 @@
       "excluded": "{count} 檔不在分享之內。"
     },
     "result": {
+      "started": "已啟。",
       "stopped": "已止。"
     },
     "error": {
@@ -122,7 +123,15 @@
       "device_in_use": "器為他用。",
       "conflict": "夾已變；復試之。"
     },
-    "empty": "未有 DLNA 之服。"
+    "empty": "未有 DLNA 之服。",
+    "start": "立 DLNA 之服",
+    "startTitle": "立 DLNA 之服",
+    "field": {
+      "name": "名",
+      "friendlyName": "顯之名",
+      "listen": "HTTP 之聽",
+      "allowedClients": "許之客"
+    }
   },
   "terminal": {
     "title": "Web 之端",

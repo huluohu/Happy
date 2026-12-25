@@ -114,6 +114,7 @@
       "excluded": "{count} dosieroj estas ekskluditaj el la kunhavigo."
     },
     "result": {
+      "started": "Startigita.",
       "stopped": "Haltigita."
     },
     "error": {
@@ -122,7 +123,15 @@
       "device_in_use": "La aparato estas uzata.",
       "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu."
     },
-    "empty": "Ankoraý ne DLNA-servoj."
+    "empty": "Ankoraý ne DLNA-servoj.",
+    "start": "Nova DLNA-servo",
+    "startTitle": "Nova DLNA-servo",
+    "field": {
+      "name": "Nomo",
+      "friendlyName": "Montrata nomo",
+      "listen": "HTTP aüdskulto",
+      "allowedClients": "Permesitaj klientoj"
+    }
   },
   "terminal": {
     "title": "Web-terminalo",

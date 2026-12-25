@@ -114,6 +114,7 @@
       "excluded": "{count} files are excluded from the share."
     },
     "result": {
+      "started": "Started.",
       "stopped": "Stopped."
     },
     "error": {
@@ -122,7 +123,15 @@
       "device_in_use": "The device is in use.",
       "conflict": "The folder moved on; refresh and try again."
     },
-    "empty": "No DLNA services yet."
+    "empty": "No DLNA services yet.",
+    "start": "New DLNA service",
+    "startTitle": "New DLNA service",
+    "field": {
+      "name": "Name",
+      "friendlyName": "Friendly name",
+      "listen": "HTTP listen",
+      "allowedClients": "Allowed clients"
+    }
   },
   "terminal": {
     "title": "Web terminal",
