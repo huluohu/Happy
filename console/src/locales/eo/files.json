@@ -226,7 +226,8 @@
       "state_legacy": "Atendas migradon",
       "state_blocked": "Blokita",
       "state_saved": "Konservita",
-      "state_revoked": "Nuligita"
+      "state_revoked": "Nuligita",
+      "revokeWorkspace": "Nuligi laborspajn skribojn"
     },
     "change": {
       "port": "Porto"

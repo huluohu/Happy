@@ -226,7 +226,8 @@
       "state_legacy": "待遷",
       "state_blocked": "受阻",
       "state_saved": "已存",
-      "state_revoked": "已廢"
+      "state_revoked": "已廢",
+      "revokeWorkspace": "收其工作區之寫"
     },
     "change": {
       "port": "埠"

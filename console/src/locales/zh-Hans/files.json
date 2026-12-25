@@ -226,7 +226,8 @@
       "state_legacy": "待迁移",
       "state_blocked": "被阻塞",
       "state_saved": "已保存",
-      "state_revoked": "已撤销"
+      "state_revoked": "已撤销",
+      "revokeWorkspace": "回收工作区写入"
     },
     "change": {
       "port": "端口"

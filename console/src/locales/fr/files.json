@@ -226,7 +226,8 @@
       "state_legacy": "En attente de migration",
       "state_blocked": "Bloqué",
       "state_saved": "Enregistré",
-      "state_revoked": "Révoqué"
+      "state_revoked": "Révoqué",
+      "revokeWorkspace": "Révoquer les écritures de l'espace"
     },
     "change": {
       "port": "Port"

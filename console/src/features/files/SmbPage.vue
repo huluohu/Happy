@@ -16,7 +16,10 @@ import {
   retirePreview,
   retireReceipt,
   setupConfirm,
+  setupConfirmWorkspace,
+  setupMigrateDedicated,
   setupReview,
+  setupRevokeWorkspace,
   smbProblem,
   type SMBSetup,
   type SMBStatus,
@@ -57,7 +60,12 @@ const busy = ref(false);
 
 // ---- first setup ----------------------------------------------------------------
 
-const review = ref<{ reviewId: string; revision: number } | null>(null);
+const review = ref<{
+  reviewId: string;
+  revision: number;
+  dedicatedMigration?: boolean;
+  workspace?: { name: string; directoryId: string; writers: string[] };
+} | null>(null);
 const reviewProblem = ref("");
 
 async function startSetup(): Promise<void> {
@@ -80,10 +88,25 @@ async function applySetup(): Promise<void> {
   busy.value = true;
   reviewProblem.value = "";
   try {
-    await setupConfirm({
-      revision: current.revision,
-      reviewId: current.reviewId,
-    });
+    if (current.revision === 1 && current.dedicatedMigration) {
+      await setupMigrateDedicated(current.reviewId);
+    } else if (current.revision === 1 && current.workspace && revoking.value) {
+      await setupRevokeWorkspace(
+        current.reviewId,
+        current.workspace.directoryId,
+      );
+      revoking.value = false;
+    } else if (current.revision === 1 && current.workspace) {
+      await setupConfirmWorkspace(
+        current.reviewId,
+        current.workspace.directoryId,
+      );
+    } else {
+      await setupConfirm({
+        revision: current.revision,
+        reviewId: current.reviewId,
+      });
+    }
     review.value = null;
     notice.value = { tone: "notice", text: t("files.smb.result.applied") };
     await refresh();
@@ -97,6 +120,28 @@ async function applySetup(): Promise<void> {
 function dismissReview(): void {
   review.value = null;
   reviewProblem.value = "";
+}
+
+// Revoking a workspace's writes is its own reviewed change: ask, show, confirm.
+const revoking = ref(false);
+
+async function revokeWorkspaceWrites(): Promise<void> {
+  const workspace = setup.value?.workspace;
+  if (!workspace || busy.value) return;
+  revoking.value = true;
+  reviewProblem.value = "";
+  try {
+    const asked = await setupReview(1);
+    review.value = {
+      reviewId: asked.reviewId,
+      revision: asked.revision,
+      workspace: asked.workspace,
+    };
+  } catch (e) {
+    notice.value = { tone: "error", text: t(smbProblem(e)) };
+  } finally {
+    revoking.value = false;
+  }
 }
 
 // ---- retirement / data-freeze ------------------------------------------------------
@@ -240,6 +285,18 @@ async function applyPending(): Promise<void> {
         >
           <AppButton variant="primary" :loading="busy" @click="startSetup">
             {{ t("files.smb.setup.start") }}
+          </AppButton>
+        </div>
+        <div
+          v-if="setup.state === 'saved' && setup.workspace"
+          class="flex flex-wrap justify-end gap-x-4"
+        >
+          <AppButton
+            variant="danger"
+            :loading="busy"
+            @click="revokeWorkspaceWrites"
+          >
+            {{ t("files.smb.setup.revokeWorkspace") }}
           </AppButton>
         </div>
       </div>

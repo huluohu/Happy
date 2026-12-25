@@ -129,6 +129,9 @@ export interface SMBReview {
   reviewId: string;
   port: number;
   expires: string;
+  /** A legacy state proposes the dedicated-workspace migration. */
+  dedicatedMigration?: boolean;
+  workspace?: { name: string; directoryId: string; writers: string[] };
 }
 
 export function setupReview(revision: number): Promise<SMBReview> {
@@ -145,13 +148,75 @@ export function setupReview(revision: number): Promise<SMBReview> {
       throw new Error("smb_invalid");
     }
     const v = value as Record<string, unknown>;
+    const workspace = v.workspace;
     return {
       revision: v.revision as number,
       reviewId: v.reviewId as string,
       port: isCount(v.port) ? v.port : 0,
       expires: isText(v.expires) ? v.expires : "",
+      dedicatedMigration: v.dedicatedMigration === true,
+      workspace:
+        typeof workspace === "object" && workspace !== null
+          ? {
+              name: (workspace as Record<string, string>).name ?? "",
+              directoryId:
+                (workspace as Record<string, string>).directoryId ?? "",
+              writers: Array.isArray(
+                (workspace as Record<string, unknown>).writers,
+              )
+                ? ((workspace as Record<string, unknown>).writers as string[])
+                : [],
+            }
+          : undefined,
     };
   });
+}
+
+/** Commits the dedicated-workspace migration a legacy review proposed. */
+export function setupMigrateDedicated(
+  reviewId: string,
+): Promise<SMBSetup> {
+  return request<unknown>("/api/smb-local/setup/confirm", {
+    method: "POST",
+    body: {
+      revision: 1,
+      reviewId,
+      confirm: true,
+      confirmDedicatedMigration: true,
+    },
+  }).then(parseSetup);
+}
+
+/** Hands the workspace's writes back: the directory stops being shared. */
+export function setupRevokeWorkspace(
+  reviewId: string,
+  directoryId: string,
+): Promise<SMBSetup> {
+  return request<unknown>("/api/smb-local/setup/confirm", {
+    method: "POST",
+    body: {
+      revision: 1,
+      reviewId,
+      confirm: true,
+      revokeWorkspaceWrites: directoryId,
+    },
+  }).then(parseSetup);
+}
+
+/** Confirms the reviewed workspace writes stay shared. */
+export function setupConfirmWorkspace(
+  reviewId: string,
+  directoryId: string,
+): Promise<SMBSetup> {
+  return request<unknown>("/api/smb-local/setup/confirm", {
+    method: "POST",
+    body: {
+      revision: 0,
+      reviewId,
+      confirm: true,
+      confirmWorkspaceWrites: directoryId,
+    },
+  }).then(parseSetup);
 }
 
 export function setupConfirm(
@@ -275,6 +340,8 @@ export function smbProblem(error: unknown): string {
     case "smb_setup_unknown":
     case "smb_retirement_unavailable":
     case "smb_data_freeze_unavailable":
+    case "smb_stage_unavailable":
+    case "smb_setup_stage_unavailable":
       return "files.smb.error.unavailable";
     case "smb_retirement_pause_review_required":
       return "files.smb.error.pause_review";

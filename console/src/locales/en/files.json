@@ -226,7 +226,8 @@
       "state_legacy": "Awaiting migration",
       "state_blocked": "Blocked",
       "state_saved": "Saved",
-      "state_revoked": "Revoked"
+      "state_revoked": "Revoked",
+      "revokeWorkspace": "Revoke workspace writes"
     },
     "change": {
       "port": "Port"
