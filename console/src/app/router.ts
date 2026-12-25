@@ -80,6 +80,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "network.forwarding.title" },
       },
       {
+        path: "sites/certificates",
+        name: "certificates",
+        component: () => import("../features/sites/CertificatesPage.vue"),
+        meta: { title: "sites.certificates.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

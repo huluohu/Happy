@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "Certificats publics",
+    "description": "Les chaînes que vous publiez : importer, inspecter, déployer et exporter.",
+    "add": "Importer un certificat",
+    "readonly": "Vous ne pouvez que consulter ; l'import demande un administrateur.",
+    "empty": "Pas encore de certificat public.",
+    "restoreNote": "Les restaurations se font dans l'ancienne console",
+    "column": {
+      "name": "Nom",
+      "sha": "Empreinte",
+      "state": "État",
+      "enabled": "Déploiement",
+      "actions": "Actions"
+    },
+    "state": {
+      "deployed": "Déployé",
+      "stored": "Arrêté"
+    },
+    "switch": "Déployer {name}",
+    "export": "Exporter",
+    "editorTitle": "Importer un certificat",
+    "editorDescription": "Inspectez d'abord le fichier, puis validez avant d'enregistrer ; le serveur calcule l'empreinte.",
+    "field": {
+      "name": "Nom",
+      "format": "Format",
+      "file": "Fichier du certificat",
+      "hostname": "Nom d'hôte à vérifier",
+      "enabled": "Déployer dès l'enregistrement"
+    },
+    "hint": {
+      "hostname": "Facultatif ; vérifie si le certificat correspond à ce domaine."
+    },
+    "inspect": "Inspecter",
+    "problem": {
+      "name_invalid": "Le nom commence par une lettre ou un chiffre et ne garde que lettres, chiffres, tirets du bas et traits d'union, 48 caractères au plus.",
+      "file_missing": "Choisissez d'abord un fichier de certificat."
+    },
+    "error": {
+      "limit": "La chaîne est trop longue.",
+      "invalid": "Le fichier ne se laisse pas lire comme certificat.",
+      "chain": "La chaîne est incomplète ou ne se relie pas.",
+      "hostname": "Le certificat ne correspond pas au nom d'hôte donné.",
+      "unavailable": "Le service de certificats ne se laisse pas lire pour l'instant.",
+      "history_missing": "Aucun historique n'existe pour cette version.",
+      "too_large": "Le fichier est trop grand.",
+      "read_failed": "Le fichier n'a pas pu être lu ; réessayez."
+    },
+    "report": {
+      "title": "Inspection",
+      "valid": "Actuellement valide",
+      "notValid": "Actuellement non valide",
+      "chain": {
+        "incomplete": "Chaîne incomplète",
+        "linked": "Chaîne reliée",
+        "self_signed": "Auto-signé"
+      },
+      "hostname": {
+        "matched": "Le nom d'hôte correspond",
+        "mismatch": "Le nom d'hôte ne correspond pas"
+      },
+      "issuer": "Émetteur"
+    },
+    "review": {
+      "importTitle": "Enregistrer le certificat {name} ?",
+      "deployTitle": "Déployer {name} ?",
+      "stopTitle": "Arrêter {name} ?",
+      "deployBody": "Il sera publié tout de suite.",
+      "stopBody": "Il cessera d'être publié.",
+      "name": "Nom",
+      "sha": "Empreinte",
+      "enabled": "Déploiement",
+      "importBody": "Après l'enregistrement, l'interrupteur de déploiement le publie."
+    },
+    "change": {
+      "on": "Déployer",
+      "off": "Arrêter"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
+      "exported": "Le fichier PEM est exporté."
+    }
+  }
+}

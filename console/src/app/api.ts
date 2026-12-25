@@ -95,3 +95,46 @@ export async function request<T>(
     throw new ApiError(response.status, await errorCode(response));
   return (await response.json()) as T;
 }
+
+/**
+ * Fetches a non-JSON answer — a file the server names itself — with the
+ * same session and stamps a JSON call would carry.
+ */
+export async function download(
+  path: string,
+  body: unknown,
+): Promise<{ filename: string; content: string }> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        ...(stamps === null
+          ? undefined
+          : {
+              "X-Happy-Session": stamps.session,
+              "X-Happy-Owner": stamps.owner,
+            }),
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    throw error instanceof DOMException && error.name === "AbortError"
+      ? error
+      : new ApiError(0, "network_error");
+  }
+  if (response.status === 401) {
+    sessionEnded?.();
+    throw new ApiError(401, "unauthorized");
+  }
+  if (!response.ok)
+    throw new ApiError(response.status, await errorCode(response));
+  const filename =
+    /filename="([^"]+)"/.exec(
+      response.headers.get("Content-Disposition") ?? "",
+    )?.[1] ?? "";
+  return { filename, content: await response.text() };
+}

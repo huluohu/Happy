@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "公開之證",
+    "description": "对外之證鏈：納之、驗之、布之、出之。",
+    "add": "納證",
+    "readonly": "惟得觀之；納之須管理之員。",
+    "empty": "未有公開之證。",
+    "restoreNote": "復之於舊版之臺",
+    "column": {
+      "name": "名",
+      "sha": "紋",
+      "state": "況",
+      "enabled": "布",
+      "actions": "行"
+    },
+    "state": {
+      "deployed": "已布",
+      "stored": "已止"
+    },
+    "switch": "布 {name}",
+    "export": "出之",
+    "editorTitle": "納證",
+    "editorDescription": "先驗其文，復核而存；紋由伺服器算之。",
+    "field": {
+      "name": "名",
+      "format": "式",
+      "file": "證之文",
+      "hostname": "驗用之機名",
+      "enabled": "存而即布"
+    },
+    "hint": {
+      "hostname": "可省；驗其證合此域否。"
+    },
+    "inspect": "驗之",
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，惟用字母、數字、底線與連號，至長四十八字。",
+      "file_missing": "先擇證之文。"
+    },
+    "error": {
+      "limit": "證鏈太長。",
+      "invalid": "證文不可讀。",
+      "chain": "證鏈不全或未相連。",
+      "hostname": "證與所給機名不合。",
+      "unavailable": "證之服暫不可得。",
+      "history_missing": "此版無史可復。",
+      "too_large": "文太大。",
+      "read_failed": "文讀之不成，復試之。"
+    },
+    "report": {
+      "title": "驗之所得",
+      "valid": "今有效",
+      "notValid": "今無效",
+      "chain": {
+        "incomplete": "鏈不全",
+        "linked": "鏈全",
+        "self_signed": "自簽"
+      },
+      "hostname": {
+        "matched": "機名相合",
+        "mismatch": "機名不合"
+      },
+      "issuer": "簽者"
+    },
+    "review": {
+      "importTitle": "存證 {name} 乎？",
+      "deployTitle": "布 {name} 乎？",
+      "stopTitle": "止 {name} 乎？",
+      "importBody": "存後依布之開關對外。",
+      "deployBody": "將即對外。",
+      "stopBody": "將止對外。",
+      "name": "名",
+      "sha": "紋",
+      "enabled": "布"
+    },
+    "change": {
+      "on": "布",
+      "off": "止"
+    },
+    "result": {
+      "applied": "已行。",
+      "unknown": "果未知：復閱其況。",
+      "exported": "已出 PEM 之文。"
+    }
+  }
+}

@@ -35,7 +35,11 @@ export const navigation: NavGroup[] = [
     icon: "appWindow",
     entries: [
       { key: "web", icon: "globe" },
-      { key: "certificates", icon: "shieldCheck" },
+      {
+        key: "certificates",
+        icon: "shieldCheck",
+        to: { name: "certificates" },
+      },
       { key: "waf", icon: "blocks" },
       { key: "grpc", icon: "arrowLeftRight" },
     ],

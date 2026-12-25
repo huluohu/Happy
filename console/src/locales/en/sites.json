@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "Public certificates",
+    "description": "The chains you publish: import, inspect, deploy and export.",
+    "add": "Import certificate",
+    "readonly": "You can only look; importing takes an administrator.",
+    "empty": "No public certificates yet.",
+    "restoreNote": "Restores happen in the legacy console",
+    "column": {
+      "name": "Name",
+      "sha": "Fingerprint",
+      "state": "State",
+      "enabled": "Deployment",
+      "actions": "Actions"
+    },
+    "state": {
+      "deployed": "Deployed",
+      "stored": "Stopped"
+    },
+    "switch": "Deploy {name}",
+    "export": "Export",
+    "editorTitle": "Import certificate",
+    "editorDescription": "Inspect the file first, then review before saving; the server computes the fingerprint.",
+    "field": {
+      "name": "Name",
+      "format": "Format",
+      "file": "Certificate file",
+      "hostname": "Hostname to check",
+      "enabled": "Deploy right after saving"
+    },
+    "hint": {
+      "hostname": "Optional; checks whether the certificate matches this domain."
+    },
+    "inspect": "Inspect",
+    "problem": {
+      "name_invalid": "The name starts with a letter or digit and keeps to letters, digits, underscores and hyphens, 48 characters at most.",
+      "file_missing": "Choose a certificate file first."
+    },
+    "error": {
+      "limit": "The chain is too long.",
+      "invalid": "The file cannot be read as a certificate.",
+      "chain": "The chain is incomplete or does not link.",
+      "hostname": "The certificate does not match the hostname given.",
+      "unavailable": "The certificate service cannot be read right now.",
+      "history_missing": "No history exists for that version.",
+      "too_large": "The file is too large.",
+      "read_failed": "The file could not be read; try again."
+    },
+    "report": {
+      "title": "Inspection",
+      "valid": "Currently valid",
+      "notValid": "Currently not valid",
+      "chain": {
+        "incomplete": "Chain incomplete",
+        "linked": "Chain linked",
+        "self_signed": "Self-signed"
+      },
+      "hostname": {
+        "matched": "Hostname matches",
+        "mismatch": "Hostname does not match"
+      },
+      "issuer": "Issuer"
+    },
+    "review": {
+      "importTitle": "Save certificate {name}?",
+      "deployTitle": "Deploy {name}?",
+      "stopTitle": "Stop {name}?",
+      "importBody": "After saving, the deployment switch below publishes it.",
+      "deployBody": "It will be published right away.",
+      "stopBody": "It will stop being published.",
+      "name": "Name",
+      "sha": "Fingerprint",
+      "enabled": "Deployment"
+    },
+    "change": {
+      "on": "Deploy",
+      "off": "Stop"
+    },
+    "result": {
+      "applied": "Applied.",
+      "unknown": "The outcome is unknown; refresh and check the real state.",
+      "exported": "The PEM file is exported."
+    }
+  }
+}

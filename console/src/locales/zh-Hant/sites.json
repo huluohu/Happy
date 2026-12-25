@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "公開憑證",
+    "description": "對外發布的憑證鏈：匯入、核驗、部署與匯出。",
+    "add": "匯入憑證",
+    "readonly": "你只能查看憑證；匯入需要管理員。",
+    "empty": "還沒有公開憑證。",
+    "restoreNote": "恢復在舊版控制台進行",
+    "column": {
+      "name": "名稱",
+      "sha": "指紋",
+      "state": "狀態",
+      "enabled": "部署",
+      "actions": "操作"
+    },
+    "state": {
+      "deployed": "已部署",
+      "stored": "已停用"
+    },
+    "switch": "部署 {name}",
+    "export": "匯出",
+    "editorTitle": "匯入憑證",
+    "editorDescription": "先核驗檔案內容，再複核儲存；指紋由伺服器計算。",
+    "field": {
+      "name": "名稱",
+      "format": "格式",
+      "file": "憑證檔案",
+      "hostname": "核驗用主機名",
+      "enabled": "儲存後立即部署"
+    },
+    "hint": {
+      "hostname": "選填；核對憑證是否匹配這個網域。"
+    },
+    "inspect": "核驗",
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線和連字號，最長 48 個字元。",
+      "file_missing": "請先選擇憑證檔案。"
+    },
+    "error": {
+      "limit": "憑證鏈太長。",
+      "invalid": "憑證檔案無法解讀。",
+      "chain": "憑證鏈不完整或沒有連起來。",
+      "hostname": "憑證與所給主機名不匹配。",
+      "unavailable": "憑證服務暫時讀不到。",
+      "history_missing": "沒有這個版本的歷史可恢復。",
+      "too_large": "檔案太大。",
+      "read_failed": "檔案讀取失敗，請重試。"
+    },
+    "report": {
+      "title": "核驗結果",
+      "valid": "當前有效",
+      "notValid": "當前無效",
+      "chain": {
+        "incomplete": "鏈不完整",
+        "linked": "鏈完整",
+        "self_signed": "自簽"
+      },
+      "hostname": {
+        "matched": "主機名匹配",
+        "mismatch": "主機名不匹配"
+      },
+      "issuer": "簽發者"
+    },
+    "review": {
+      "importTitle": "儲存憑證 {name}？",
+      "deployTitle": "部署 {name}？",
+      "stopTitle": "停用 {name}？",
+      "importBody": "儲存後按下面的部署開關對外發布。",
+      "deployBody": "將立即對外發布。",
+      "stopBody": "將停止對外發布。",
+      "name": "名稱",
+      "sha": "指紋",
+      "enabled": "部署"
+    },
+    "change": {
+      "on": "部署",
+      "off": "停用"
+    },
+    "result": {
+      "applied": "已應用。",
+      "unknown": "結果未知：請重新整理後確認實際狀態。",
+      "exported": "已匯出 PEM 檔案。"
+    }
+  }
+}

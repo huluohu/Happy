@@ -18,9 +18,23 @@
 
 ## Tasks
 
+**接口梳理结论（2026-12-24/25，代理核对 `internal/server` + `web/src`）**：
+- 服务增改全部走通用 `/api/preview`→`/api/execute`→`/api/cancel`（Plan/Job 形状与第二期一致）；`/api/services` 已带 `httpDiagnostics`（code/status/at/requests/responses/rejected/failures/backendPool/backendDNS），诊断码清单见 `web/src/service-http-model.ts` 的 `diagnosticMessage`。
+- HTTP spec 字段全集与跨字段规则（action=proxy|redirect|text、static 独立 kind、CORS/响应头/传输预算/后端池与 DNS/明文策略/业务认证/网络 ACL）记录在代理报告；校验镜像 `internal/core` 的 validate 家族。
+- 业务认证走独立三段：`http/auth/stage`（users 1..8）→ `http/auth/preview {spec, stageId}` → 通用执行。
+- WAF 六端点：`GET http/waf?service=`、`stage`（2 分钟）→ `preview`（启用要 stageId；停用不要；回滚要 rollbackRevision）→ `execute`/`cancel`/`receipt`；策略 ≤64 规则（变量×阶段矩阵）+ ≤8 豁免 + 五项预算；每服务一个绑定、全局 ≤16。
+- gRPC：spec 仅 `name,kind,listen,target,enabled,grpc,frontendProtocol,httpHost`；`grpc.version` 两态（loopback-h2-v1 / private-upstream-h2-v1）、路由 0..8、PEM 预算 32 KiB；`POST /api/grpc/upstream-health` 探活（owner+双戳）。
+- 证书：`inspect`（pem|der + 可选 hostname → CertificateReport）、`read`（存量清单读回）、`preview {name, pem|der, enabled}`（服务端算 SHA-256）、`export`（非 JSON：PEM 附件下载，需双戳）、`restore-preview`（需历史快照）。
+- 前端 TLS（`/api/http/tls*` 一族：材料、设备门、文件源、手动保管、配对续期、托管收发）是独立子系统，本期**保留在旧控制台**；Web 服务页对 `frontendProtocol:"https"` 原样保留并标注（第二期私网表单的先例）。
+
 ### Task 1: 公开证书页
 
-`/network` 之外的「网站 → 公开证书」。接口（待核对）：`GET /api/certificates/read`（清单）、`POST /api/certificates/inspect`、`restore-preview`/`export`。清单列主体、到期、签发者；详情看证书；恢复与导出走复核。
+`/sites/certificates`（路由名 `certificates`）。清单（certificate 类服务：名称、启用、SHA-256、导出、启用开关）；导入对话框（格式 pem/der、文件选择、可选主机名）→ `inspect` 报告展示 → `preview {name, pem|der, enabled}` → 复核 → 执行；导出走非 JSON 下载（fetch + 双戳，读 `Content-Disposition` 文件名）。**恢复（restore）需要历史快照数据，第一期不做**——页面对存量服务显示说明，恢复仍在旧控制台（保留并标注）。
+
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/sites/certificates/model.ts`：清单取 `/api/services` 里 `kind=="certificate"` 的服务（spec 即 `{kind,name,enabled,certificatePEM,certificateSHA256}`，无 listen/target）；`inspect` 报告逐字段严格解析（链内每张证书的 subject/issuer/serial/SAN/算法/有效期/timeStatus、hostnameStatus、chainStatus、renewalWindow）；`preview` 走 `/api/certificates/preview {name, pem|der, enabled}`（服务端算 SHA-256），返回 ServicePlan 后走通用执行。`api.ts` 新增 `download()`：非 JSON 应答按原样带回并解析 `Content-Disposition` 文件名，同样携带会话双戳。
+- 页面：清单表（名称、指纹前 12 位+尾 4 位、部署状态、启停开关、导出）；导入对话框先「核验」（inspect 报告内嵌展示：有效横幅、链状态、可选主机名匹配、每张证书一行）再「保存」进复核；复核标题按动作分键（导入=保存证书、开关=部署/停用）；启停走通用 preview→复核→execute。文件读取 pem 为文本、der 转 base64，512 KiB 上限先行于服务端。
+- 验证：模型 6 测（清单过滤、报告严格解析、inspect/preview 请求体、导出文件名、拒绝码映射）+ 页面 5 测（清单与指纹缩短、经复核停用、无材料先行拒绝、核验→保存→复核→执行、只读成员）；happy-dom 的 File 注入走 `Object.defineProperty(files)` + change 事件。真浏览器核对随后（Task 5 一并跑在真容器上）。
 
 ### Task 2: Web 服务页
 

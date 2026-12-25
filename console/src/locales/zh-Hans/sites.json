@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "公开证书",
+    "description": "对外发布的证书链：导入、核验、部署与导出。",
+    "add": "导入证书",
+    "readonly": "你只能查看证书；导入需要管理员。",
+    "empty": "还没有公开证书。",
+    "restoreNote": "恢复在旧版控制台进行",
+    "column": {
+      "name": "名称",
+      "sha": "指纹",
+      "state": "状态",
+      "enabled": "部署",
+      "actions": "操作"
+    },
+    "state": {
+      "deployed": "已部署",
+      "stored": "已停用"
+    },
+    "switch": "部署 {name}",
+    "export": "导出",
+    "editorTitle": "导入证书",
+    "editorDescription": "先核验文件内容，再复核保存；指纹由服务器计算。",
+    "field": {
+      "name": "名称",
+      "format": "格式",
+      "file": "证书文件",
+      "hostname": "核验用主机名",
+      "enabled": "保存后立即部署"
+    },
+    "hint": {
+      "hostname": "选填；核对证书是否匹配这个域名。"
+    },
+    "inspect": "核验",
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "file_missing": "请先选择证书文件。"
+    },
+    "error": {
+      "limit": "证书链太长。",
+      "invalid": "证书文件无法解读。",
+      "chain": "证书链不完整或没有连起来。",
+      "hostname": "证书与所给主机名不匹配。",
+      "unavailable": "证书服务暂时读不到。",
+      "history_missing": "没有这个版本的历史可恢复。",
+      "too_large": "文件太大。",
+      "read_failed": "文件读取失败，请重试。"
+    },
+    "report": {
+      "title": "核验结果",
+      "valid": "当前有效",
+      "notValid": "当前无效",
+      "chain": {
+        "incomplete": "链不完整",
+        "linked": "链完整",
+        "self_signed": "自签"
+      },
+      "hostname": {
+        "matched": "主机名匹配",
+        "mismatch": "主机名不匹配"
+      },
+      "issuer": "签发者"
+    },
+    "review": {
+      "importTitle": "保存证书 {name}？",
+      "deployTitle": "部署 {name}？",
+      "stopTitle": "停用 {name}？",
+      "importBody": "保存后按下面的部署开关对外发布。",
+      "deployBody": "将立即对外发布。",
+      "stopBody": "将停止对外发布。",
+      "name": "名称",
+      "sha": "指纹",
+      "enabled": "部署"
+    },
+    "change": {
+      "on": "部署",
+      "off": "停用"
+    },
+    "result": {
+      "applied": "已应用。",
+      "unknown": "结果未知：请刷新后确认实际状态。",
+      "exported": "已导出 PEM 文件。"
+    }
+  }
+}

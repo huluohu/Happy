@@ -1,0 +1,85 @@
+{
+  "certificates": {
+    "title": "Publikaj atestoj",
+    "description": "La ĉenoj, kiujn vi publikigas: enportigi, inspekti, disponigi kaj eksporti.",
+    "add": "Enportigi ateston",
+    "readonly": "Vi nur povas rigardi; enportigo bezonas administranton.",
+    "empty": "Ankoraŭ ne publikaj atestoj.",
+    "restoreNote": "Restaŭroj okazas en la malnova konsolo",
+    "column": {
+      "name": "Nomo",
+      "sha": "Fingropremo",
+      "state": "Stato",
+      "enabled": "Disponigo",
+      "actions": "Agoj"
+    },
+    "state": {
+      "deployed": "Disponigita",
+      "stored": "Haltigita"
+    },
+    "switch": "Disponigi {name}",
+    "export": "Eksporti",
+    "editorTitle": "Enportigi ateston",
+    "editorDescription": "Unue inspektu la dosieron, tiam kontrolu antaŭ konservo; la servilo kalkulas la fingropremon.",
+    "field": {
+      "name": "Nomo",
+      "format": "Formato",
+      "file": "Atestodosiero",
+      "hostname": "Kontrolota gastigantnomo",
+      "enabled": "Disponigi tuj post konservo"
+    },
+    "hint": {
+      "hostname": "Malnepra; kontrolas ĉu la atesto kongruas kun ĉi tiu domajno."
+    },
+    "inspect": "Inspekti",
+    "problem": {
+      "name_invalid": "La nomo komenciĝas per litero aŭ cifero kaj uzas nur literojn, ciferojn, substrekojn kaj streketojn, ĝis 48 signoj.",
+      "file_missing": "Unue elektu atestodosieron."
+    },
+    "error": {
+      "limit": "La ĉeno estas tro longa.",
+      "invalid": "La dosiero ne legeblas kiel atesto.",
+      "chain": "La ĉeno estas nekompleta aŭ ne interligiĝas.",
+      "hostname": "La atesto ne kongruas kun la donita gastigantnomo.",
+      "unavailable": "La atestoservo nuntempe ne legeblas.",
+      "history_missing": "Neniu historio ekzistas por tiu versio.",
+      "too_large": "La dosiero estas tro granda.",
+      "read_failed": "La dosiero ne legeblis; reprovu."
+    },
+    "report": {
+      "title": "Inspekto",
+      "valid": "Nuntempe valida",
+      "notValid": "Nuntempe ne valida",
+      "chain": {
+        "incomplete": "Ĉeno nekompleta",
+        "linked": "Ĉeno interligita",
+        "self_signed": "Memsubskribita"
+      },
+      "hostname": {
+        "matched": "La gastigantnomo kongruas",
+        "mismatch": "La gastigantnomo ne kongruas"
+      },
+      "issuer": "Eldoninto"
+    },
+    "review": {
+      "importTitle": "Konservi la ateston {name}?",
+      "deployTitle": "Disponigi {name}?",
+      "stopTitle": "Haltigi {name}?",
+      "importBody": "Post konservo, la disponiga ŝalto publikigas ĝin.",
+      "deployBody": "Ĝi publikigos tuj.",
+      "stopBody": "Ĝi ĉesos publiki.",
+      "name": "Nomo",
+      "sha": "Fingropremo",
+      "enabled": "Disponigo"
+    },
+    "change": {
+      "on": "Disponigi",
+      "off": "Haltigi"
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton.",
+      "exported": "La PEM-dosiero estas eksportita."
+    }
+  }
+}
