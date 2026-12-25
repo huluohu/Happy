@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, executionKey, request } from "../../../app/api";
 
 /** MCP grants: what the instance issues to MCP clients, revoked and retired. */
 
@@ -70,6 +70,81 @@ export function retireMCP(version: number): Promise<unknown> {
   });
 }
 
+export interface MCPGrantPlan {
+  id: string;
+  names: string[];
+  ttlSeconds: number;
+  grantExpires: string;
+}
+
+/** Asks what one authorization would expose, and for how long. */
+export function previewGrant(input: {
+  version: number;
+  names: string[];
+  ttlSeconds: number;
+}): Promise<MCPGrantPlan> {
+  return request<unknown>("/api/mcp/grants/preview", {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !isText((value as Record<string, unknown>).id)
+    ) {
+      throw new Error("mcp_invalid");
+    }
+    const v = value as Record<string, unknown>;
+    return {
+      id: v.id as string,
+      names: Array.isArray(v.names) ? (v.names as string[]) : [],
+      ttlSeconds: isCount(v.ttlSeconds) ? v.ttlSeconds : 0,
+      grantExpires: isText(v.grantExpires) ? v.grantExpires : "",
+    };
+  });
+}
+
+export interface MCPCredential {
+  version: number;
+  endpoint: string;
+  token: string;
+}
+
+export interface MCPGrantOutcome {
+  grantId: string;
+  credential: MCPCredential | null;
+}
+
+/** Publishes the reviewed authorization; the token is shown exactly once. */
+export function executeGrant(planId: string): Promise<MCPGrantOutcome> {
+  return request<unknown>("/api/mcp/grants/execute", {
+    method: "POST",
+    body: { planId, key: executionKey(), confirm: true },
+  }).then((value) => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      typeof (value as Record<string, unknown>).receipt !== "object"
+    ) {
+      throw new Error("mcp_invalid");
+    }
+    const v = value as Record<string, unknown>;
+    const receipt = v.receipt as Record<string, unknown>;
+    const credential = v.credential as Record<string, unknown> | null;
+    return {
+      grantId: isText(receipt.grantId) ? receipt.grantId : "",
+      credential:
+        credential && isText(credential.endpoint) && isText(credential.token)
+          ? {
+              version: typeof credential.version === "number" ? credential.version : 1,
+              endpoint: credential.endpoint,
+              token: credential.token,
+            }
+          : null,
+    };
+  });
+}
+
 export function mcpProblem(error: unknown): string {
   if (!(error instanceof ApiError)) return "common.error.generic";
   switch (error.code) {
@@ -88,6 +163,8 @@ export function mcpProblem(error: unknown): string {
       return "automation.mcp.error.invalidated";
     case "config_conflict":
       return "services.error.plan_expired";
+    case "mcp_unavailable":
+      return "automation.mcp.error.unavailable";
   }
   return "common.error.generic";
 }

@@ -78,7 +78,8 @@
       "actions": "操作"
     },
     "result": {
-      "revoked": "已撤销。"
+      "revoked": "已撤销。",
+      "issued": "已签发。"
     },
     "reason": {
       "mcp_native_local_required": "需要原生本地安装。",
@@ -89,8 +90,26 @@
       "scope_denied": "MCP 的授权范围不够。",
       "not_found": "授权不在了。",
       "capacity": "授权数量已达上限。",
-      "invalidated": "授权已失效。"
-    }
+      "invalidated": "授权已失效。",
+      "unavailable": "MCP 服务暂不可用。",
+      "picked": "至少选择一个服务。"
+    },
+    "issue": "签发授权",
+    "issueTitle": "签发 MCP 授权",
+    "issueBody": "确认后按收据生效；凭据只显示一次。",
+    "field": {
+      "services": "可读服务",
+      "ttl": "有效期"
+    },
+    "hint": {
+      "services": "勾选授权客户端读取的服务，最多 32 个。"
+    },
+    "ttlMinutes": "{count} 分钟",
+    "endpoint": "端点",
+    "credentialTitle": "MCP 凭据",
+    "credentialOnce": "令牌只显示这一次：立即复制到 MCP 客户端配置。",
+    "copy": "复制凭据",
+    "copied": "已复制"
   },
   "ai": {
     "title": "AI 助手",

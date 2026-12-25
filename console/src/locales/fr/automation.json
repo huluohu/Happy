@@ -78,7 +78,8 @@
       "actions": "Actions"
     },
     "result": {
-      "revoked": "Révoquée."
+      "revoked": "Révoquée.",
+      "issued": "Émis."
     },
     "reason": {
       "mcp_native_local_required": "Une installation locale native est requise.",
@@ -89,8 +90,26 @@
       "scope_denied": "La portée MCP n'est pas suffisante.",
       "not_found": "L'autorisation a disparu.",
       "capacity": "La limite d'autorisations est atteinte.",
-      "invalidated": "L'autorisation est invalidée."
-    }
+      "invalidated": "L'autorisation est invalidée.",
+      "unavailable": "Le service MCP est indisponible pour le moment.",
+      "picked": "Choisissez au moins un service."
+    },
+    "issue": "Émettre une autorisation",
+    "issueTitle": "Émettre une autorisation MCP",
+    "issueBody": "Confirmé, elle prend effet par reçu ; le justificatif ne s'affiche qu'une fois.",
+    "field": {
+      "services": "Services lisibles",
+      "ttl": "Valable"
+    },
+    "hint": {
+      "services": "Choisissez les services que le client peut lire, 32 au plus."
+    },
+    "ttlMinutes": "{count} minutes",
+    "endpoint": "Point d'accès",
+    "credentialTitle": "Justificatif MCP",
+    "credentialOnce": "Le jeton ne s'affiche qu'une fois : copiez-le dans le client MCP maintenant.",
+    "copy": "Copier le justificatif",
+    "copied": "Copié"
   },
   "ai": {
     "title": "Assistant IA",

@@ -78,7 +78,8 @@
       "actions": "Agoj"
     },
     "result": {
-      "revoked": "Nuligita."
+      "revoked": "Nuligita.",
+      "issued": "Eldonita."
     },
     "reason": {
       "mcp_native_local_required": "Nativa loka instaligo bezonatas.",
@@ -89,8 +90,26 @@
       "scope_denied": "La MCP-kampo ne sufiĉas.",
       "not_found": "La permeso malaperis.",
       "capacity": "La permesa limo atingiĝis.",
-      "invalidated": "La permeso malvalidiĝis."
-    }
+      "invalidated": "La permeso malvalidiĝis.",
+      "unavailable": "La MCP-servo ne disponeblas nun.",
+      "picked": "Elektu almenaŭ unu servon."
+    },
+    "issue": "Eldoni rajtigon",
+    "issueTitle": "Eldoni MCP-rajtigon",
+    "issueBody": "Konfirmita, ĝi efektiviĝas per ricevilo; la kredencialejo montriĝas nur unu foje.",
+    "field": {
+      "services": "Legeblaj servoj",
+      "ttl": "Valida por"
+    },
+    "hint": {
+      "services": "Elektu la servojn kiujn la kliento rajtas legi, maksimume 32."
+    },
+    "ttlMinutes": "{count} minutoj",
+    "endpoint": "Finpunkto",
+    "credentialTitle": "MCP-kredencialo",
+    "credentialOnce": "La ĵetono montriĝas nur unu foje: kopiu ĝin nun en la MCP-klienton.",
+    "copy": "Kopii la kredencialon",
+    "copied": "Kopiita"
   },
   "ai": {
     "title": "AI-asistanto",

@@ -78,7 +78,8 @@
       "actions": "操作"
     },
     "result": {
-      "revoked": "已撤銷。"
+      "revoked": "已撤銷。",
+      "issued": "已簽發。"
     },
     "reason": {
       "mcp_native_local_required": "需要原生本地安裝。",
@@ -89,8 +90,26 @@
       "scope_denied": "MCP 的授權範圍不夠。",
       "not_found": "授權不在了。",
       "capacity": "授權數量已達上限。",
-      "invalidated": "授權已失效。"
-    }
+      "invalidated": "授權已失效。",
+      "unavailable": "MCP 服務暫不可用。",
+      "picked": "至少選擇一個服務。"
+    },
+    "issue": "簽發授權",
+    "issueTitle": "簽發 MCP 授權",
+    "issueBody": "確認後按收據生效；憑據只顯示一次。",
+    "field": {
+      "services": "可讀服務",
+      "ttl": "有效期"
+    },
+    "hint": {
+      "services": "勾選授權用戶端讀取的服務，最多 32 個。"
+    },
+    "ttlMinutes": "{count} 分鐘",
+    "endpoint": "端點",
+    "credentialTitle": "MCP 憑據",
+    "credentialOnce": "權杖只顯示這一次：立即複製到 MCP 用戶端設定。",
+    "copy": "複製憑據",
+    "copied": "已複製"
   },
   "ai": {
     "title": "AI 助手",

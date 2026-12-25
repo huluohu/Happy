@@ -78,7 +78,8 @@
       "actions": "Actions"
     },
     "result": {
-      "revoked": "Revoked."
+      "revoked": "Revoked.",
+      "issued": "Issued."
     },
     "reason": {
       "mcp_native_local_required": "A native local install is required.",
@@ -89,8 +90,26 @@
       "scope_denied": "The MCP scope is not sufficient.",
       "not_found": "The grant is gone.",
       "capacity": "The grant limit is reached.",
-      "invalidated": "The grant is invalidated."
-    }
+      "invalidated": "The grant is invalidated.",
+      "unavailable": "The MCP service is unavailable right now.",
+      "picked": "Pick at least one service."
+    },
+    "issue": "Issue authorization",
+    "issueTitle": "Issue an MCP authorization",
+    "issueBody": "Once confirmed it takes effect by receipt; the credential shows once.",
+    "field": {
+      "services": "Readable services",
+      "ttl": "Valid for"
+    },
+    "hint": {
+      "services": "Pick the services the client may read, at most 32."
+    },
+    "ttlMinutes": "{count} minutes",
+    "endpoint": "Endpoint",
+    "credentialTitle": "MCP credential",
+    "credentialOnce": "The token shows only this once: copy it into the MCP client now.",
+    "copy": "Copy credential",
+    "copied": "Copied"
   },
   "ai": {
     "title": "AI assistant",

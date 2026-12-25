@@ -78,7 +78,8 @@
       "actions": "行"
     },
     "result": {
-      "revoked": "已廢。"
+      "revoked": "已廢。",
+      "issued": "已發。"
     },
     "reason": {
       "mcp_native_local_required": "須原生本地之安。",
@@ -89,8 +90,26 @@
       "scope_denied": "MCP 之權不足。",
       "not_found": "權不在。",
       "capacity": "權數已滿。",
-      "invalidated": "權已廢。"
-    }
+      "invalidated": "權已廢。",
+      "unavailable": "MCP 之服暫不可得。",
+      "picked": "擇一服方可。"
+    },
+    "issue": "發其許",
+    "issueTitle": "發 MCP 之許",
+    "issueBody": "認後依收據而行；憑唯見一次。",
+    "field": {
+      "services": "可讀之服",
+      "ttl": "效期"
+    },
+    "hint": {
+      "services": "擇許客讀之服，至多三十二。"
+    },
+    "ttlMinutes": "{count} 分",
+    "endpoint": "端",
+    "credentialTitle": "MCP 之憑",
+    "credentialOnce": "符唯見一次：速錄於客之設。",
+    "copy": "錄其憑",
+    "copied": "已錄"
   },
   "ai": {
     "title": "AI 之佐",
