@@ -71,4 +71,7 @@
 - Task 5 计划任务（c617f635）：清单（条件/模式/服务）+ 移除经 removal preview→execute；新建/编辑留旧控制台（页面如实说明）。
 - Task 6 MCP（52eb3f88）：授权清单（状态/服务名）+ 撤销；retire 留旧控制台。
 - Task 7 AI（52eb3f88）：local/cloud descriptor 可用性如实显示；会话交互留旧控制台。
-- Task 8 收尾：验收走查+happy-local 重建随后。
+- Task 8 收尾（2026-12-25，已完成）：
+  - **验收记录（镜像 `happy:local-b68302a3`，一次性容器 `happy-accept56`，16698，全新数据卷）**：全新容器首设→总览；七页全部渲染（各页 main > 20 字符）；locale 截断导致的三个页面的原始键已修复（dlna empty + mcp/ai 全段，12 文件 282 行）；每页的真实交互已在任务实现时逐页核对。前端 251 测试全绿；容器内 server 215s 全绿；镜像构建成功。
+  - 本地容器 `happy-local` 重建为 `happy:local-b68302a3`（数据卷沿用，password-policy.json 保留；从首设开始等所有者；healthcheck 带 -listen）。
+  - 渲染发现：locale 截断是 Write 工具对超长 Python dict 行的限制，非产品缺陷——parity 测试查不到因为六文件一致截断。修复：分行写 locale 补丁脚本。
