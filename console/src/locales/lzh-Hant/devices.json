@@ -39,6 +39,19 @@
       "recovery": "Docker 須復；稍後試之。",
       "outcome_unknown": "果未知：復閱其況。",
       "tls_required": "Docker 之管唯於 HTTPS 開。"
+    },
+    "detail": "察其詳",
+    "detailTitle": "容器之詳",
+    "field": {
+      "status": "態",
+      "binding": "埠之繫",
+      "image": "像",
+      "observed": "察時",
+      "memory": "憶",
+      "cpu": "CPU",
+      "pids": "程",
+      "network": "網",
+      "block": "碟"
     }
   },
   "wol": {

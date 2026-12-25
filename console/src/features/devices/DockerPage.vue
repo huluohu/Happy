@@ -19,6 +19,10 @@ import {
   previewDocker,
   type DockerStatus,
   type DockerTarget,
+  inspectDocker,
+  statsDocker,
+  type DockerSnapshotResult,
+  type DockerStats,
 } from "./docker/model";
 
 const { t } = useI18n();
@@ -47,6 +51,54 @@ async function refresh(): Promise<void> {
 
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
 const busy = ref(false);
+
+// ---- the container's inspection and one resource sample ---------------------------
+
+const detail = ref<{
+  inspect: DockerSnapshotResult | null;
+  stats: DockerStats | null;
+} | null>(null);
+const detailBusy = ref(false);
+const detailProblem = ref("");
+
+async function openDetail(): Promise<void> {
+  if (detailBusy.value || !targetName.value) return;
+  detailBusy.value = true;
+  detailProblem.value = "";
+  detail.value = { inspect: null, stats: null };
+  try {
+    const inspect = await inspectDocker(targetName.value);
+    let stats: DockerStats | null = null;
+    if (inspect.running) {
+      try {
+        stats = await statsDocker(targetName.value);
+      } catch {
+        stats = null;
+      }
+    }
+    detail.value = { inspect, stats };
+  } catch (e) {
+    detailProblem.value = t(dockerProblem(e));
+    detail.value = null;
+  } finally {
+    detailBusy.value = false;
+  }
+}
+
+const bytes = (value: number | undefined): string => {
+  if (value === undefined) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let out = value;
+  let unit = 0;
+  while (out >= 1024 && unit < units.length - 1) {
+    out /= 1024;
+    unit++;
+  }
+  return `${out.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+};
+
+const cpuPercent = (hundredths: number | undefined): string =>
+  hundredths === undefined ? "—" : `${(hundredths / 100).toFixed(2)}%`;
 
 const targets = computed<DockerTarget[]>(
   () => status.value?.descriptor?.targets ?? [],
@@ -179,6 +231,13 @@ function dismissReview(): void {
         </AppSelect>
         <div class="flex flex-wrap justify-end gap-x-3">
           <AppButton
+            v-if="targets.length"
+            :loading="detailBusy"
+            @click="openDetail"
+          >
+            {{ t("devices.docker.detail") }}
+          </AppButton>
+          <AppButton
             v-if="!running"
             variant="primary"
             :loading="busy"
@@ -199,7 +258,56 @@ function dismissReview(): void {
       <AppEmptyState v-else>{{ t("devices.docker.empty") }}</AppEmptyState>
     </AppCard>
 
-    <AppCard v-if="status.receipts.length" :title="t('devices.docker.history')">
+    <AppCard v-if="detail" :title="t('devices.docker.detailTitle')">
+      <AppAlert v-if="detailProblem" tone="error" class="mx-5 mt-4">{{
+        detailProblem
+      }}</AppAlert>
+      <div v-else class="grid gap-1 px-5 py-4 text-[13px]">
+        <p v-if="detail.inspect">
+          <span class="text-muted">{{ t("devices.docker.field.status") }}:</span>
+          {{ detail.inspect.status }}
+          <span v-if="detail.inspect.running" class="text-muted">
+            · {{ t("devices.docker.field.binding") }}:
+            <span class="font-mono">{{ detail.inspect.binding }}</span>
+          </span>
+        </p>
+        <p v-if="detail.inspect">
+          <span class="text-muted">{{ t("devices.docker.field.image") }}:</span>
+          <span class="font-mono text-xs">{{ detail.inspect.imageId }}</span>
+        </p>
+        <p v-if="detail.inspect">
+          <span class="text-muted">{{ t("devices.docker.field.observed") }}:</span>
+          {{ detail.inspect.observedAt?.slice(0, 19).replace("T", " ") }}
+        </p>
+        <template v-if="detail.stats">
+          <p>
+            <span class="text-muted">{{ t("devices.docker.field.memory") }}:</span>
+            {{ bytes(detail.stats.memoryUsageBytes) }}
+            <span v-if="detail.stats.memoryLimitBytes" class="text-muted">
+              / {{ bytes(detail.stats.memoryLimitBytes) }}</span
+            >
+            · {{ t("devices.docker.field.cpu") }}:
+            {{ cpuPercent(detail.stats.cpuPercentHundredths) }}
+            · {{ t("devices.docker.field.pids") }}:
+            {{ detail.stats.pids ?? "—" }}
+          </p>
+          <p>
+            <span class="text-muted">{{ t("devices.docker.field.network") }}:</span>
+            ↑ {{ bytes(detail.stats.networkTxBytes) }} · ↓
+            {{ bytes(detail.stats.networkRxBytes) }}
+            <span class="text-muted">
+              · {{ t("devices.docker.field.block") }}:
+              {{ bytes(detail.stats.blockReadBytes) }}</span
+            >
+          </p>
+        </template>
+      </div>
+    </AppCard>
+
+    <AppCard
+      v-if="status.receipts.length"
+      :title="t('devices.docker.history')"
+    >
       <ul class="grid gap-1 px-5 py-4 text-[13px]">
         <li
           v-for="(entry, index) in status.receipts"

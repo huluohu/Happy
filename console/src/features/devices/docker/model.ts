@@ -182,6 +182,48 @@ export function inspectDocker(target: string): Promise<DockerSnapshotResult> {
   });
 }
 
+export interface DockerStats {
+  target: string;
+  containerId: string;
+  stateSHA256: string;
+  healthStatus?: string;
+  sampledAt: string;
+  memoryUsageBytes?: number;
+  memoryLimitBytes?: number;
+  pids?: number;
+  cpuPercentHundredths?: number;
+  networkRxBytes?: number;
+  networkTxBytes?: number;
+  blockReadBytes?: number;
+}
+
+/** One resource sample of a running container. */
+export function statsDocker(target: string): Promise<DockerStats> {
+  return request<unknown>("/api/docker/stats", {
+    method: "POST",
+    body: { target },
+  }).then((value) => {
+    const v = (value ?? {}) as Record<string, unknown>;
+    if (!isText(v.target)) throw new Error("docker_invalid");
+    const num = (k: string) =>
+      isCount(v[k]) ? (v[k] as number) : undefined;
+    return {
+      target: v.target as string,
+      containerId: isText(v.containerId) ? v.containerId : "",
+      stateSHA256: isText(v.stateSHA256) ? v.stateSHA256 : "",
+      healthStatus: isText(v.healthStatus) ? v.healthStatus : undefined,
+      sampledAt: isText(v.sampledAt) ? v.sampledAt : "",
+      memoryUsageBytes: num("memoryUsageBytes"),
+      memoryLimitBytes: num("memoryLimitBytes"),
+      pids: num("pids"),
+      cpuPercentHundredths: num("cpuPercentHundredths"),
+      networkRxBytes: num("networkRxBytes"),
+      networkTxBytes: num("networkTxBytes"),
+      blockReadBytes: num("blockReadBytes"),
+    };
+  });
+}
+
 export interface DockerReview {
   id: string;
   operation: string;

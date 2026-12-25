@@ -39,6 +39,19 @@
       "recovery": "Docker 需要恢復；請稍後重試。",
       "outcome_unknown": "結果未知：請重新整理後確認實際狀態。",
       "tls_required": "Docker 管理只在 HTTPS 下開放。"
+    },
+    "detail": "查看詳情",
+    "detailTitle": "容器詳情",
+    "field": {
+      "status": "狀態",
+      "binding": "連接埠綁定",
+      "image": "映像",
+      "observed": "觀測時間",
+      "memory": "記憶體",
+      "cpu": "CPU",
+      "pids": "程序",
+      "network": "網路",
+      "block": "磁碟"
     }
   },
   "wol": {

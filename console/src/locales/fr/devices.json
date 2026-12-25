@@ -39,6 +39,19 @@
       "recovery": "Docker demande une récupération ; réessayez plus tard.",
       "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
       "tls_required": "La gestion Docker est disponible en HTTPS uniquement."
+    },
+    "detail": "Inspecter",
+    "detailTitle": "Détails du conteneur",
+    "field": {
+      "status": "État",
+      "binding": "Liaison des ports",
+      "image": "Image",
+      "observed": "Observé",
+      "memory": "Mémoire",
+      "cpu": "CPU",
+      "pids": "PIDs",
+      "network": "Réseau",
+      "block": "Disque"
     }
   },
   "wol": {

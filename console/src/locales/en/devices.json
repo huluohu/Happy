@@ -39,6 +39,19 @@
       "recovery": "Docker needs recovery; try again later.",
       "outcome_unknown": "The outcome is unknown; refresh and check the real state.",
       "tls_required": "Docker management is available over HTTPS only."
+    },
+    "detail": "Inspect",
+    "detailTitle": "Container details",
+    "field": {
+      "status": "Status",
+      "binding": "Port binding",
+      "image": "Image",
+      "observed": "Observed",
+      "memory": "Memory",
+      "cpu": "CPU",
+      "pids": "PIDs",
+      "network": "Network",
+      "block": "Disk"
     }
   },
   "wol": {

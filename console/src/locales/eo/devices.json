@@ -39,6 +39,19 @@
       "recovery": "Docker bezonas reakiron; provu poste.",
       "outcome_unknown": "La rezulto estas nekonata; refre\\u015digu kaj kontrolu la realan staton.",
       "tls_required": "Docker-administro disponeblas nur per HTTPS."
+    },
+    "detail": "Inspekti",
+    "detailTitle": "Detaloj de la ujo",
+    "field": {
+      "status": "Stato",
+      "binding": "Ligo de pordoj",
+      "image": "Bildo",
+      "observed": "Observita",
+      "memory": "Memoro",
+      "cpu": "CPU",
+      "pids": "Procesoj",
+      "network": "Reto",
+      "block": "Disko"
     }
   },
   "wol": {
