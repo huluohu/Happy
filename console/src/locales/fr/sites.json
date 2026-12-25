@@ -70,17 +70,25 @@
       "name": "Nom",
       "sha": "Empreinte",
       "enabled": "Déploiement",
-      "importBody": "Après l'enregistrement, l'interrupteur de déploiement le publie."
+      "importBody": "Après l'enregistrement, l'interrupteur de déploiement le publie.",
+      "restoreTitle": "Restaurer {name} ?",
+      "restoreBody": "Restaure le certificat de cette version ; effet par reçu."
     },
     "change": {
       "on": "Déployer",
-      "off": "Arrêter"
+      "off": "Arrêter",
+      "version": "Version"
     },
     "result": {
       "applied": "Appliqué.",
       "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
       "exported": "Le fichier PEM est exporté."
-    }
+    },
+    "history": "Historique",
+    "historyTitle": "Historique de {name}",
+    "version": "Version de configuration",
+    "restore": "Restaurer",
+    "historyEmpty": "Aucune version restaurable."
   },
   "web": {
     "title": "Services Web",

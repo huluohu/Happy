@@ -70,17 +70,25 @@
       "stopBody": "將止對外。",
       "name": "名",
       "sha": "紋",
-      "enabled": "布"
+      "enabled": "布",
+      "restoreTitle": "復 {name} 乎？",
+      "restoreBody": "復至彼本之證；認後依收據而行。"
     },
     "change": {
       "on": "布",
-      "off": "止"
+      "off": "止",
+      "version": "本"
     },
     "result": {
       "applied": "已行。",
       "unknown": "果未知：復閱其況。",
       "exported": "已出 PEM 之文。"
-    }
+    },
+    "history": "舊本",
+    "historyTitle": "{name} 之舊本",
+    "version": "設之本",
+    "restore": "復之",
+    "historyEmpty": "無可復之舊本。"
   },
   "web": {
     "title": "Web 之服",

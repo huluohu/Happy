@@ -70,17 +70,25 @@
       "stopBody": "It will stop being published.",
       "name": "Name",
       "sha": "Fingerprint",
-      "enabled": "Deployment"
+      "enabled": "Deployment",
+      "restoreTitle": "Restore {name}?",
+      "restoreBody": "Restores the certificate of that version; it takes effect by receipt."
     },
     "change": {
       "on": "Deploy",
-      "off": "Stop"
+      "off": "Stop",
+      "version": "Version"
     },
     "result": {
       "applied": "Applied.",
       "unknown": "The outcome is unknown; refresh and check the real state.",
       "exported": "The PEM file is exported."
-    }
+    },
+    "history": "History",
+    "historyTitle": "History of {name}",
+    "version": "Configuration version",
+    "restore": "Restore",
+    "historyEmpty": "No restorable versions."
   },
   "web": {
     "title": "Web services",

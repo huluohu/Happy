@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useQueryClient } from "@tanstack/vue-query";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
@@ -22,11 +22,14 @@ import ChangeReviewDialog, {
 } from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import {
+  certificateHistory,
   certificates,
   certificateProblem,
   exportCertificate,
+  fetchState,
   inspectCertificate,
   previewCertificate,
+  previewRestore,
   type CertificateEntry,
   type CertificateReport,
 } from "./certificates/model";
@@ -78,7 +81,7 @@ const busy = ref(false);
 
 const review = ref<{
   plan: ServicePlan;
-  kind: "deploy" | "stop" | "import";
+  kind: "deploy" | "stop" | "import" | "restore";
   name: string;
   changes: Change[];
 } | null>(null);
@@ -133,6 +136,46 @@ async function applyReview(): Promise<void> {
     await refresh();
   } catch (e) {
     reviewProblem.value = t(certificateProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+// ---- the snapshot history of one certificate ------------------------------------
+
+const historyQuery = useQuery({
+  queryKey: ["certificate-history"],
+  queryFn: fetchState,
+  refetchInterval: 60_000,
+  enabled: writable,
+});
+const historyOpen = ref<string | null>(null);
+const historyEntries = computed(() => {
+  const state = historyQuery.data.value;
+  if (!state || !historyOpen.value) return [];
+  return certificateHistory(state, historyOpen.value);
+});
+
+async function restoreVersion(entry: CertificateEntry, version: number): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  notice.value = null;
+  try {
+    const plan = await previewRestore(entry.name, version);
+    review.value = {
+      plan,
+      kind: "restore",
+      name: entry.name,
+      changes: [
+        {
+          field: "version",
+          before: String(data.value?.version ?? ""),
+          after: String(version),
+        },
+      ],
+    };
+  } catch (e) {
+    notice.value = { tone: "error", text: t(certificateProblem(e)) };
   } finally {
     busy.value = false;
   }
@@ -374,6 +417,14 @@ const reviewValues = computed<Record<string, string>>(() => ({
           />
         </template>
         <template #cell-actions="{ row }">
+          <button
+            type="button"
+            class="linkbtn"
+            :disabled="busy"
+            @click="historyOpen = row.name"
+          >
+            {{ t("sites.certificates.history") }}
+          </button>
           <button type="button" class="linkbtn" @click="exportEntry(row)">
             {{ t("sites.certificates.export") }}
           </button>
@@ -546,6 +597,41 @@ const reviewValues = computed<Record<string, string>>(() => ({
     </AppDialog>
 
     <!-- the one step before material is stored or deployed -->
+    <!-- the certificate's snapshot history -->
+    <AppDialog
+      v-if="historyOpen"
+      :open="historyOpen !== null"
+      :title="t('sites.certificates.historyTitle', { name: historyOpen })"
+      :close="t('common.close')"
+      size="md"
+      @update:open="!$event && (historyOpen = null)"
+    >
+      <ul v-if="historyEntries.length" class="grid">
+        <li
+          v-for="h in historyEntries"
+          :key="h.version"
+          class="flex items-center gap-3 border-b border-hair px-1 py-2 text-[13px] last:border-b-0"
+        >
+          <span class="tnum">{{ t("sites.certificates.version") }} {{ h.version }}</span>
+          <span class="flex-1" />
+          <AppButton
+            :disabled="busy"
+            @click="
+              restoreVersion(
+                rows.find((e) => e.name === historyOpen)!,
+                h.version,
+              )
+            "
+          >
+            {{ t("sites.certificates.restore") }}
+          </AppButton>
+        </li>
+      </ul>
+      <p v-else class="text-[13px] text-muted">
+        {{ t("sites.certificates.historyEmpty") }}
+      </p>
+    </AppDialog>
+
     <ChangeReviewDialog
       :open="review !== null"
       :title="
@@ -570,6 +656,22 @@ const reviewValues = computed<Record<string, string>>(() => ({
 </template>
 
 <style scoped>
+.linkbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.linkbtn:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
 .count {
   margin-left: 8px;
   padding: 1px 7px;

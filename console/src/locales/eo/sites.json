@@ -70,17 +70,25 @@
       "stopBody": "Ĝi ĉesos publiki.",
       "name": "Nomo",
       "sha": "Fingropremo",
-      "enabled": "Disponigo"
+      "enabled": "Disponigo",
+      "restoreTitle": "Restaŭri {name}?",
+      "restoreBody": "Restaŭras la atestilon de tiu versio; efiko per ricevilo."
     },
     "change": {
       "on": "Disponigi",
-      "off": "Haltigi"
+      "off": "Haltigi",
+      "version": "Versio"
     },
     "result": {
       "applied": "Aplikita.",
       "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton.",
       "exported": "La PEM-dosiero estas eksportita."
-    }
+    },
+    "history": "Historio",
+    "historyTitle": "Historio de {name}",
+    "version": "Agorda versio",
+    "restore": "Restaŭri",
+    "historyEmpty": "Neniu restaŭrebla versio."
   },
   "web": {
     "title": "Webaj servoj",

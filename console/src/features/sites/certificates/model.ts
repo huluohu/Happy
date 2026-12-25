@@ -195,6 +195,74 @@ export function exportCertificate(entry: {
 }
 
 /** What a refused certificate action says, in the interface's own words. */
+export interface CertificateHistoryEntry {
+  version: number;
+}
+
+interface StateSnapshot {
+  version: number;
+  services: { name?: unknown; kind?: unknown; certificatePEM?: unknown }[];
+}
+
+/** Every past configuration version that carried exactly this certificate. */
+export function certificateHistory(
+  state: { version: number; snapshots?: StateSnapshot[] },
+  name: string,
+): CertificateHistoryEntry[] {
+  if (typeof state.version !== "number") return [];
+  const versions = new Map<number, number>();
+  for (const snapshot of state.snapshots ?? []) {
+    if (
+      typeof snapshot.version !== "number" ||
+      snapshot.version < 0 ||
+      snapshot.version >= state.version
+    )
+      continue;
+    let match: number | null = null;
+    let extra = false;
+    for (const spec of snapshot.services) {
+      if (spec.name !== name || spec.kind !== "certificate") continue;
+      if (typeof spec.certificatePEM !== "string" || !spec.certificatePEM) {
+        extra = true;
+        continue;
+      }
+      if (match !== null) extra = true;
+      else match = snapshot.version;
+    }
+    if (match !== null && !extra && !versions.has(match))
+      versions.set(match, match);
+  }
+  return [...versions.values()]
+    .sort((a, b) => b - a)
+    .map((version) => ({ version }));
+}
+
+export function fetchState(): Promise<{
+  version: number;
+  snapshots: StateSnapshot[];
+}> {
+  return request<unknown>("/api/state").then((value) => {
+    const v = (value ?? {}) as Record<string, unknown>;
+    return {
+      version: typeof v.version === "number" ? v.version : 0,
+      snapshots: Array.isArray(v.snapshots)
+        ? (v.snapshots as StateSnapshot[])
+        : [],
+    };
+  });
+}
+
+/** Asks what restoring one historical version would change. */
+export function previewRestore(
+  name: string,
+  version: number,
+): Promise<ServicePlan> {
+  return request("/api/certificates/restore-preview", {
+    method: "POST",
+    body: { name, version },
+  }).then(parseServicePlan);
+}
+
 export function certificateProblem(error: unknown): string {
   if (!(error instanceof ApiError)) return "common.error.generic";
   switch (error.code) {

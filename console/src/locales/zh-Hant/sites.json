@@ -70,17 +70,25 @@
       "stopBody": "將停止對外發布。",
       "name": "名稱",
       "sha": "指紋",
-      "enabled": "部署"
+      "enabled": "部署",
+      "restoreTitle": "恢復 {name}？",
+      "restoreBody": "恢復到該版本的憑證；確認後按收據生效。"
     },
     "change": {
       "on": "部署",
-      "off": "停用"
+      "off": "停用",
+      "version": "版本"
     },
     "result": {
       "applied": "已應用。",
       "unknown": "結果未知：請重新整理後確認實際狀態。",
       "exported": "已匯出 PEM 檔案。"
-    }
+    },
+    "history": "歷史版本",
+    "historyTitle": "{name} 的歷史版本",
+    "version": "設定版本",
+    "restore": "恢復",
+    "historyEmpty": "沒有可恢復的歷史版本。"
   },
   "web": {
     "title": "Web 服務",
