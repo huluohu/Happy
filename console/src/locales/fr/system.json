@@ -180,5 +180,107 @@
       "cancelled": "L’invite a été fermée. Rien n’a été modifié."
     },
     "removeNote": "Les sessions ouvertes avec ce passkey prennent fin. Si vous vous êtes connecté avec, celle-ci aussi."
+  },
+  "thirdParty": {
+    "title": "Authentification tierce",
+    "description": "Laissez les gens se connecter avec un fournisseur d’identité qu’ils utilisent déjà, sous un compte Happy.",
+    "continue": "Continuer",
+    "yes": "Oui",
+    "no": "Non",
+    "on": "Activé",
+    "off": "Désactivé",
+    "linked": "Lié",
+    "unlinked": "Délié",
+    "provider": {
+      "title": "Fournisseurs",
+      "explainer": "Un fournisseur OpenID Connect. Son identifiant et son émetteur sont fixés une fois qu’il est ajouté.",
+      "empty": "Aucun fournisseur pour l’instant. Ajoutez-en un, puis enregistrez l’adresse de retour chez lui.",
+      "add": "Ajouter un fournisseur",
+      "addTitle": "Ajouter un fournisseur",
+      "editTitle": "Modifier le fournisseur"
+    },
+    "link": {
+      "title": "Comptes liés",
+      "explainer": "Qui se connecte sous quel compte Happy. Seuls les utilisateurs liés entrent.",
+      "empty": "Personne n’est lié pour l’instant.",
+      "add": "Lier un compte",
+      "addTitle": "Lier un compte",
+      "unlink": "Délier",
+      "unlinkTitle": "Délier le compte",
+      "unlinkBody": "Ne plus laisser « {subject} » se connecter sous {account} ?"
+    },
+    "notes": {
+      "title": "Bon à savoir",
+      "redirect": "L’adresse vers laquelle le fournisseur doit renvoyer le navigateur :",
+      "secretAvailable": "Les secrets client sont lus dans le fichier de secrets de cette instance, un par fournisseur.",
+      "secretMissing": "Cette instance a été démarrée sans fichier de secrets : les fournisseurs qui exigent un secret client ne peuvent pas être activés.",
+      "pins": "Happy ne parle à un fournisseur qu’aux addresses épinglées pour lui. Cherchez-les depuis cette machine, avec dig ou nslookup, avant de les ajouter."
+    },
+    "field": {
+      "operation": "Modification",
+      "providerID": "Identifiant",
+      "issuer": "Émetteur",
+      "clientID": "ID client",
+      "redirectURI": "Adresse de retour",
+      "endpoints": "Points de terminaison",
+      "authorizationEndpoint": "Point d’autorisation",
+      "tokenEndpoint": "Point de jeton",
+      "jwksURI": "Clés de signature (JWKS)",
+      "algorithms": "Algorithmes",
+      "clientAuth": "Authentification du client",
+      "requireResponseIssuer": "L’émetteur doit correspondre",
+      "pins": "Addresses épinglées",
+      "enabled": "Activé",
+      "subject": "Sujet",
+      "account": "Compte Happy",
+      "password": "Mot de passe actuel"
+    },
+    "hint": {
+      "providerID": "Lettres, chiffres, tirets et tirets bas ; affiché sur la page de connexion.",
+      "issuer": "L’identifiant qu’il publie, sous forme d’une seule adresse https.",
+      "redirectURI": "Enregistrez exactement cette adresse chez le fournisseur.",
+      "authorizationEndpoint": "Là où le navigateur est envoyé pour se connecter.",
+      "clientAuth": "Un secret reste sur le serveur et ne s’inscrit jamais ici.",
+      "pins": "Une à huit addresses par point de terminaison, IPv4 ou IPv6.",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "L’identifiant que le fournisseur donne à cet utilisateur (sub), exactement.",
+      "password": "Confirmez que c’est bien vous avant que la modification soit vérifiée.",
+      "requireResponseIssuer": "La réponse de connexion doit nommer le même émetteur. Laissez-le activé."
+    },
+    "pin": {
+      "discovery": "Document de découverte",
+      "token": "Point de jeton",
+      "jwks": "Clés de signature"
+    },
+    "auth": {
+      "none": "Aucune",
+      "secret": "Secret client"
+    },
+    "operation": {
+      "add": "Ajouter",
+      "edit": "Modifier",
+      "link": "Lier",
+      "unlink": "Délier"
+    },
+    "reviewTitle": "Vérifiez la modification de connexion",
+    "reviewBody": "Rien ne change tant que vous ne l’appliquez pas.",
+    "result": {
+      "applied": "La modification a été appliquée."
+    },
+    "error": {
+      "reauth": "Le mot de passe actuel est incorrect.",
+      "redirect": "Ouvrez Happy à sa propre adresse pour configurer un fournisseur : l’adresse de retour doit être celle à laquelle cette instance répond.",
+      "credential": "Ce fournisseur exige un secret client, et cette instance n’en a aucun pour lui. Ajoutez-le au fichier de secrets, puis activez le fournisseur.",
+      "issuer": "L’émetteur d’un fournisseur ne peut pas changer. Ajoutez-le à nouveau sous un nouvel identifiant.",
+      "unchanged": "Rien n’est différent.",
+      "account": "Ce compte n’existe plus.",
+      "limit": "Aucun autre fournisseur ne peut être ajouté.",
+      "changed": "Les comptes ont changé pendant votre opération. Recommencez.",
+      "invalid": "Vérifiez le fournisseur : chaque adresse doit être en https, et chaque point de terminaison exige d’une à huit adresses IP valides.",
+      "forbidden": "Seul un administrateur sans restriction peut modifier la connexion.",
+      "password": "Saisissez votre mot de passe actuel.",
+      "link": "Choisissez un fournisseur, saisissez le sujet et choisissez un compte.",
+      "subject": "Le sujet compte de 1 à 255 caractères, sans espaces."
+    }
   }
 }

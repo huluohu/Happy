@@ -180,5 +180,107 @@
       "cancelled": "提示已關閉，沒有任何變動。"
     },
     "removeNote": "以其登入的工作階段都會失效。若你正是以它登入的，目前的工作階段也會結束。"
+  },
+  "thirdParty": {
+    "title": "第三方驗證",
+    "description": "讓人以其既有的身分提供者登入，登入為對應的 Happy 帳戶。",
+    "continue": "繼續",
+    "yes": "是",
+    "no": "否",
+    "on": "開啟",
+    "off": "關閉",
+    "linked": "已連結",
+    "unlinked": "已解除",
+    "provider": {
+      "title": "提供者",
+      "explainer": "一個 OpenID Connect 提供者。識別碼與簽發者一旦新增即無法變更。",
+      "empty": "尚無提供者。先新增一個，再到提供者那裡登錄回呼位址。",
+      "add": "新增提供者",
+      "addTitle": "新增提供者",
+      "editTitle": "編輯提供者"
+    },
+    "link": {
+      "title": "帳戶連結",
+      "explainer": "誰可以登入為哪個 Happy 帳戶。只有已連結的使用者才能登入。",
+      "empty": "尚無任何人連結。",
+      "add": "連結帳戶",
+      "addTitle": "連結帳戶",
+      "unlink": "解除",
+      "unlinkTitle": "解除帳戶連結",
+      "unlinkBody": "不再允許「{subject}」以 {account} 的身分登入？"
+    },
+    "notes": {
+      "title": "須知",
+      "redirect": "提供者必須將瀏覽器送回此位址：",
+      "secretAvailable": "用戶端密鑰從本實例的密鑰檔案讀取，每個提供者一個。",
+      "secretMissing": "本實例啟動時未指定密鑰檔案，需要用戶端密鑰的提供者無法開啟。",
+      "pins": "Happy 僅透過為提供者固定的位址與其通訊。新增前請先在本機以 dig 或 nslookup 查出這些位址。"
+    },
+    "field": {
+      "operation": "變更",
+      "providerID": "識別碼",
+      "issuer": "簽發者",
+      "clientID": "用戶端 ID",
+      "redirectURI": "回呼位址",
+      "endpoints": "端點",
+      "authorizationEndpoint": "授權端點",
+      "tokenEndpoint": "權杖端點",
+      "jwksURI": "簽章金鑰（JWKS）",
+      "algorithms": "演算法",
+      "clientAuth": "用戶端驗證",
+      "requireResponseIssuer": "簽發者必須相符",
+      "pins": "固定位址",
+      "enabled": "啟用",
+      "subject": "使用者識別碼",
+      "account": "Happy 帳戶",
+      "password": "目前的密碼"
+    },
+    "hint": {
+      "providerID": "字母、數字、連字號與底線；會顯示在登入頁。",
+      "issuer": "提供者公布的識別碼，一個 https 位址。",
+      "redirectURI": "在提供者登錄的必須正是這個位址。",
+      "authorizationEndpoint": "瀏覽器被送往登入之處。",
+      "clientAuth": "密鑰保存於伺服器，不在此填寫。",
+      "pins": "每個端點一至八個位址，IPv4 或 IPv6。",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "提供者給這位使用者的識別碼（sub），照原樣填寫。",
+      "password": "變更進入確認前，先確認是你本人。",
+      "requireResponseIssuer": "登入回應中的簽發者必須與此相符。建議保持開啟。"
+    },
+    "pin": {
+      "discovery": "探索文件",
+      "token": "權杖端點",
+      "jwks": "簽章金鑰"
+    },
+    "auth": {
+      "none": "無",
+      "secret": "用戶端密鑰"
+    },
+    "operation": {
+      "add": "新增",
+      "edit": "編輯",
+      "link": "連結",
+      "unlink": "解除"
+    },
+    "reviewTitle": "確認驗證變更",
+    "reviewBody": "套用前不會有任何變動。",
+    "result": {
+      "applied": "變更已套用。"
+    },
+    "error": {
+      "reauth": "目前的密碼不正確。",
+      "redirect": "請透過 Happy 自己的位址開啟本頁以設定提供者：回呼位址必須是本實例應答的那個位址。",
+      "credential": "這個提供者需要用戶端密鑰，而本實例沒有它的密鑰。請將它加入密鑰檔案後再開啟該提供者。",
+      "issuer": "提供者的簽發者不可變更。請換一個識別碼重新新增。",
+      "unchanged": "沒有任何變動。",
+      "account": "這個帳戶已不存在。",
+      "limit": "提供者數量已達上限。",
+      "changed": "你操作期間帳戶有所變動，請重新開始。",
+      "invalid": "請檢查提供者：所有位址必須是 https，每個端點需要一至八個有效的 IP 位址。",
+      "forbidden": "只有不受限的管理員才能變更登入方式。",
+      "password": "請輸入目前的密碼。",
+      "link": "請選擇提供者、填寫使用者識別碼並選擇帳戶。",
+      "subject": "使用者識別碼為 1–255 個字元，不可含空格。"
+    }
   }
 }

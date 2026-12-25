@@ -180,5 +180,107 @@
       "cancelled": "The prompt was dismissed. Nothing was changed."
     },
     "removeNote": "Sessions opened with this passkey end. If you signed in with it, this one ends too."
+  },
+  "thirdParty": {
+    "title": "Third-party sign-in",
+    "description": "Let people sign in with an identity provider they already use, as a Happy account.",
+    "continue": "Continue",
+    "yes": "Yes",
+    "no": "No",
+    "on": "On",
+    "off": "Off",
+    "linked": "Linked",
+    "unlinked": "Unlinked",
+    "provider": {
+      "title": "Providers",
+      "explainer": "An OpenID Connect provider. Its identifier and issuer are fixed once it is added.",
+      "empty": "No providers yet. Add one, then register the redirect address with it.",
+      "add": "Add a provider",
+      "addTitle": "Add a provider",
+      "editTitle": "Edit the provider"
+    },
+    "link": {
+      "title": "Account links",
+      "explainer": "Who signs in as which Happy account. Only linked users get in.",
+      "empty": "Nobody is linked yet.",
+      "add": "Link an account",
+      "addTitle": "Link an account",
+      "unlink": "Unlink",
+      "unlinkTitle": "Unlink the account",
+      "unlinkBody": "Stop “{subject}” from signing in as {account}?"
+    },
+    "notes": {
+      "title": "Good to know",
+      "redirect": "The address the provider must send the browser back to:",
+      "secretAvailable": "Client secrets are read from this instance's secrets file, one per provider.",
+      "secretMissing": "This instance was started without a secrets file, so providers that need a client secret cannot be switched on.",
+      "pins": "Happy talks to a provider only at the addresses pinned for it. Look them up from this machine, with dig or nslookup, before you add them."
+    },
+    "field": {
+      "operation": "Change",
+      "providerID": "Identifier",
+      "issuer": "Issuer",
+      "clientID": "Client ID",
+      "redirectURI": "Redirect address",
+      "endpoints": "Endpoints",
+      "authorizationEndpoint": "Authorization endpoint",
+      "tokenEndpoint": "Token endpoint",
+      "jwksURI": "Signing keys (JWKS)",
+      "algorithms": "Algorithms",
+      "clientAuth": "Client authentication",
+      "requireResponseIssuer": "Issuer must match",
+      "pins": "Pinned addresses",
+      "enabled": "Switched on",
+      "subject": "Subject",
+      "account": "Happy account",
+      "password": "Current password"
+    },
+    "hint": {
+      "providerID": "Letters, digits, hyphens and underscores; shown on the sign-in page.",
+      "issuer": "The identifier it publishes, as one https address.",
+      "redirectURI": "Register exactly this address with the provider.",
+      "authorizationEndpoint": "Where the browser is sent to sign in.",
+      "clientAuth": "A secret is kept on the server, never entered here.",
+      "pins": "One to eight addresses per endpoint, IPv4 or IPv6.",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "The identifier the provider gives this user (sub), exactly.",
+      "password": "Confirm it is you before the change is reviewed.",
+      "requireResponseIssuer": "The sign-in answer must name the same issuer. Leave it on."
+    },
+    "pin": {
+      "discovery": "Discovery document",
+      "token": "Token endpoint",
+      "jwks": "Signing keys"
+    },
+    "auth": {
+      "none": "None",
+      "secret": "Client secret"
+    },
+    "operation": {
+      "add": "Add",
+      "edit": "Edit",
+      "link": "Link",
+      "unlink": "Unlink"
+    },
+    "reviewTitle": "Check the sign-in change",
+    "reviewBody": "Nothing changes until you apply it.",
+    "result": {
+      "applied": "The change was applied."
+    },
+    "error": {
+      "reauth": "The current password is wrong.",
+      "redirect": "Open Happy at its own address to set up a provider: the redirect address must be the one this instance answers at.",
+      "credential": "This provider needs a client secret, and this instance has none for it. Add it to the secrets file, then switch the provider on.",
+      "issuer": "A provider's issuer cannot change. Add it again under a new identifier.",
+      "unchanged": "Nothing is different.",
+      "account": "That account no longer exists.",
+      "limit": "No more providers can be added.",
+      "changed": "The accounts changed while you worked. Start again.",
+      "invalid": "Check the provider: every address must be https, and each endpoint needs one to eight valid IP addresses.",
+      "forbidden": "Only an unrestricted administrator may change sign-in.",
+      "password": "Enter your current password.",
+      "link": "Choose a provider, type the subject and choose an account.",
+      "subject": "The subject is 1–255 characters, without spaces."
+    }
   }
 }

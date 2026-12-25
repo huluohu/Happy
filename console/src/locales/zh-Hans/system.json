@@ -180,5 +180,107 @@
       "cancelled": "提示已被关闭，没有任何变化。"
     },
     "removeNote": "用它登录的会话都会失效。如果你正是用它登录的，当前会话也会结束。"
+  },
+  "thirdParty": {
+    "title": "第三方认证",
+    "description": "让人用已经在用的身份提供方登录，登录为对应的 Happy 账户。",
+    "continue": "继续",
+    "yes": "是",
+    "no": "否",
+    "on": "开启",
+    "off": "关闭",
+    "linked": "已关联",
+    "unlinked": "已解除",
+    "provider": {
+      "title": "提供方",
+      "explainer": "一个 OpenID Connect 提供方。标识与签发方一旦添加就不可更改。",
+      "empty": "还没有提供方。先添加一个，再到提供方那里登记回调地址。",
+      "add": "添加提供方",
+      "addTitle": "添加提供方",
+      "editTitle": "编辑提供方"
+    },
+    "link": {
+      "title": "账户关联",
+      "explainer": "谁能登录为哪个 Happy 账户。只有已关联的用户才能登录。",
+      "empty": "还没有关联任何人。",
+      "add": "关联账户",
+      "addTitle": "关联账户",
+      "unlink": "解除",
+      "unlinkTitle": "解除账户关联",
+      "unlinkBody": "不再允许“{subject}”以 {account} 的身份登录？"
+    },
+    "notes": {
+      "title": "须知",
+      "redirect": "提供方必须把浏览器送回这个地址：",
+      "secretAvailable": "客户端密钥从本实例的密钥文件读取，每个提供方一个。",
+      "secretMissing": "本实例启动时没有指定密钥文件，需要客户端密钥的提供方无法开启。",
+      "pins": "Happy 只通过为提供方固定的地址与它通信。添加前请先在本机用 dig 或 nslookup 查出这些地址。"
+    },
+    "field": {
+      "operation": "改动",
+      "providerID": "标识",
+      "issuer": "签发方",
+      "clientID": "客户端 ID",
+      "redirectURI": "回调地址",
+      "endpoints": "端点",
+      "authorizationEndpoint": "授权端点",
+      "tokenEndpoint": "令牌端点",
+      "jwksURI": "签名密钥（JWKS）",
+      "algorithms": "算法",
+      "clientAuth": "客户端认证",
+      "requireResponseIssuer": "签发方必须一致",
+      "pins": "固定地址",
+      "enabled": "启用",
+      "subject": "用户标识",
+      "account": "Happy 账户",
+      "password": "当前密码"
+    },
+    "hint": {
+      "providerID": "字母、数字、连字符和下划线；会显示在登录页。",
+      "issuer": "提供方公布的标识，一个 https 地址。",
+      "redirectURI": "在提供方那里登记的必须正是这个地址。",
+      "authorizationEndpoint": "浏览器被送去登录的地方。",
+      "clientAuth": "密钥保存在服务器上，不在这里填写。",
+      "pins": "每个端点一到八个地址，IPv4 或 IPv6。",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "提供方给这个用户的标识（sub），原样填写。",
+      "password": "改动进入确认之前，先确认是你本人。",
+      "requireResponseIssuer": "登录应答里的签发方必须与这里一致。建议保持开启。"
+    },
+    "pin": {
+      "discovery": "发现文档",
+      "token": "令牌端点",
+      "jwks": "签名密钥"
+    },
+    "auth": {
+      "none": "无",
+      "secret": "客户端密钥"
+    },
+    "operation": {
+      "add": "添加",
+      "edit": "编辑",
+      "link": "关联",
+      "unlink": "解除"
+    },
+    "reviewTitle": "确认认证改动",
+    "reviewBody": "应用之前不会有任何变化。",
+    "result": {
+      "applied": "改动已应用。"
+    },
+    "error": {
+      "reauth": "当前密码不对。",
+      "redirect": "请通过 Happy 自己的地址打开本页来设置提供方：回调地址必须是本实例应答的那个地址。",
+      "credential": "这个提供方需要客户端密钥，而本实例没有它的密钥。请把它加进密钥文件后再开启该提供方。",
+      "issuer": "提供方的签发方不可更改。请换一个标识重新添加。",
+      "unchanged": "没有任何变化。",
+      "account": "这个账户已不存在。",
+      "limit": "提供方数量已达上限。",
+      "changed": "你操作期间账户发生了变化，请重新开始。",
+      "invalid": "请检查提供方：所有地址必须是 https，每个端点需要一到八个有效的 IP 地址。",
+      "forbidden": "只有不受限的管理员才能更改登录方式。",
+      "password": "请输入当前密码。",
+      "link": "请选择提供方、填写用户标识并选择账户。",
+      "subject": "用户标识为 1–255 个字符，不能含空格。"
+    }
   }
 }

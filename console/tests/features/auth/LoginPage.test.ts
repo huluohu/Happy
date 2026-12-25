@@ -140,3 +140,110 @@ describe("the sign-in page", () => {
     expect(wrapper.text()).toContain("登录状态已结束，请重新登录。");
   });
 });
+
+// The two other ways in, beside the password.
+describe("the other ways in", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const held = {
+    id: "Y3JlZA",
+    rawId: new Uint8Array([0x63, 0x72, 0x65, 0x64]).buffer,
+    type: "public-key",
+    authenticatorAttachment: "platform",
+    getClientExtensionResults: () => ({}),
+    response: {
+      clientDataJSON: new Uint8Array([1]).buffer,
+      authenticatorData: new Uint8Array([2]).buffer,
+      signature: new Uint8Array([3]).buffer,
+      userHandle: null,
+    },
+  };
+
+  function browser(get: () => Promise<unknown>) {
+    vi.stubGlobal("PublicKeyCredential", class {});
+    Object.defineProperty(navigator, "credentials", {
+      value: { create: vi.fn(), get: vi.fn(get) },
+      configurable: true,
+    });
+  }
+
+  const offered = {
+    "/api/account/me": profile,
+    "/api/passkey/mode": { available: true },
+    "/api/passkey/login-begin": {
+      id: "a".repeat(48),
+      options: {
+        publicKey: {
+          challenge: "AQID",
+          rpId: "localhost",
+          allowCredentials: [],
+        },
+      },
+    },
+    "/api/passkey/login-finish": { ok: true },
+    "/api/oidc/providers": [
+      { providerID: "work-id", issuer: "https://id.example.com/" },
+    ],
+    "/api/oidc/begin": {
+      url: "https://id.example.com/authorize?state=s1",
+      state: "s1",
+    },
+  };
+
+  const wayIn = (wrapper: VueWrapper, words: string) =>
+    wrapper.findAll("button").find((button) => button.text().includes(words));
+
+  it("offers neither while the browser cannot hold a passkey and no provider is listed", async () => {
+    const { wrapper } = await show();
+    await flushPromises();
+    expect(wayIn(wrapper, "Passkey")).toBeUndefined();
+    expect(wrapper.text()).not.toContain("或");
+  });
+
+  it("asks for the username before it asks the browser", async () => {
+    browser(async () => held);
+    const { wrapper, fetchMock } = await show(offered);
+    await flushPromises();
+    await wayIn(wrapper, "使用 Passkey")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("请先填写用户名。");
+    expect(sentTo(fetchMock, "/api/passkey/login-begin")).toBeUndefined();
+  });
+
+  it("signs in with a passkey the browser holds", async () => {
+    browser(async () => held);
+    const { wrapper, router, fetchMock } = await show(
+      offered,
+      "/login?redirect=/system/passkey",
+    );
+    await flushPromises();
+    await wrapper.get("input[name='username']").setValue("admin");
+    await wayIn(wrapper, "使用 Passkey")!.trigger("click");
+    await flushPromises();
+    expect(sentTo(fetchMock, "/api/passkey/login-begin")).toEqual({
+      username: "admin",
+    });
+    expect(sentTo(fetchMock, "/api/passkey/login-finish")).toMatchObject({
+      attemptId: "a".repeat(48),
+      response: { response: { signature: "Aw" } },
+    });
+    expect(router.currentRoute.value.fullPath).toBe("/system/passkey");
+  });
+
+  it("leaves for the provider the reader picks", async () => {
+    const assign = vi
+      .spyOn(window.location, "assign")
+      .mockImplementation(() => undefined);
+    const { wrapper, fetchMock } = await show(offered);
+    await flushPromises();
+    await wayIn(wrapper, "使用 work-id 继续")!.trigger("click");
+    await flushPromises();
+    expect(sentTo(fetchMock, "/api/oidc/begin")).toEqual({
+      providerId: "work-id",
+    });
+    expect(assign).toHaveBeenCalledWith(
+      "https://id.example.com/authorize?state=s1",
+    );
+    assign.mockRestore();
+  });
+});

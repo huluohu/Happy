@@ -180,5 +180,107 @@
       "cancelled": "La invito estis fermita. Nenio ŝanĝiĝis."
     },
     "removeNote": "Seancoj malfermitaj per ĉi tiu passkey finiĝos. Se vi ensalutis per ĝi, ankaŭ ĉi tiu seanco finiĝos."
+  },
+  "thirdParty": {
+    "title": "Triaparta ensaluto",
+    "description": "Lasu homojn ensaluti per identeca provizanto, kiun ili jam uzas, kiel Happy-konto.",
+    "continue": "Daŭrigi",
+    "yes": "Jes",
+    "no": "Ne",
+    "on": "Ŝaltita",
+    "off": "Malŝaltita",
+    "linked": "Ligita",
+    "unlinked": "Malligita",
+    "provider": {
+      "title": "Provizantoj",
+      "explainer": "OpenID Connect-provizanto. Ĝia identigilo kaj eldoninto estas fiksaj, post kiam ĝi estas aldonita.",
+      "empty": "Ankoraŭ neniu provizanto. Aldonu unu, poste registru la return adreson ĉe ĝi.",
+      "add": "Aldoni provizanton",
+      "addTitle": "Aldoni provizanton",
+      "editTitle": "Redakti la provizanton"
+    },
+    "link": {
+      "title": "Kontaj ligoj",
+      "explainer": "Kiu ensalutas kiel kiu Happy-konto. Nur ligitaj uzantoj eniras.",
+      "empty": "Ankoraŭ neniu estas ligita.",
+      "add": "Ligi konton",
+      "addTitle": "Ligi konton",
+      "unlink": "Malligi",
+      "unlinkTitle": "Malligi la konton",
+      "unlinkBody": "Ĉu ne plu lasi “{subject}” ensaluti kiel {account}?"
+    },
+    "notes": {
+      "title": "Bone scii",
+      "redirect": "La adreso, al kiu la provizanto devas resendi la retumilon:",
+      "secretAvailable": "Klientaj sekretoj estas legataj el la sekreta dosiero de ĉi tiu instanco, po unu por provizanto.",
+      "secretMissing": "Ĉi tiu instanco ekis sen sekreta dosiero, do provizantoj, kiuj bezonas klientan sekreton, ne povas esti ŝaltitaj.",
+      "pins": "Happy parolas al provizanto nur ĉe la adresoj fiksita por ĝi. Serĉu ilin el ĉi tiu maŝino per dig aŭ nslookup, antaŭ ol aldoni ilin."
+    },
+    "field": {
+      "operation": "Ŝanĝo",
+      "providerID": "Identigilo",
+      "issuer": "Eldoninto",
+      "clientID": "Klienta ID",
+      "redirectURI": "Return adreso",
+      "endpoints": "Finpunktoj",
+      "authorizationEndpoint": "Rajtiga finpunkto",
+      "tokenEndpoint": "Ĵetona finpunkto",
+      "jwksURI": "Subskribaj ŝlosiloj (JWKS)",
+      "algorithms": "Algoritmoj",
+      "clientAuth": "Klienta aŭtentigo",
+      "requireResponseIssuer": "Eldoninto devas kongrui",
+      "pins": "Fiksitaj adresoj",
+      "enabled": "Ŝaltita",
+      "subject": "Subjekto",
+      "account": "Happy-konto",
+      "password": "Nuna pasvorto"
+    },
+    "hint": {
+      "providerID": "Leteroj, ciferoj, streketoj kaj substrekoj; montrata sur la ensaluta paĝo.",
+      "issuer": "La identigilo, kiun ĝi publikigas, kiel unu https-adreso.",
+      "redirectURI": "Registru ĝuste ĉi tiun adreson ĉe la provizanto.",
+      "authorizationEndpoint": "Kien la retumilo estas sendata por ensaluti.",
+      "clientAuth": "Sekreto estas konservata sur la servilo, neniam enigata ĉi tie.",
+      "pins": "Unu ĝis ok adresoj por ĉiu finpunkto, IPv4 aŭ IPv6.",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "La identigilo, kiun la provizanto donas al ĉi tiu uzanto (sub), ekzakte.",
+      "password": "Konfirmu, ke temas pri vi, antaŭ ol la ŝanĝo estas kontrolata.",
+      "requireResponseIssuer": "La ensaluta respondo devas nomi la saman eldoninton. Lasu ĝin ŝaltita."
+    },
+    "pin": {
+      "discovery": "Malkovra dokumento",
+      "token": "Ĵetona finpunkto",
+      "jwks": "Subskribaj ŝlosiloj"
+    },
+    "auth": {
+      "none": "Neniu",
+      "secret": "Klienta sekreto"
+    },
+    "operation": {
+      "add": "Aldoni",
+      "edit": "Redakti",
+      "link": "Ligi",
+      "unlink": "Malligi"
+    },
+    "reviewTitle": "Kontrolu la ensalutan ŝanĝon",
+    "reviewBody": "Nenio ŝanĝiĝas ĝis vi aplikas ĝin.",
+    "result": {
+      "applied": "La ŝanĝo estas aplikita."
+    },
+    "error": {
+      "reauth": "La nuna pasvorto estas malĝusta.",
+      "redirect": "Malfermu Happy je ĝia propra adreso por agordi provizanton: la return adreso devas esti tiu, ĉe kiu ĉi tiu instanco respondas.",
+      "credential": "Ĉi tiu provizanto bezonas klientan sekreton, kaj ĉi tiu instanco ne havas ĝin. Aldonu ĝin al la sekreta dosiero, poste ŝaltu la provizanton.",
+      "issuer": "La eldoninto de provizanto ne povas ŝanĝiĝi. Aldonu ĝin denove sub nova identigilo.",
+      "unchanged": "Nenio estas malsama.",
+      "account": "Tiu konto ne plu ekzistas.",
+      "limit": "Ne plu da provizantoj povas esti aldonitaj.",
+      "changed": "La kontoj ŝanĝiĝis dum vi laboris. Komencu denove.",
+      "invalid": "Kontrolu la provizanton: ĉiu adreso devas esti https, kaj ĉiu finpunkto bezonas unu ĝis ok validajn IP-adresojn.",
+      "forbidden": "Nur senrestrikta administranto povas ŝanĝi la ensaluton.",
+      "password": "Enigu vian nunan pasvorton.",
+      "link": "Elektu provizanton, tajpu la subjekton kaj elektu konton.",
+      "subject": "La subjekto havas 1–255 signojn, sen spacoj."
+    }
   }
 }

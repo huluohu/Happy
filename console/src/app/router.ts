@@ -134,6 +134,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "system.passkey.title" },
       },
       {
+        path: "system/third-party",
+        name: "thirdParty",
+        component: () => import("../features/system/ThirdPartyPage.vue"),
+        meta: { title: "system.thirdParty.title" },
+      },
+      {
         path: "files/storage",
         name: "storage",
         component: () => import("../features/files/StoragePage.vue"),

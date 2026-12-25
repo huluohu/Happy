@@ -180,5 +180,107 @@
       "cancelled": "示已闔，無所變。"
     },
     "removeNote": "以此登入之會話皆廢。若爾方以此登入，此會話亦終。"
+  },
+  "thirdParty": {
+    "title": "外部驗證",
+    "description": "使人以其素用之身分提供者登入，而為相應之 Happy 帳戶。",
+    "continue": "續",
+    "yes": "是",
+    "no": "否",
+    "on": "啟",
+    "off": "停",
+    "linked": "已繫",
+    "unlinked": "已解",
+    "provider": {
+      "title": "提供者",
+      "explainer": "OpenID Connect 提供者也。識別與簽發者既增，則不可易。",
+      "empty": "尚無提供者。先增其一，復於提供者處錄回呼之址。",
+      "add": "增提供者",
+      "addTitle": "增提供者",
+      "editTitle": "改提供者"
+    },
+    "link": {
+      "title": "帳戶之繫",
+      "explainer": "孰得以何 Happy 帳戶登入。唯所繫者得入。",
+      "empty": "尚無所繫。",
+      "add": "繫帳戶",
+      "addTitle": "繫帳戶",
+      "unlink": "解",
+      "unlinkTitle": "解帳戶之繫",
+      "unlinkBody": "勿復許「{subject}」以 {account} 登入乎？"
+    },
+    "notes": {
+      "title": "當知",
+      "redirect": "提供者送瀏覽器歸此址：",
+      "secretAvailable": "客戶端密鑰讀自本例密鑰之檔，提供者各一。",
+      "secretMissing": "本例啟時未指密鑰之檔，故需客戶端密鑰之提供者不得啟。",
+      "pins": "Happy 唯循所固之址與提供者通。增之前，請先於本機以 dig 或 nslookup 查得其址。"
+    },
+    "field": {
+      "operation": "所改",
+      "providerID": "識別",
+      "issuer": "簽發者",
+      "clientID": "客戶端 ID",
+      "redirectURI": "回呼之址",
+      "endpoints": "端點",
+      "authorizationEndpoint": "授權端點",
+      "tokenEndpoint": "令牌端點",
+      "jwksURI": "簽章之鑰（JWKS）",
+      "algorithms": "算法",
+      "clientAuth": "客戶端之驗",
+      "requireResponseIssuer": "簽發者必合",
+      "pins": "所固之址",
+      "enabled": "啟用",
+      "subject": "用者之識",
+      "account": "Happy 帳戶",
+      "password": "今之密語"
+    },
+    "hint": {
+      "providerID": "字母、數字、連號、底線；將示於登入之頁。",
+      "issuer": "提供者所布之識，一 https 之址。",
+      "redirectURI": "錄於提供者者，必正此址。",
+      "authorizationEndpoint": "瀏覽器往而登入之處。",
+      "clientAuth": "密鑰存於伺服器，不書於此。",
+      "pins": "每端點一至八址，IPv4 或 IPv6。",
+      "addresses": "203.0.113.10, 2001:db8::10",
+      "subject": "提供者予此用者之識（sub），依原樣書之。",
+      "password": "改入確認之前，先驗爾身。",
+      "requireResponseIssuer": "登入之答，其簽發者必合於此。宜常啟。"
+    },
+    "pin": {
+      "discovery": "探索之文",
+      "token": "令牌端點",
+      "jwks": "簽章之鑰"
+    },
+    "auth": {
+      "none": "無",
+      "secret": "客戶端密鑰"
+    },
+    "operation": {
+      "add": "增",
+      "edit": "改",
+      "link": "繫",
+      "unlink": "解"
+    },
+    "reviewTitle": "察驗證之改",
+    "reviewBody": "未施則無所變。",
+    "result": {
+      "applied": "改已施矣。"
+    },
+    "error": {
+      "reauth": "今之密語有誤。",
+      "redirect": "請以 Happy 自身之址開此頁以設提供者：回呼之址必為本例所應者。",
+      "credential": "此提供者須客戶端密鑰，而本例無之。請置於密鑰之檔，而後啟之。",
+      "issuer": "提供者之簽發者不可易。請易一識而重增之。",
+      "unchanged": "無所異。",
+      "account": "此帳戶已不存。",
+      "limit": "提供者之數已足。",
+      "changed": "爾操作之際，帳戶已變，請重為之。",
+      "invalid": "請察提供者：諸址必為 https，每端點須一至八有效 IP 之址。",
+      "forbidden": "唯不受限之管理者可改登入之法。",
+      "password": "請書今之密語。",
+      "link": "請擇提供者、書用者之識、擇帳戶。",
+      "subject": "用者之識一至二百五十五字，不可含空。"
+    }
   }
 }

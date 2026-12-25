@@ -22,6 +22,12 @@ import {
   type Message,
 } from "./model";
 import {
+  fetchSignInProviders,
+  thirdPartySignInURL,
+  thirdPartySignInProblem,
+  type SignInProvider,
+} from "./oidc";
+import {
   passkeySignInOffered,
   passkeySignInProblem,
   signInWithPasskey,
@@ -64,6 +70,31 @@ onMounted(() => {
     })
     .catch(() => undefined);
 });
+
+// The external providers the owner has added; each is one more way in.
+const providers = ref<SignInProvider[]>([]);
+const providerBusy = ref("");
+onMounted(() => {
+  void fetchSignInProviders()
+    .then((offered) => {
+      providers.value = offered;
+    })
+    .catch(() => undefined);
+});
+
+async function signInWith(provider: SignInProvider): Promise<void> {
+  if (providerBusy.value || submitting.value) return;
+  formProblem.value = null;
+  providerBusy.value = provider.providerID;
+  try {
+    await session.ensureIntent();
+    // The page leaves for the provider; the button stays at work until it has.
+    window.location.assign(await thirdPartySignInURL(provider.providerID));
+  } catch (error) {
+    formProblem.value = thirdPartySignInProblem(error);
+    providerBusy.value = "";
+  }
+}
 
 async function signInPasskey(): Promise<void> {
   if (passkeyBusy.value) return;
@@ -213,19 +244,37 @@ async function submit(): Promise<void> {
       >
         {{ t("auth.login.submit") }}
       </AppButton>
-      <template v-if="passkeyOffered">
+      <template v-if="passkeyOffered || providers.length">
         <div class="divider" role="separator" :aria-label="t('auth.login.or')">
           <span>{{ t("auth.login.or") }}</span>
         </div>
         <AppButton
+          v-if="passkeyOffered"
           size="lg"
           block
           :loading="passkeyBusy"
-          :disabled="submitting"
+          :disabled="submitting || !!providerBusy"
           @click="signInPasskey"
         >
           <AppIcon name="fingerprint" class="text-muted" />
           {{ t("auth.login.passkey.submit") }}
+        </AppButton>
+        <AppButton
+          v-for="provider in providers"
+          :key="provider.providerID"
+          size="lg"
+          block
+          :loading="providerBusy === provider.providerID"
+          :disabled="
+            submitting ||
+            (!!providerBusy && providerBusy !== provider.providerID)
+          "
+          @click="signInWith(provider)"
+        >
+          <AppIcon name="scanFace" class="text-muted" />
+          {{
+            t("auth.login.thirdParty.with", { provider: provider.providerID })
+          }}
         </AppButton>
       </template>
     </form>
