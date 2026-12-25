@@ -40,7 +40,8 @@
     "deviceIdentity": "跨设备身份",
     "history": "作业与审计",
     "ipdb": "IP 地址库",
-    "icons": "图标库"
+    "icons": "图标库",
+    "tls": "HTTPS 管理"
   },
   "notFound": {
     "title": "找不到这个页面",

@@ -40,7 +40,8 @@
     "deviceIdentity": "Cross-device identity",
     "history": "Jobs & audit",
     "ipdb": "IP databases",
-    "icons": "Icon library"
+    "icons": "Icon library",
+    "tls": "HTTPS management"
   },
   "notFound": {
     "title": "Page not found",

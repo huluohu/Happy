@@ -40,7 +40,8 @@
     "deviceIdentity": "跨裝置身分",
     "history": "作業與稽核",
     "ipdb": "IP 位址庫",
-    "icons": "圖示庫"
+    "icons": "圖示庫",
+    "tls": "HTTPS 管理"
   },
   "notFound": {
     "title": "找不到這個頁面",

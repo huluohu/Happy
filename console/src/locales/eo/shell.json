@@ -40,7 +40,8 @@
     "deviceIdentity": "Pluraparata identeco",
     "history": "Taskoj kaj revizio",
     "ipdb": "IP-datumbazoj",
-    "icons": "Bildsimbola biblioteko"
+    "icons": "Bildsimbola biblioteko",
+    "tls": "HTTPS-administro"
   },
   "notFound": {
     "title": "Paĝo ne trovita",

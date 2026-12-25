@@ -40,7 +40,8 @@
     "deviceIdentity": "Identité multiappareil",
     "history": "Tâches et audit",
     "ipdb": "Bases IP",
-    "icons": "Bibliothèque d’icônes"
+    "icons": "Bibliothèque d’icônes",
+    "tls": "Gestion HTTPS"
   },
   "notFound": {
     "title": "Page introuvable",
