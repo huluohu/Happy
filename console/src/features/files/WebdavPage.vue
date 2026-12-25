@@ -56,6 +56,7 @@ const resourcesError = computed(() => resourcesQuery.error.value);
 
 async function refresh(): Promise<void> {
   await queryClient.invalidateQueries({ queryKey: ["webdav"] });
+  await queryClient.invalidateQueries({ queryKey: ["services"] });
 }
 
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
@@ -109,6 +110,10 @@ const reviewLabels = computed<Record<string, string>>(() => ({
   users: t("files.webdav.change.users"),
   writer: t("files.webdav.change.writer"),
   reader: t("files.webdav.change.reader"),
+  host: t("files.webdav.change.host"),
+  prefix: t("files.webdav.change.prefix"),
+  listen: t("files.webdav.change.listen"),
+  enabled: t("files.webdav.change.enabled"),
 }));
 const reviewValues = computed<Record<string, string>>(() => ({}));
 
@@ -205,6 +210,10 @@ const activeWriters = (resource: WebDAVResource): string[] =>
 
 // A reader binds to a writer only while the service is stopped, the owner
 // owns the guard, and the guard still has room for one more subject.
+// A resource takes its service once initialization has finished cleanly.
+const serviceBindable = (resource: WebDAVResource): boolean =>
+  !resource.blocked && resource.phase === "ready";
+
 const grantable = (resource: WebDAVResource): boolean => {
   const spec = specOf(resource.service);
   if (!spec || spec.enabled !== false) return false;
@@ -255,6 +264,104 @@ async function submitGrant(): Promise<void> {
   }
 }
 
+// ---- the service that binds one resource to a listener --------------------------
+
+// The initialization only registers the resource; the service is a separate
+// stored spec bound to it, created through the generic service contract.
+const serviceForm = ref<{ resource: WebDAVResource; listen: string; host: string; prefix: string } | null>(null);
+const serviceBusy = ref(false);
+const svcProblem = ref("");
+
+const boundSpec = (resource: WebDAVResource): StoredSpec | undefined =>
+  (services.value?.services ?? []).find(
+    (spec) =>
+      spec.kind === "webdav" &&
+      (spec.webdav as Record<string, unknown> | undefined)?.resourceID ===
+        resource.resourceID,
+  );
+
+function serviceFormProblem(): string | null {
+  const f = serviceForm.value;
+  if (!f) return "files.webdav.error.invalid";
+  const port = Number(f.listen.slice(f.listen.indexOf(":") + 1));
+  if (!/^127\.0\.0\.1:[0-9]{4,5}$/.test(f.listen) || port < 1024 || port > 65535)
+    return "files.webdav.error.listen";
+  const host = f.host.slice(0, f.host.indexOf(":") > 0 ? f.host.indexOf(":") : undefined);
+  const labels = host.split(".");
+  if (
+    !f.host ||
+    host.length > 253 ||
+    labels.length < 2 ||
+    host.endsWith(".localhost") ||
+    (labels.length === 4 &&
+      labels.every((l) => /^(0|[1-9]\d{0,2})$/.test(l) && Number(l) <= 255))
+  )
+    return "files.webdav.error.host";
+  if (!f.prefix.startsWith("/") || f.prefix === "/" || f.prefix.length > 256)
+    return "files.webdav.error.prefix";
+  return null;
+}
+
+function openService(resource: WebDAVResource): void {
+  serviceForm.value = {
+    resource,
+    listen: "127.0.0.1:23001",
+    host: "dav.test:23001",
+    prefix: "/dav",
+  };
+  svcProblem.value = "";
+}
+
+async function submitService(): Promise<void> {
+  const f = serviceForm.value;
+  if (!f || serviceBusy.value) return;
+  const problem = serviceFormProblem();
+  if (problem) {
+    svcProblem.value = t(problem);
+    return;
+  }
+  serviceBusy.value = true;
+  svcProblem.value = "";
+  try {
+    const spec = {
+      kind: "webdav",
+      name: f.resource.service,
+      listen: f.listen,
+      target: "",
+      enabled: false,
+      frontendProtocol: "https",
+      httpHost: f.host,
+      httpPathPrefix: f.prefix,
+      httpAuth: { version: "rebuild-v1", mode: "basic" },
+      webdav: {
+        version: "private-dav-v1",
+        resourceID: f.resource.resourceID,
+        maxRequestBytes: 67108864,
+        requestTimeoutSeconds: 120,
+      },
+    };
+    const plan = await previewService(spec);
+    serviceForm.value = null;
+    review.value = {
+      kind: "toggle",
+      planId: plan.id,
+      digest: "",
+      service: plan.after.name,
+      plan,
+      changes: [
+        { field: "service", before: "", after: plan.after.name },
+        { field: "listen", before: "", after: f.listen },
+        { field: "host", before: "", after: f.host },
+        { field: "prefix", before: "", after: f.prefix },
+      ],
+    };
+  } catch (e) {
+    svcProblem.value = t(serviceProblem(e));
+  } finally {
+    serviceBusy.value = false;
+  }
+}
+
 // ---- stopping and starting the bound service ------------------------------------
 
 const toggle = ref<{
@@ -265,10 +372,7 @@ const toggle = ref<{
 const toggleBusy = ref(false);
 const toggleProblem = ref("");
 
-const specOfResource = (resource: WebDAVResource): StoredSpec | undefined => {
-  const spec = specOf(resource.service);
-  return spec && spec.kind === "webdav" ? spec : undefined;
-};
+const specOfResource = boundSpec;
 
 async function askToggle(resource: WebDAVResource): Promise<void> {
   const spec = specOfResource(resource);
@@ -400,9 +504,18 @@ async function submitInitForm(): Promise<void> {
         </template>
         <template #cell-actions="{ row }">
           <span
-            v-if="specOfResource(row)"
+            v-if="specOfResource(row) || serviceBindable(row)"
             class="flex flex-wrap justify-end gap-x-1 gap-y-1 py-1"
           >
+            <button
+              v-if="!specOfResource(row) && serviceBindable(row)"
+              type="button"
+              class="linkbtn"
+              :disabled="busy || serviceBusy"
+              @click="openService(row)"
+            >
+              {{ t("files.webdav.action.service") }}
+            </button>
             <button
               v-if="grantable(row)"
               type="button"
@@ -413,6 +526,7 @@ async function submitInitForm(): Promise<void> {
               {{ t("files.webdav.action.grant") }}
             </button>
             <button
+              v-if="specOfResource(row)"
               type="button"
               class="linkbtn"
               :disabled="busy || grantBusy || toggleBusy"
@@ -525,6 +639,60 @@ async function submitInitForm(): Promise<void> {
             t("common.cancel")
           }}</AppButton>
           <AppButton type="submit" variant="primary" :loading="grantBusy">{{
+            t("common.save")
+          }}</AppButton>
+        </div>
+      </form>
+    </AppDialog>
+
+    <!-- the service that binds the resource to a listener -->
+    <AppDialog
+      v-if="serviceForm"
+      :open="true"
+      :title="t('files.webdav.serviceTitle', { name: serviceForm.resource.service })"
+      :close="t('common.cancel')"
+      size="md"
+      :busy="serviceBusy"
+      @update:open="!$event && (serviceForm = null)"
+    >
+      <form class="grid gap-4" novalidate @submit.prevent="submitService">
+        <AppField v-slot="{ id }" :label="t('files.webdav.field.listen')">
+          <AppInput
+            :id="id"
+            v-model="serviceForm.listen"
+            name="davsvc-listen"
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+          />
+        </AppField>
+        <AppField v-slot="{ id }" :label="t('files.webdav.field.host')">
+          <AppInput
+            :id="id"
+            v-model="serviceForm.host"
+            name="davsvc-host"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            class="font-mono"
+          />
+        </AppField>
+        <AppField v-slot="{ id }" :label="t('files.webdav.field.prefix')">
+          <AppInput
+            :id="id"
+            v-model="serviceForm.prefix"
+            name="davsvc-prefix"
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+          />
+        </AppField>
+        <AppAlert v-if="svcProblem" tone="error">{{ svcProblem }}</AppAlert>
+        <div class="flex justify-end gap-2">
+          <AppButton :disabled="serviceBusy" @click="serviceForm = null">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton type="submit" variant="primary" :loading="serviceBusy">{{
             t("common.save")
           }}</AppButton>
         </div>

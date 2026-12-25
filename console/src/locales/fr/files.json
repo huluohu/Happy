@@ -152,7 +152,10 @@
       "service": "Nom du service",
       "users": "Utilisateurs en écriture",
       "writer": "Compte écrivain",
-      "reader": "Nom du lecteur"
+      "reader": "Nom du lecteur",
+      "listen": "Adresse d'écoute",
+      "host": "Hôte d'accès",
+      "prefix": "Préfixe de chemin"
     },
     "hint": {
       "users": "Séparés par espaces ou virgules, 1 à 8."
@@ -162,7 +165,11 @@
       "id": "ID de ressource",
       "users": "Utilisateurs",
       "writer": "Écrivain",
-      "reader": "Lecteur"
+      "reader": "Lecteur",
+      "host": "Hôte",
+      "prefix": "Chemin",
+      "listen": "Écoute",
+      "enabled": "Activer"
     },
     "review": {
       "title": "Créer {service} ?",
@@ -178,13 +185,20 @@
       "not_found": "Le service n'est pas dans la liste.",
       "conflict": "Un service de ce nom existe, ou la version a avancé.",
       "reader_requires_stop": "Arrêtez le service avant d'accorder un lecteur.",
-      "unavailable": "Le stockage WebDAV est indisponible pour l'instant."
+      "unavailable": "Le stockage WebDAV est indisponible pour l'instant.",
+      "listen": "L'écoute doit être 127.0.0.1 avec un port de 1024 à 65535.",
+      "host": "L'hôte doit être un nom de domaine sans .localhost.",
+      "prefix": "Le chemin doit commencer par / et ne pas être la racine."
     },
     "action": {
-      "grant": "Autoriser un lecteur"
+      "grant": "Autoriser un lecteur",
+      "service": "Créer le service",
+      "stop": "Arrêter",
+      "start": "Démarrer"
     },
     "grantTitle": "Autoriser un lecteur en lecture seule",
-    "grantDescription": "Lier un compte en lecture seule à un compte écrivain inscrit ; le service doit être arrêté."
+    "grantDescription": "Lier un compte en lecture seule à un compte écrivain inscrit ; le service doit être arrêté.",
+    "serviceTitle": "Lier {name} à un écouteur"
   },
   "smb": {
     "title": "SMB",

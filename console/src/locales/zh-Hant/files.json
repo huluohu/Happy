@@ -152,7 +152,10 @@
       "service": "服務名",
       "users": "可讀寫用戶",
       "writer": "寫入帳戶",
-      "reader": "讀者帳戶名"
+      "reader": "讀者帳戶名",
+      "listen": "監聽位址",
+      "host": "存取域名",
+      "prefix": "路徑前綴"
     },
     "hint": {
       "users": "用空格或頓號分隔，1–8 個。"
@@ -162,7 +165,11 @@
       "id": "資源 ID",
       "users": "用戶",
       "writer": "寫入帳戶",
-      "reader": "讀者"
+      "reader": "讀者",
+      "host": "域名",
+      "prefix": "路徑",
+      "listen": "監聽",
+      "enabled": "啟用"
     },
     "review": {
       "title": "建立 {service}？",
@@ -178,13 +185,20 @@
       "not_found": "服務不在清單裡。",
       "conflict": "同名服務已存在，或版本已變化。",
       "reader_requires_stop": "先停用服務，再授權讀者。",
-      "unavailable": "WebDAV 儲存暫時不可用。"
+      "unavailable": "WebDAV 儲存暫時不可用。",
+      "listen": "監聽須為 127.0.0.1 與 1024–65535 的連接埠。",
+      "host": "域名須為不含 localhost 的域名形式。",
+      "prefix": "路徑須以 / 開頭且不是根路徑。"
     },
     "action": {
-      "grant": "授權讀者"
+      "grant": "授權讀者",
+      "service": "建立服務",
+      "stop": "停用",
+      "start": "啟用"
     },
     "grantTitle": "授權唯讀讀者",
-    "grantDescription": "為已註冊的寫入帳戶綁定一個唯讀帳戶；服務須先停用。"
+    "grantDescription": "為已註冊的寫入帳戶綁定一個唯讀帳戶；服務須先停用。",
+    "serviceTitle": "把 {name} 綁定到監聽"
   },
   "smb": {
     "title": "SMB",

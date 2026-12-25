@@ -152,7 +152,10 @@
       "service": "Servnomo",
       "users": "Skribaj uzantoj",
       "writer": "Skribkonto",
-      "reader": "Legantnomo"
+      "reader": "Legantnomo",
+      "listen": "Aŭskultadreso",
+      "host": "Alira gastigo",
+      "prefix": "Voja prefikso"
     },
     "hint": {
       "users": "Disigitaj per spacoj aŭ komoj, 1–8."
@@ -162,7 +165,11 @@
       "id": "Resursa ID",
       "users": "Uzantoj",
       "writer": "Skribanto",
-      "reader": "Leganto"
+      "reader": "Leganto",
+      "host": "Gastigo",
+      "prefix": "Vojo",
+      "listen": "Aŭskulto",
+      "enabled": "Ŝalti"
     },
     "review": {
       "title": "Krei {service}?",
@@ -178,13 +185,20 @@
       "not_found": "La servo ne estas en la listo.",
       "conflict": "Servo kun tiu nomo ekzistas, aŭ la versio avancis.",
       "reader_requires_stop": "Haltigu la servon antaŭ ol doni leganton.",
-      "unavailable": "La WebDAV-stokado nuntempe nedisponeblas."
+      "unavailable": "La WebDAV-stokado nuntempe nedisponeblas.",
+      "listen": "La aŭskulto devas esti 127.0.0.1 kun pordo 1024–65535.",
+      "host": "La gastigo devas esti domajno sen .localhost.",
+      "prefix": "La vojo devas komenciĝi per / kaj ne esti la radiko."
     },
     "action": {
-      "grant": "Doni leganton"
+      "grant": "Doni leganton",
+      "service": "Krei la servon",
+      "stop": "Haltigi",
+      "start": "Startigi"
     },
     "grantTitle": "Doni nur-legan leganton",
-    "grantDescription": "Ligi nur-legan konton al registrita skribanto; la servo devas esti haltigita."
+    "grantDescription": "Ligi nur-legan konton al registrita skribanto; la servo devas esti haltigita.",
+    "serviceTitle": "Ligi {name} al aŭskultanto"
   },
   "smb": {
     "title": "SMB",

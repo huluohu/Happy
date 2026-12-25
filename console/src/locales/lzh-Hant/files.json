@@ -152,7 +152,10 @@
       "service": "服之名",
       "users": "可讀寫之用戶",
       "writer": "寫戶",
-      "reader": "讀者戶名"
+      "reader": "讀者戶名",
+      "listen": "聽之址",
+      "host": "訪之名",
+      "prefix": "徑之首"
     },
     "hint": {
       "users": "以空格或頓號隔之，一至八。"
@@ -162,7 +165,11 @@
       "id": "資源之號",
       "users": "用戶",
       "writer": "寫戶",
-      "reader": "讀者"
+      "reader": "讀者",
+      "host": "名",
+      "prefix": "徑",
+      "listen": "聽",
+      "enabled": "啟"
     },
     "review": {
       "title": "立 {service} 乎？",
@@ -178,13 +185,20 @@
       "not_found": "服不在列。",
       "conflict": "同名已在，或版已變。",
       "reader_requires_stop": "先止其服，後授讀者。",
-      "unavailable": "WebDAV 之儲暫不可得。"
+      "unavailable": "WebDAV 之儲暫不可得。",
+      "listen": "聽須 127.0.0.1 與 1024 至 65535 之埠。",
+      "host": "名須為域名之式，不許 localhost。",
+      "prefix": "徑須以 / 起，而非根徑。"
     },
     "action": {
-      "grant": "許讀者"
+      "grant": "許讀者",
+      "service": "立服",
+      "stop": "止之",
+      "start": "啟之"
     },
     "grantTitle": "許唯讀之讀者",
-    "grantDescription": "為既註之寫戶繫一唯讀之戶；其服須先止。"
+    "grantDescription": "為既註之寫戶繫一唯讀之戶；其服須先止。",
+    "serviceTitle": "繫 {name} 於聽"
   },
   "smb": {
     "title": "SMB",

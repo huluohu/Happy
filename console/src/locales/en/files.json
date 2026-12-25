@@ -152,7 +152,10 @@
       "service": "Service name",
       "users": "Read-write users",
       "writer": "Writer account",
-      "reader": "Reader username"
+      "reader": "Reader username",
+      "listen": "Listen address",
+      "host": "Access host",
+      "prefix": "Path prefix"
     },
     "hint": {
       "users": "Separated by spaces or commas, 1–8."
@@ -162,7 +165,11 @@
       "id": "Resource ID",
       "users": "Users",
       "writer": "Writer",
-      "reader": "Reader"
+      "reader": "Reader",
+      "host": "Host",
+      "prefix": "Path",
+      "listen": "Listen",
+      "enabled": "Enable"
     },
     "review": {
       "title": "Create {service}?",
@@ -178,13 +185,20 @@
       "not_found": "The service is not in the list.",
       "conflict": "A service by that name exists, or the version moved on.",
       "reader_requires_stop": "Stop the service before granting a reader.",
-      "unavailable": "The WebDAV storage is unavailable right now."
+      "unavailable": "The WebDAV storage is unavailable right now.",
+      "listen": "The listen address must be 127.0.0.1 with a port from 1024 to 65535.",
+      "host": "The host must be a domain name and may not end in .localhost.",
+      "prefix": "The path must start with / and may not be the root."
     },
     "action": {
-      "grant": "Grant reader"
+      "grant": "Grant reader",
+      "service": "Create service",
+      "stop": "Stop",
+      "start": "Start"
     },
     "grantTitle": "Grant a read-only reader",
-    "grantDescription": "Bind a read-only account to a registered writer; the service must be stopped."
+    "grantDescription": "Bind a read-only account to a registered writer; the service must be stopped.",
+    "serviceTitle": "Bind {name} to a listener"
   },
   "smb": {
     "title": "SMB",

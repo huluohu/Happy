@@ -152,7 +152,10 @@
       "service": "服务名",
       "users": "可读写用户",
       "writer": "写账户",
-      "reader": "读者账户名"
+      "reader": "读者账户名",
+      "listen": "监听地址",
+      "host": "访问域名",
+      "prefix": "路径前缀"
     },
     "hint": {
       "users": "用空格或顿号分隔，1–8 个。"
@@ -162,7 +165,11 @@
       "id": "资源 ID",
       "users": "用户",
       "writer": "写账户",
-      "reader": "读者"
+      "reader": "读者",
+      "host": "域名",
+      "prefix": "路径",
+      "listen": "监听",
+      "enabled": "启用"
     },
     "review": {
       "title": "创建 {service}？",
@@ -178,13 +185,20 @@
       "not_found": "服务不在清单里。",
       "conflict": "同名服务已存在，或版本已变化。",
       "reader_requires_stop": "先停用服务，再授权读者。",
-      "unavailable": "WebDAV 存储暂时不可用。"
+      "unavailable": "WebDAV 存储暂时不可用。",
+      "listen": "监听须为 127.0.0.1 与 1024–65535 的端口。",
+      "host": "域名须为不含 localhost 的域名形式。",
+      "prefix": "路径须以 / 开头且不是根路径。"
     },
     "action": {
-      "grant": "授权读者"
+      "grant": "授权读者",
+      "service": "创建服务",
+      "stop": "停用",
+      "start": "启用"
     },
     "grantTitle": "授权只读读者",
-    "grantDescription": "为已注册的写账户绑定一个只读账户；服务须先停用。"
+    "grantDescription": "为已注册的写账户绑定一个只读账户；服务须先停用。",
+    "serviceTitle": "把 {name} 绑定到监听"
   },
   "smb": {
     "title": "SMB",
