@@ -82,17 +82,19 @@ const stateOf = (service: FTPServiceState) =>
 
 // ---- the draft editor -----------------------------------------------------------
 
+// The instance carries its timeouts as nanosecond durations and requires a
+// loopback control socket with at least one loopback client network.
 const defaultConfig = (): FTPConfig => ({
-  ControlListen: "0.0.0.0:",
-  PassiveFirst: 50000,
-  PassiveLast: 50010,
-  AllowedClients: [],
+  ControlListen: "127.0.0.1:23230",
+  PassiveFirst: 23231,
+  PassiveLast: 23238,
+  AllowedClients: ["127.0.0.1/32"],
   ServiceID: "",
   ImplicitTLS: false,
-  MaxSessions: 16,
-  IdleTimeout: 300,
-  TransferTimeout: 600,
-  SessionTimeout: 1800,
+  MaxSessions: 8,
+  IdleTimeout: 15e9,
+  TransferTimeout: 120e9,
+  SessionTimeout: 3600e9,
 });
 
 const editorOpen = ref(false);
@@ -203,11 +205,16 @@ const shownProblems = computed(() => {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(draft.name))
     found.name = "name_invalid";
   const listen = draft.config.ControlListen;
-  if (!listen.includes(":") || !/\d{4,5}$/.test(listen))
+  const port = Number(listen.slice(listen.indexOf(":") + 1));
+  if (
+    !/^127\.0\.0\.1:[0-9]{4,5}$/.test(listen) ||
+    port < 1024 ||
+    port > 65535
+  )
     found.listen = "listen_invalid";
   if (
     draft.config.PassiveLast < draft.config.PassiveFirst ||
-    draft.config.PassiveLast - draft.config.PassiveFirst > 64
+    draft.config.PassiveLast - draft.config.PassiveFirst > 31
   ) {
     found.passive = "passive_invalid";
   }
