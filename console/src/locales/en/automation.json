@@ -25,7 +25,7 @@
     },
     "empty": "No schedules yet.",
     "result": {
-      "removed": "Removed."
+      "applied": "Applied."
     },
     "error": {
       "invalid": "The schedule is not valid.",
@@ -33,6 +33,28 @@
       "not_found": "The schedule is gone.",
       "not_removable": "This schedule cannot be removed.",
       "blocked": "The scheduler is blocked right now."
+    },
+    "create": "New schedule",
+    "edit": "Edit",
+    "createTitle": "New scheduled task",
+    "editTitle": "Edit {name}",
+    "field": {
+      "name": "Name",
+      "service": "Service name",
+      "mode": "Mode",
+      "everySeconds": "Interval (seconds)",
+      "at": "Daily time",
+      "expression": "Cron expression"
+    },
+    "change": {
+      "name": "Name",
+      "service": "Service",
+      "mode": "Mode",
+      "enabled": "Enable"
+    },
+    "review": {
+      "title": "Save the scheduled task?",
+      "body": "Once confirmed it takes effect by receipt."
     }
   },
   "mcp": {

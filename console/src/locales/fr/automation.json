@@ -25,7 +25,7 @@
     },
     "empty": "Pas encore de tâches planifiées.",
     "result": {
-      "removed": "Retirée."
+      "applied": "Appliqué."
     },
     "error": {
       "invalid": "La tâche n'est pas valide.",
@@ -33,6 +33,28 @@
       "not_found": "La tâche a disparu.",
       "not_removable": "Cette tâche ne peut pas être retirée.",
       "blocked": "Le planificateur est bloqué pour l'instant."
+    },
+    "create": "Nouvelle tâche",
+    "edit": "Modifier",
+    "createTitle": "Nouvelle tâche planifiée",
+    "editTitle": "Modifier {name}",
+    "field": {
+      "name": "Nom",
+      "service": "Nom du service",
+      "mode": "Mode",
+      "everySeconds": "Intervalle (secondes)",
+      "at": "Heure quotidienne",
+      "expression": "Expression cron"
+    },
+    "change": {
+      "name": "Nom",
+      "service": "Service",
+      "mode": "Mode",
+      "enabled": "Activer"
+    },
+    "review": {
+      "title": "Enregistrer la tâche planifiée ?",
+      "body": "Confirmé, elle prend effet par reçu."
     }
   },
   "mcp": {

@@ -1,7 +1,7 @@
 {
   "schedules": {
-    "title": "Planitaj taskoj",
-    "description": "Servostataj kontroloj je fiksita tempo: kreado kaj redakto en la malnova konsolo; \\u0109i tie vi rigardas kaj forigas.",
+    "title": "Rclone",
+    "description": "Copy the vault's files to a configured remote with rclone.",
     "readonly": "Vi nur povas rigardi; \\u015dan\\u011doj bezonas administranton.",
     "items": "Taskoj",
     "remove": "Forigi",
@@ -25,7 +25,7 @@
     },
     "empty": "Ankora\\u016d ne planitaj taskoj.",
     "result": {
-      "removed": "Forigita."
+      "applied": "Aplikita."
     },
     "error": {
       "invalid": "La tasko ne validas.",
@@ -33,6 +33,28 @@
       "not_found": "La tasko malaperis.",
       "not_removable": "\\u0108i tiu tasko ne forigeblas.",
       "blocked": "La planigilo estas blokita nuntempe."
+    },
+    "create": "Nova tasko",
+    "edit": "Redakti",
+    "createTitle": "Nova planita tasko",
+    "editTitle": "Redakti {name}",
+    "field": {
+      "name": "Nomo",
+      "service": "Servnomo",
+      "mode": "ReĝimS",
+      "everySeconds": "Intervalo (sekundoj)",
+      "at": "Daily time",
+      "expression": "Cron esprimo"
+    },
+    "change": {
+      "name": "Nomo",
+      "service": "Servo",
+      "mode": "ReĝimS",
+      "enabled": "Ŝalti"
+    },
+    "review": {
+      "title": "Konservi la planitan taskon?",
+      "body": "Konfirmita, \\u011di efektivi\\u011das per ricevilo."
     }
   },
   "mcp": {

@@ -25,7 +25,7 @@
     },
     "empty": "未有計之業。",
     "result": {
-      "removed": "已去。"
+      "applied": "已行。"
     },
     "error": {
       "invalid": "計不合。",
@@ -33,6 +33,28 @@
       "not_found": "計不在。",
       "not_removable": "此計不可去。",
       "blocked": "調度暫阻。"
+    },
+    "create": "新立計",
+    "edit": "纂",
+    "createTitle": "新立計之業",
+    "editTitle": "纂 {name}",
+    "field": {
+      "name": "名",
+      "service": "服名",
+      "mode": "法",
+      "everySeconds": "隔秒",
+      "at": "日時",
+      "expression": "Cron 式"
+    },
+    "change": {
+      "name": "名",
+      "service": "服",
+      "mode": "法",
+      "enabled": "啟"
+    },
+    "review": {
+      "title": "存計之業乎？",
+      "body": "認後依收據而行。"
     }
   },
   "mcp": {
