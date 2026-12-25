@@ -292,6 +292,7 @@ export function ftpProblem(error: unknown): string {
     case "approval_expired":
     case "approval_binding":
     case "idempotency_conflict":
+    case "config_conflict":
       return "services.error.plan_expired";
     case "recovery_required":
       return "services.error.unavailable";
