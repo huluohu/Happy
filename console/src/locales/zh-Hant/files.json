@@ -293,10 +293,13 @@
       "listen": "監聽位址",
       "passiveFirst": "被動埠起",
       "passiveLast": "被動埠止",
-      "users": "用戶與口令"
+      "users": "用戶與口令",
+      "certificate": "憑證服務",
+      "keyPEM": "私鑰 PEM"
     },
     "hint": {
-      "users": "每項形如 用戶名:口令，空格分隔，1–8 個。"
+      "users": "每項形如 用戶名:口令，空格分隔，1–8 個。",
+      "certificate": "FTP 用已啟用憑證服務的憑證與本服務的私鑰。"
     },
     "change": {
       "name": "名稱",
@@ -309,7 +312,8 @@
     },
     "result": {
       "applied": "已應用。",
-      "stopped": "已停止。"
+      "stopped": "已停止。",
+      "staged": "已暫存。"
     },
     "problem": {
       "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線和連字號，最長 48 個字元。",
@@ -331,6 +335,9 @@
     "account": {
       "title": "暫停帳戶",
       "body": "帳戶 {account} 將暫停 FTP 存取。"
+    },
+    "action": {
+      "stageTLS": "暫存私鑰"
     }
   },
   "rclone": {

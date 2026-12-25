@@ -293,10 +293,13 @@
       "listen": "聽址",
       "passiveFirst": "被動埠起",
       "passiveLast": "被動埠止",
-      "users": "用戶與口令"
+      "users": "用戶與口令",
+      "certificate": "證之服",
+      "keyPEM": "私鑰 PEM"
     },
     "hint": {
-      "users": "每項如 用戶:口令，空格隔之，一至八。"
+      "users": "每項如 用戶:口令，空格隔之，一至八。",
+      "certificate": "FTP 用既啟證服之證與此服之鑰。"
     },
     "change": {
       "name": "名",
@@ -309,7 +312,8 @@
     },
     "result": {
       "applied": "已行。",
-      "stopped": "已止。"
+      "stopped": "已止。",
+      "staged": "已暫。"
     },
     "problem": {
       "name_invalid": "名當以字母或數字為首，至長四十八字。",
@@ -331,6 +335,9 @@
     "account": {
       "title": "暫其戶",
       "body": "戶 {account} 將暫其訪。"
+    },
+    "action": {
+      "stageTLS": "暫其鑰"
     }
   },
   "rclone": {

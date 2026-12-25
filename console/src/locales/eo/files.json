@@ -293,10 +293,13 @@
       "listen": "Aŭskulta adreso",
       "passiveFirst": "Pasiva porto de",
       "passiveLast": "Pasiva porto ĝis",
-      "users": "Uzantoj kaj pasvortoj"
+      "users": "Uzantoj kaj pasvortoj",
+      "certificate": "Atestilservo",
+      "keyPEM": "Privata ŝlosilo PEM"
     },
     "hint": {
-      "users": "Ĉiu eniro aspektas kiel uzanto:pasvorto, disigitaj per spacoj, 1–8."
+      "users": "Ĉiu eniro aspektas kiel uzanto:pasvorto, disigitaj per spacoj, 1–8.",
+      "certificate": "FTP uzas la atestilon de ŝaltita atestilservo kun la privata ŝlosilo de ĉi tiu servo."
     },
     "change": {
       "name": "Nomo",
@@ -309,7 +312,8 @@
     },
     "result": {
       "applied": "Aplikita.",
-      "stopped": "Haltigita."
+      "stopped": "Haltigita.",
+      "staged": "Deponezita."
     },
     "problem": {
       "name_invalid": "La nomo komenciĝas per litero aŭ cifero kaj uzas nur literojn, ciferojn, substrekojn kaj streketojn, ĝis 48 signoj.",
@@ -331,6 +335,9 @@
     "account": {
       "title": "Suspendi konto",
       "body": "Konto {account} perdos FTP-aliron."
+    },
+    "action": {
+      "stageTLS": "Deponezi la ŝlosilon"
     }
   },
   "rclone": {

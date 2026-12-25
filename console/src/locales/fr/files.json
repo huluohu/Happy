@@ -293,10 +293,13 @@
       "listen": "Adresse d'écoute",
       "passiveFirst": "Port passif début",
       "passiveLast": "Port passif fin",
-      "users": "Utilisateurs et mots de passe"
+      "users": "Utilisateurs et mots de passe",
+      "certificate": "Service de certificats",
+      "keyPEM": "Clé privée PEM"
     },
     "hint": {
-      "users": "Chaque entrée ressemble à user:motdepasse, séparées par espaces, 1 à 8."
+      "users": "Chaque entrée ressemble à user:motdepasse, séparées par espaces, 1 à 8.",
+      "certificate": "FTP utilise le certificat d'un service de certificats activé avec la clé privée de ce service."
     },
     "change": {
       "name": "Nom",
@@ -309,7 +312,8 @@
     },
     "result": {
       "applied": "Appliqué.",
-      "stopped": "Arrêté."
+      "stopped": "Arrêté.",
+      "staged": "Déposée."
     },
     "problem": {
       "name_invalid": "Le nom commence par une lettre ou un chiffre et ne garde que lettres, chiffres, tirets du bas et traits d'union, 48 caractères au plus.",
@@ -331,6 +335,9 @@
     "account": {
       "title": "Suspendre le compte",
       "body": "Le compte {account} perdra l'accès FTP."
+    },
+    "action": {
+      "stageTLS": "Déposer la clé"
     }
   },
   "rclone": {

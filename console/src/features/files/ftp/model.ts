@@ -213,6 +213,28 @@ export function cancelFTP(planId: string): Promise<void> {
 }
 
 /** Stages the users of a service; the stage id rides the review. */
+/** Stages the private key of one stored certificate service, for FTP's own TLS. */
+export function stageFTPTLS(input: {
+  name: string;
+  certificate: string;
+  version: number;
+  keyPEM: string;
+}): Promise<{ id: string }> {
+  return request<unknown>("/api/ftp/stage-tls", {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !isText((value as Record<string, unknown>).id)
+    ) {
+      throw new Error("ftp_invalid");
+    }
+    return { id: (value as Record<string, string>).id };
+  });
+}
+
 export function stageCredentials(input: {
   name: string;
   users: { username: string; password: string }[];

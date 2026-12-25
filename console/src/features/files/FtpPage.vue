@@ -10,7 +10,9 @@ import AppIcon from "../../components/ui/AppIcon.vue";
 import AppEmptyState from "../../components/ui/AppEmptyState.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
+import AppSelect from "../../components/ui/AppSelect.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
+import AppTextarea from "../../components/ui/AppTextarea.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import { request } from "../../app/api";
@@ -19,6 +21,7 @@ import { useServices } from "../services/useServices";
 import {
   cancelFTP,
   stageCredentials,
+  stageFTPTLS,
   executeFTP,
   fetchFTPStatus,
   ftpProblem,
@@ -93,19 +96,57 @@ const defaultConfig = (): FTPConfig => ({
 });
 
 const editorOpen = ref(false);
-const editor = ref<{ name: string; config: FTPConfig; users: string } | null>(
-  null,
-);
+const editor = ref<{
+  name: string;
+  config: FTPConfig;
+  users: string;
+  certificate: string;
+  keyPEM: string;
+  materialId: string;
+} | null>(null);
 const editorAttempted = ref(false);
 const editorProblem = ref("");
 const stagedId = ref("");
 
 function openEditor(): void {
-  editor.value = { name: "", config: defaultConfig(), users: "" };
+  editor.value = {
+    name: "",
+    config: defaultConfig(),
+    users: "",
+    certificate: "",
+    keyPEM: "",
+    materialId: "",
+  };
   editorAttempted.value = false;
   editorProblem.value = "";
   stagedId.value = "";
   editorOpen.value = true;
+}
+
+// FTP serves its own TLS: the private key of one stored certificate service
+// is staged first, and the review binds the resulting material.
+const certificateServices = computed(() =>
+  (services.value?.services ?? [])
+    .filter((spec) => spec.kind === "certificate" && spec.enabled === true)
+    .map((spec) => String(spec.name)),
+);
+
+async function stageTLS(): Promise<void> {
+  const draft = editor.value;
+  if (!draft || busy.value) return;
+  editorProblem.value = "";
+  try {
+    const material = await stageFTPTLS({
+      name: draft.name,
+      certificate: draft.certificate,
+      version: services.value?.version ?? 0,
+      keyPEM: draft.keyPEM,
+    });
+    draft.materialId = material.id;
+    notice.value = { tone: "notice", text: t("files.ftp.result.staged") };
+  } catch (e) {
+    editorProblem.value = t(ftpProblem(e));
+  }
 }
 
 const accountDialog = ref<string | null>(null);
@@ -229,6 +270,8 @@ async function submitEditor(): Promise<void> {
       version: status.value?.version ?? 0,
       config: draft.config,
       authStageId,
+      certificate: draft.certificate,
+      materialId: draft.materialId,
     });
     review.value = {
       planId: answer.id,
@@ -508,6 +551,53 @@ async function stop(service: FTPServiceState): Promise<void> {
             spellcheck="false"
           />
         </AppField>
+        <AppField
+          v-slot="{ id }"
+          :label="t('files.ftp.field.certificate')"
+          :hint="t('files.ftp.hint.certificate')"
+        >
+          <AppSelect
+            :id="id"
+            v-model="editor.certificate"
+            name="ftp-cert"
+            :label="t('files.ftp.field.certificate')"
+            fill
+          >
+            <option value="">—</option>
+            <option v-for="name in certificateServices" :key="name" :value="name">
+              {{ name }}
+            </option>
+          </AppSelect>
+        </AppField>
+        <AppField
+          v-if="editor.certificate && !editor.materialId"
+          v-slot="{ id }"
+          :label="t('files.ftp.field.keyPEM')"
+        >
+          <AppTextarea
+            :id="id"
+            v-model="editor.keyPEM"
+            name="ftp-key"
+            :rows="4"
+            spellcheck="false"
+            autocomplete="off"
+            class="font-mono"
+          />
+        </AppField>
+        <div v-if="editor.certificate" class="flex items-center gap-3">
+          <AppButton
+            type="button"
+            :disabled="busy || !editor.keyPEM || !!editor.materialId"
+            :loading="busy"
+            @click="stageTLS"
+          >
+            {{
+              editor.materialId
+                ? t("files.ftp.result.staged")
+                : t("files.ftp.action.stageTLS")
+            }}
+          </AppButton>
+        </div>
         <AppAlert v-if="editorProblem" tone="error">{{
           editorProblem
         }}</AppAlert>

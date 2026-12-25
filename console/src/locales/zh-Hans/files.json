@@ -293,10 +293,13 @@
       "listen": "监听地址",
       "passiveFirst": "被动端口起",
       "passiveLast": "被动端口止",
-      "users": "用户与口令"
+      "users": "用户与口令",
+      "certificate": "证书服务",
+      "keyPEM": "私钥 PEM"
     },
     "hint": {
-      "users": "每项形如 用户名:口令，空格分隔，1–8 个。"
+      "users": "每项形如 用户名:口令，空格分隔，1–8 个。",
+      "certificate": "FTP 用已启用证书服务的证书与本服务的私钥。"
     },
     "change": {
       "name": "名称",
@@ -309,7 +312,8 @@
     },
     "result": {
       "applied": "已应用。",
-      "stopped": "已停止。"
+      "stopped": "已停止。",
+      "staged": "已暂存。"
     },
     "problem": {
       "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
@@ -331,6 +335,9 @@
     "account": {
       "title": "挂起账户",
       "body": "账户 {account} 将暂停 FTP 访问。"
+    },
+    "action": {
+      "stageTLS": "暂存私钥"
     }
   },
   "rclone": {
