@@ -123,7 +123,13 @@
     "cloud": {
       "title": "Nuba AI",
       "available": "Disponebla",
-      "unavailable": "Nedisponebla"
+      "unavailable": "Nedisponebla",
+      "explain": "Respondas {model} de {provider}; la demando lasas ĉi tiun maŝinon.",
+      "unavailableBody": "Neniu nuba provizanto agordita, aŭ la funkcio malŝaltas.",
+      "reviewTitle": "Sendi al la nubo?",
+      "reviewBody": "La demando iras al ekstera provizanto: ĝi malkaŝiĝas, povas konserviĝi kaj povas kosti. La konsento-frazo devas koincidi vortovorte.",
+      "consent": "Konsento-frazo",
+      "model": "Provizanto kaj modelo"
     },
     "field": {
       "question": "Demando",
@@ -137,7 +143,10 @@
       "empty": "Unue skribu vian demandon.",
       "noAnswer": "Neniu respondo estis produktita; reprovu baldaŭ.",
       "budget": "La demanda kvanto eluziĝis; reprovu poste.",
-      "unavailable": "La loka asistanto ne disponeblas."
+      "unavailable": "La loka asistanto ne disponeblas.",
+      "cloudUnavailable": "Neniu nuba provizanto agordita, aŭ la funkcio malŝaltas.",
+      "consent": "La demando iras al ekstera provizanto: ĝi malkaŝiĝas, povas konserviĝi kaj povas kosti. La konsento-frazo devas koincidi vortovorte.",
+      "provider": "Neniu nuba provizanto agordita, aŭ la funkcio malŝaltas."
     },
     "ask": "Demandi",
     "cancel": "Ĉesi respondon",

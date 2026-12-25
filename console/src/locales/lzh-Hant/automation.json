@@ -123,7 +123,13 @@
     "cloud": {
       "title": "雲端 AI",
       "available": "可用",
-      "unavailable": "不可用"
+      "unavailable": "不可用",
+      "explain": "由 {provider} 之 {model} 對答；所問出於本機。",
+      "unavailableBody": "機未設雲之供方，或其功未啟。",
+      "reviewTitle": "發於雲乎？",
+      "reviewBody": "所問將發於外之供方：其文見露、或見存，或生費。確認語須逐字同。",
+      "consent": "確認之語",
+      "model": "供方與模型"
     },
     "field": {
       "question": "所問",
@@ -137,7 +143,10 @@
       "empty": "先書所問。",
       "noAnswer": "未有答，請再試。",
       "budget": "問數已盡，請後再試。",
-      "unavailable": "機內助手暫不可得。"
+      "unavailable": "機內助手暫不可得。",
+      "cloudUnavailable": "機未設雲之供方，或其功未啟。",
+      "consent": "所問將發於外之供方：其文見露、或見存，或生費。確認語須逐字同。",
+      "provider": "機未設雲之供方，或其功未啟。"
     },
     "ask": "問",
     "cancel": "罷其答",

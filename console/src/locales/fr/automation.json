@@ -123,7 +123,13 @@
     "cloud": {
       "title": "IA cloud",
       "available": "Disponible",
-      "unavailable": "Indisponible"
+      "unavailable": "Indisponible",
+      "explain": "Répondu par {model} de {provider} ; la demande quitte cette machine.",
+      "unavailableBody": "Aucun fournisseur cloud configuré, ou fonction désactivée.",
+      "reviewTitle": "Envoyer vers le cloud ?",
+      "reviewBody": "La demande part chez un fournisseur externe : elle est divulguée, peut être conservée et peut entraîner des frais. La phrase de consentement doit correspondre verbatim.",
+      "consent": "Phrase de consentement",
+      "model": "Fournisseur et modèle"
     },
     "field": {
       "question": "Question",
@@ -137,7 +143,10 @@
       "empty": "Écrivez d'abord votre question.",
       "noAnswer": "Aucune réponse produite ; réessayez bientôt.",
       "budget": "Le quota de questions est atteint ; réessayez plus tard.",
-      "unavailable": "L'assistant local est indisponible."
+      "unavailable": "L'assistant local est indisponible.",
+      "cloudUnavailable": "Aucun fournisseur cloud configuré, ou fonction désactivée.",
+      "consent": "La demande part chez un fournisseur externe : elle est divulguée, peut être conservée et peut entraîner des frais. La phrase de consentement doit correspondre verbatim.",
+      "provider": "Aucun fournisseur cloud configuré, ou fonction désactivée."
     },
     "ask": "Demander",
     "cancel": "Arrêter la réponse",

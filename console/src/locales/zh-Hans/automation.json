@@ -123,7 +123,13 @@
     "cloud": {
       "title": "云端 AI",
       "available": "可用",
-      "unavailable": "不可用"
+      "unavailable": "不可用",
+      "explain": "由 {provider} 的 {model} 回答；提示词会离开本机。",
+      "unavailableBody": "本机未配置云提供方，或功能未开启。",
+      "reviewTitle": "发送到云端？",
+      "reviewBody": "提示词将发送给外部提供方：内容会被披露、可能被保留，并可能产生费用。确认语句逐字一致。",
+      "consent": "确认语句",
+      "model": "提供方与模型"
     },
     "field": {
       "question": "问题",
@@ -137,7 +143,10 @@
       "empty": "先写下你的问题。",
       "noAnswer": "没有产出回答，请稍后再试。",
       "budget": "提问次数已达上限，请稍后再试。",
-      "unavailable": "本机助手暂不可用。"
+      "unavailable": "本机助手暂不可用。",
+      "cloudUnavailable": "本机未配置云提供方，或功能未开启。",
+      "consent": "提示词将发送给外部提供方：内容会被披露、可能被保留，并可能产生费用。确认语句逐字一致。",
+      "provider": "本机未配置云提供方，或功能未开启。"
     },
     "ask": "提问",
     "cancel": "取消作答",

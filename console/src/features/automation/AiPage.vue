@@ -11,6 +11,14 @@ import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTextarea from "../../components/ui/AppTextarea.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
+import {
+  cancelCloud,
+  cloudAIProblem,
+  executeCloud,
+  fetchCloudDescriptor,
+  previewCloud,
+  type CloudAIReview,
+} from "./cloudai/model";
 import { useServices } from "../services/useServices";
 import {
   aiProblem,
@@ -38,6 +46,15 @@ const descriptorQuery = useQuery({
   enabled: writable,
 });
 const descriptor = computed(() => descriptorQuery.data.value);
+
+const cloudQuery = useQuery({
+  queryKey: ["ai-cloud"],
+  queryFn: fetchCloudDescriptor,
+  refetchInterval: 60_000,
+  retry: false,
+  enabled: writable,
+});
+const cloud = computed(() => cloudQuery.data.value);
 
 const shareable = computed(() =>
   (services.value?.services ?? []).map((spec) => String(spec.name)),
@@ -131,6 +148,58 @@ async function poll(jobId: string): Promise<void> {
       text: t("automation.ai.error.noAnswer"),
     };
   }
+}
+
+// ---- the cloud ask: same shape, plus the consent phrase ------------------------
+
+const cloudBusy = ref(false);
+const cloudReview = ref<CloudAIReview | null>(null);
+const cloudProblem = ref("");
+const cloudAnswer = ref<string | null>(null);
+
+async function askCloud(): Promise<void> {
+  if (cloudBusy.value) return;
+  if (!question.value.trim()) {
+    cloudProblem.value = t("automation.ai.error.empty");
+    return;
+  }
+  cloudBusy.value = true;
+  cloudProblem.value = "";
+  try {
+    cloudReview.value = await previewCloud(question.value.trim());
+  } catch (e) {
+    cloudProblem.value = t(cloudAIProblem(e));
+  } finally {
+    cloudBusy.value = false;
+  }
+}
+
+async function applyCloud(): Promise<void> {
+  const current = cloudReview.value;
+  if (!current || cloudBusy.value) return;
+  cloudBusy.value = true;
+  cloudProblem.value = "";
+  try {
+    const outcome = await executeCloud(current);
+    cloudReview.value = null;
+    if (outcome.status === "succeeded" && outcome.text) {
+      cloudAnswer.value = outcome.text;
+    } else {
+      cloudProblem.value = t("automation.ai.error.noAnswer");
+    }
+  } catch (e) {
+    cloudProblem.value = t(cloudAIProblem(e));
+  } finally {
+    cloudBusy.value = false;
+  }
+}
+
+function dismissCloud(): void {
+  const current = cloudReview.value;
+  cloudReview.value = null;
+  cloudProblem.value = "";
+  if (current && !cloudBusy.value)
+    void cancelCloud(current.id).catch(() => undefined);
 }
 
 async function stop(): Promise<void> {
@@ -257,6 +326,47 @@ function reset(): void {
       </p>
     </AppCard>
 
+    <AppCard :title="t('automation.ai.cloud.title')">
+      <template #badge>
+        <AppStatus
+          v-if="!cloudQuery.isPending.value"
+          :tone="cloud?.available ? 'ok' : 'muted'"
+        >
+          {{
+            cloud?.available
+              ? t("automation.ai.cloud.available")
+              : t("automation.ai.cloud.unavailable")
+          }}
+        </AppStatus>
+        <span v-else class="text-xs text-muted">{{ t("common.loading") }}</span>
+      </template>
+
+      <template v-if="cloud?.available">
+        <div class="grid gap-3 px-5 py-4 text-[13px]">
+          <p class="text-muted">
+            {{
+              t("automation.ai.cloud.explain", {
+                provider: cloud.provider ?? "",
+                model: cloud.model ?? "",
+              })
+            }}
+          </p>
+          <p v-if="cloudAnswer" class="whitespace-pre-wrap">{{
+            cloudAnswer
+          }}</p>
+          <div class="flex justify-end">
+            <AppButton variant="primary" :loading="cloudBusy" @click="askCloud">
+              {{ t("automation.ai.ask") }}
+            </AppButton>
+          </div>
+          <AppAlert v-if="cloudProblem" tone="error">{{ cloudProblem }}</AppAlert>
+        </div>
+      </template>
+      <p v-else class="px-5 py-4 text-[13px] text-muted">
+        {{ t("automation.ai.cloud.unavailableBody") }}
+      </p>
+    </AppCard>
+
     <ChangeReviewDialog
       :open="review !== null"
       :title="t('automation.ai.reviewTitle')"
@@ -280,6 +390,41 @@ function reset(): void {
       :problem="reviewProblem"
       @update:open="!$event && dismissReview()"
       @apply="applyReview"
+    />
+
+    <!-- the cloud review: the consent phrase is the point -->
+    <ChangeReviewDialog
+      :open="cloudReview !== null"
+      :title="t('automation.ai.cloud.reviewTitle')"
+      :description="t('automation.ai.cloud.reviewBody')"
+      :changes="[
+        {
+          field: 'prompt',
+          before: '',
+          after: cloudReview?.prompt ?? '',
+        },
+        {
+          field: 'consent',
+          before: '',
+          after: cloudReview?.consent ?? '',
+        },
+        {
+          field: 'model',
+          before: '',
+          after:
+            cloudReview ? `${cloudReview.provider} · ${cloudReview.model}` : '',
+        },
+      ]"
+      :labels="{
+        prompt: t('automation.ai.field.question'),
+        consent: t('automation.ai.cloud.consent'),
+        model: t('automation.ai.cloud.model'),
+      }"
+      :values="{}"
+      :busy="cloudBusy"
+      :problem="cloudProblem"
+      @update:open="!$event && dismissCloud()"
+      @apply="applyCloud"
     />
   </template>
 </template>

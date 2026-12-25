@@ -123,7 +123,13 @@
     "cloud": {
       "title": "雲端 AI",
       "available": "可用",
-      "unavailable": "不可用"
+      "unavailable": "不可用",
+      "explain": "由 {provider} 的 {model} 回答；提示詞會離開本機。",
+      "unavailableBody": "本機未設定雲提供方，或功能未開啟。",
+      "reviewTitle": "傳送到雲端？",
+      "reviewBody": "提示詞將傳送給外部提供方：內容會被揭露、可能被保留，並可能產生費用。確認語句逐字一致。",
+      "consent": "確認語句",
+      "model": "提供方與模型"
     },
     "field": {
       "question": "問題",
@@ -137,7 +143,10 @@
       "empty": "先寫下你的問題。",
       "noAnswer": "沒有產出回答，請稍後再試。",
       "budget": "提問次數已達上限，請稍後再試。",
-      "unavailable": "本機助手暫不可用。"
+      "unavailable": "本機助手暫不可用。",
+      "cloudUnavailable": "本機未設定雲提供方，或功能未開啟。",
+      "consent": "提示詞將傳送給外部提供方：內容會被揭露、可能被保留，並可能產生費用。確認語句逐字一致。",
+      "provider": "本機未設定雲提供方，或功能未開啟。"
     },
     "ask": "提問",
     "cancel": "取消作答",
