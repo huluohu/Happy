@@ -39,17 +39,20 @@ describe("the snapshot", () => {
 
   it("is fetched with the session's stamps", async () => {
     const fetchMock = vi.fn(
-      async () => new Response(JSON.stringify(snapshot), { status: 200 }),
+      async (input: string | URL) => {
+        void input;
+        return new Response(JSON.stringify(snapshot), { status: 200 });
+      },
     );
     vi.stubGlobal("fetch", fetchMock);
     await fetchVault();
-    expect(String(fetchMock.mock.calls[0][0])).toBe("/api/files");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/files");
   });
 });
 
 describe("staging bytes", () => {
   it("reserves, sends the raw body, and reads the stage back", async () => {
-    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
       const path = String(input);
       if (path.endsWith("/stages"))
         return new Response(
@@ -90,7 +93,7 @@ describe("staging bytes", () => {
 
 describe("mutations", () => {
   it("previews a publish and executes with the confirm key", async () => {
-    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
       const path = String(input);
       if (path.endsWith("/preview"))
         return new Response(

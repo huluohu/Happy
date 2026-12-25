@@ -83,6 +83,13 @@
       "capacity": "La fonto estas plena.",
       "unavailable": "La dosierstokado nuntempe nedisponeblas.",
       "file_missing": "Unue elektu dosieron."
+    },
+    "init": {
+      "title": "Unue krei la fonton",
+      "body": "Ĉi tiu instalaĵo ankoraŭ ne havas dosierfonton: la unua uzo kreas ĝin, kaj nur tiam dosieroj enstoriĝas.",
+      "store": "Fonta identigilo",
+      "start": "Krei la fonton",
+      "readonly": "Neniu fonto ekzistas; krei unu bezonas administranton."
     }
   }
 }

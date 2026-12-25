@@ -83,6 +83,13 @@
       "capacity": "Le coffre est plein.",
       "unavailable": "Le stockage est indisponible pour l'instant.",
       "file_missing": "Choisissez d'abord un fichier."
+    },
+    "init": {
+      "title": "Créer d'abord le coffre",
+      "body": "Cette instance n'a pas encore de coffre : le premier usage le crée, et seulement ensuite les fichiers se stockent.",
+      "store": "Identifiant du coffre",
+      "start": "Créer le coffre",
+      "readonly": "Aucun coffre n'existe encore ; sa création demande un administrateur."
     }
   }
 }

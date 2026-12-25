@@ -33,6 +33,12 @@
 
 `/files/files`（路由名 `files`）。快照表（active/trash 过滤、搜索、排序）、上传（stage → body → preview publish → execute）、重命名/进纸篓/恢复/发布（通用 preview→execute→receipt）、下载（POST→附件流）、配额限制展示。
 
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/files/vault/model.ts`：快照逐字段解析；暂存=预约（JSON）→裸体上传（`X-Happy-File-Stage` 头）；publish/trash/restore/rename 四种 mutation 走 preview→execute（key 为一次性 `k-` 串）；下载 POST-JSON → octet-stream（`downloadBytes`）。
+- **真浏览器发现：全新实例的 `GET /api/files` 答 409 `files_conflict`——库本身还不存在**，必须先走 `/api/files/initialize/{preview,execute}`（version=配置版本）。页面补初始化卡（库标识+摘要→应用），与上传/改名共用复核文案。
+- 真浏览器验证：建库（fs-…+摘要复核）→ 上传 212 B 文件经复核 → 列表（名称/大小/指纹/限制行）如实。
+- 测试：模型 6（快照解析、暂存裸体与头、mutation 请求体、拒绝码）+ 页面 4（清单与指纹缩短、改名经复核、纸篓、只读）。
+
 ### Task 3: 文件夹库
 
 `/files/files` 页内的文件夹库区：树导航（parent=root|d-…）、建目录、改名/移动、文件进/出/恢复、上传与下载、断点续传起步。

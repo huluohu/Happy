@@ -83,6 +83,13 @@
       "capacity": "The vault is full.",
       "unavailable": "The file storage is unavailable right now.",
       "file_missing": "Choose a file first."
+    },
+    "init": {
+      "title": "Create the vault first",
+      "body": "This instance has no file vault yet: the first use creates it, and only then can files be stored.",
+      "store": "Store ID",
+      "start": "Create the vault",
+      "readonly": "No vault exists yet; creating one takes an administrator."
     }
   }
 }

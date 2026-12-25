@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { ApiError } from "../../app/api";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
@@ -20,6 +21,9 @@ import {
   downloadFile,
   executeMutation,
   fetchVault,
+  initializeCancel,
+  initializeExecute,
+  initializePreview,
   previewMutation,
   stageFile,
   vaultProblem,
@@ -52,6 +56,58 @@ async function refresh(): Promise<void> {
 
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
 const busy = ref(false);
+
+// A vault the instance has never initialized answers 409: the store itself
+// is created first, through the same review as everything else.
+const needsInit = computed(
+  () =>
+    vaultError.value instanceof ApiError &&
+    (vaultError.value as ApiError).code === "files_conflict",
+);
+const initBusy = ref(false);
+const initPlan = ref<{ id: string; storeId: string; digest: string } | null>(null);
+const initProblem = ref("");
+
+async function startInit(): Promise<void> {
+  if (initBusy.value) return;
+  initBusy.value = true;
+  initProblem.value = "";
+  try {
+    const plan = await initializePreview(services.value?.version ?? 0);
+    initPlan.value = { id: plan.id, storeId: plan.storeId, digest: plan.digest };
+  } catch (e) {
+    initProblem.value = t(vaultProblem(e));
+  } finally {
+    initBusy.value = false;
+  }
+}
+
+async function applyInit(): Promise<void> {
+  const plan = initPlan.value;
+  if (!plan || initBusy.value) return;
+  initBusy.value = true;
+  initProblem.value = "";
+  try {
+    await initializeExecute(
+      plan.id,
+      `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
+    );
+    initPlan.value = null;
+    notice.value = { tone: "notice", text: t("files.vault.result.applied") };
+    await refresh();
+  } catch (e) {
+    initProblem.value = t(vaultProblem(e));
+  } finally {
+    initBusy.value = false;
+  }
+}
+
+function dismissInit(): void {
+  const plan = initPlan.value;
+  initPlan.value = null;
+  if (plan && !initBusy.value)
+    void initializeCancel(plan.id).catch(() => undefined);
+}
 
 const filters = ["active", "trash"] as const;
 type Filter = (typeof filters)[number];
@@ -337,9 +393,48 @@ async function download(item: VaultItem): Promise<void> {
     </template>
   </PageHeader>
 
-  <AppAlert v-if="vaultError" tone="error">{{ t(vaultProblem(vaultError)) }}</AppAlert>
+  <AppAlert v-if="vaultError && !needsInit" tone="error">{{
+    t(vaultProblem(vaultError))
+  }}</AppAlert>
   <p v-else-if="vaultQuery.isPending.value && writable" role="status" class="text-sm text-muted">
     {{ t("common.loading") }}
+  </p>
+
+  <AppCard
+    v-else-if="needsInit && writable"
+    :title="t('files.vault.init.title')"
+  >
+    <div class="grid gap-3 px-5 py-4 text-[13px]">
+      <p class="text-muted">{{ t("files.vault.init.body") }}</p>
+      <div v-if="initPlan" class="grid gap-1">
+        <p>
+          {{ t("files.vault.init.store") }}:
+          <span class="font-mono">{{ initPlan.storeId }}</span>
+        </p>
+        <p class="font-mono text-xs text-muted">{{
+          initPlan.digest.slice(0, 16)
+        }}</p>
+        <AppAlert v-if="initProblem" tone="error">{{
+          initProblem
+        }}</AppAlert>
+        <div class="mt-1 flex justify-end gap-2">
+          <AppButton :disabled="initBusy" @click="dismissInit">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton variant="primary" :loading="initBusy" @click="applyInit">
+            {{ t("common.apply") }}
+          </AppButton>
+        </div>
+      </div>
+      <div v-else class="flex justify-end">
+        <AppButton variant="primary" :loading="initBusy" @click="startInit">
+          {{ t("files.vault.init.start") }}
+        </AppButton>
+      </div>
+    </div>
+  </AppCard>
+  <p v-else-if="needsInit && !writable" class="text-[13px] text-muted">
+    {{ t("files.vault.init.readonly") }}
   </p>
 
   <template v-else-if="vault">

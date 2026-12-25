@@ -83,6 +83,13 @@
       "capacity": "庫滿。",
       "unavailable": "檔之儲暫不可得。",
       "file_missing": "先擇檔。"
+    },
+    "init": {
+      "title": "先立檔庫",
+      "body": "此機未有檔庫：初用者先立庫，乃可納檔。",
+      "store": "庫之號",
+      "start": "立庫",
+      "readonly": "檔庫未立；立之須管理之員。"
     }
   }
 }

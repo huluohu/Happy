@@ -322,6 +322,56 @@ export function cancelPlan(planId: string): Promise<void> {
   }).then(() => undefined);
 }
 
+// ---- the store's first day -----------------------------------------------------
+
+export interface InitPlan {
+  id: string;
+  version: number;
+  storeId: string;
+  expiresAt: string;
+  digest: string;
+}
+
+/** Asks to create the store itself: the vault answers 409 until it exists. */
+export function initializePreview(version: number): Promise<InitPlan> {
+  return request<unknown>("/api/files/initialize/preview", {
+    method: "POST",
+    body: { version },
+  }).then((value) => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !isText((value as Record<string, unknown>).id) ||
+      !isText((value as Record<string, unknown>).storeId) ||
+      !isText((value as Record<string, unknown>).digest)
+    ) {
+      throw new Error("files_invalid");
+    }
+    const v = value as Record<string, unknown>;
+    return {
+      id: v.id as string,
+      version: isCount(v.version) ? v.version : 0,
+      storeId: v.storeId as string,
+      expiresAt: isText(v.expiresAt) ? (v.expiresAt as string) : "",
+      digest: v.digest as string,
+    };
+  });
+}
+
+export function initializeExecute(planId: string, key: string): Promise<unknown> {
+  return request("/api/files/initialize/execute", {
+    method: "POST",
+    body: { planId, key },
+  });
+}
+
+export function initializeCancel(planId: string): Promise<void> {
+  return request("/api/files/initialize/cancel", {
+    method: "POST",
+    body: { planId },
+  }).then(() => undefined);
+}
+
 /** Brings one file down: a POST with JSON that answers octet-stream. */
 export function downloadFile(item: VaultItem): Promise<{ filename: string; bytes: ArrayBuffer }> {
   return downloadBytes("/api/files/download", {
@@ -357,6 +407,8 @@ export function vaultProblem(error: unknown): string {
       return "files.vault.error.media";
     case "files_capacity":
       return "files.vault.error.capacity";
+    case "files_not_initialized":
+      return "files.vault.error.uninitialized";
     case "files_storage_unavailable":
     case "files_storage_read_only":
     case "files_storage_uncertain":
