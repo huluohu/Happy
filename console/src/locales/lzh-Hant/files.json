@@ -125,5 +125,54 @@
       "tls_required": "夾庫惟 HTTPS 開之。",
       "name_invalid": "名內不得有礙之符，至長百二十八字。"
     }
+  },
+  "webdav": {
+    "title": "WebDAV",
+    "description": "以 WebDAV 分檔庫予指定之用戶；先立服務，後授讀者。",
+    "add": "新立 WebDAV 之服",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "empty": "未有 WebDAV 之服。",
+    "resources": "WebDAV 之服",
+    "column": {
+      "service": "服",
+      "id": "資源之號",
+      "subjects": "用戶",
+      "state": "況"
+    },
+    "state": {
+      "unconfigured": "未設",
+      "initializing": "設中",
+      "started": "已啟",
+      "stopped": "已止"
+    },
+    "initTitle": "新立 WebDAV 之服",
+    "initDescription": "名其服，書可讀寫之用戶；復認乃立。",
+    "field": {
+      "service": "服之名",
+      "users": "可讀寫之用戶"
+    },
+    "hint": {
+      "users": "以空格或頓號隔之，一至八。"
+    },
+    "change": {
+      "service": "服",
+      "id": "資源之號",
+      "users": "用戶"
+    },
+    "review": {
+      "title": "立 {service} 乎？",
+      "body": "認後依收據而行。"
+    },
+    "result": {
+      "applied": "已行。"
+    },
+    "error": {
+      "invalid": "WebDAV 之應答不可讀。",
+      "forbidden": "WebDAV 之掌惟 HTTPS 下管理員有之。",
+      "not_found": "服不在列。",
+      "conflict": "同名已在，或版已變。",
+      "reader_requires_stop": "先止其服，後授讀者。",
+      "unavailable": "WebDAV 之儲暫不可得。"
+    }
   }
 }

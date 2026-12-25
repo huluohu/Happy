@@ -125,5 +125,54 @@
       "tls_required": "La biblioteko malfermiĝas nur per HTTPS.",
       "name_invalid": "La nomo portas neniun el la malpermesataj signoj kaj estas maksimume 128 signoj."
     }
+  },
+  "webdav": {
+    "title": "WebDAV",
+    "description": "Kunhavigi la dosierbibliotekon per WebDAV al nomitaj uzantoj; unue inicializi la servon, tiam doni legantojn.",
+    "add": "Nova WebDAV-servo",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "empty": "Ankoraŭ ne WebDAV-servoj.",
+    "resources": "WebDAV-servoj",
+    "column": {
+      "service": "Servo",
+      "id": "Resursa ID",
+      "subjects": "Uzantoj",
+      "state": "Stato"
+    },
+    "state": {
+      "unconfigured": "Neagordita",
+      "initializing": "Inicializata",
+      "started": "Startigita",
+      "stopped": "Haltigita"
+    },
+    "initTitle": "Nova WebDAV-servo",
+    "initDescription": "Nomu la servon kaj ĝiajn skribajn uzantojn; nur konfirmita revizio kreas ĝin.",
+    "field": {
+      "service": "Servnomo",
+      "users": "Skribaj uzantoj"
+    },
+    "hint": {
+      "users": "Disigitaj per spacoj aŭ komoj, 1–8."
+    },
+    "change": {
+      "service": "Servo",
+      "id": "Resursa ID",
+      "users": "Uzantoj"
+    },
+    "review": {
+      "title": "Krei {service}?",
+      "body": "Konfirmita, ĝi efektiviĝas per ricevilo."
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "invalid": "La WebDAV-respondo ne legeblas.",
+      "forbidden": "WebDAV-mastrumado estas por administrantoj per HTTPS.",
+      "not_found": "La servo ne estas en la listo.",
+      "conflict": "Servo kun tiu nomo ekzistas, aŭ la versio avancis.",
+      "reader_requires_stop": "Haltigu la servon antaŭ ol doni leganton.",
+      "unavailable": "La WebDAV-stokado nuntempe nedisponeblas."
+    }
   }
 }

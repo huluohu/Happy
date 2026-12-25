@@ -49,7 +49,7 @@ export const navigation: NavGroup[] = [
     icon: "folder",
     entries: [
       { key: "files", icon: "folder", to: { name: "files" } },
-      { key: "webdav", icon: "folder" },
+      { key: "webdav", icon: "folder", to: { name: "webdav" } },
       { key: "ftp", icon: "folder" },
       { key: "smb", icon: "folder" },
       { key: "rclone", icon: "folder" },

@@ -125,5 +125,54 @@
       "tls_required": "The folder library opens only over HTTPS.",
       "name_invalid": "The name carries none of the forbidden characters and is at most 128 characters."
     }
+  },
+  "webdav": {
+    "title": "WebDAV",
+    "description": "Share the file library over WebDAV with named users; initialize the service first, then grant readers.",
+    "add": "New WebDAV service",
+    "readonly": "You can only look; changes take an administrator.",
+    "empty": "No WebDAV services yet.",
+    "resources": "WebDAV services",
+    "column": {
+      "service": "Service",
+      "id": "Resource ID",
+      "subjects": "Users",
+      "state": "State"
+    },
+    "state": {
+      "unconfigured": "Unconfigured",
+      "initializing": "Initializing",
+      "started": "Started",
+      "stopped": "Stopped"
+    },
+    "initTitle": "New WebDAV service",
+    "initDescription": "Name the service and its read-write users; only a confirmed review creates it.",
+    "field": {
+      "service": "Service name",
+      "users": "Read-write users"
+    },
+    "hint": {
+      "users": "Separated by spaces or commas, 1–8."
+    },
+    "change": {
+      "service": "Service",
+      "id": "Resource ID",
+      "users": "Users"
+    },
+    "review": {
+      "title": "Create {service}?",
+      "body": "Once confirmed it takes effect by receipt."
+    },
+    "result": {
+      "applied": "Applied."
+    },
+    "error": {
+      "invalid": "The WebDAV answer cannot be read.",
+      "forbidden": "WebDAV management is for administrators over HTTPS.",
+      "not_found": "The service is not in the list.",
+      "conflict": "A service by that name exists, or the version moved on.",
+      "reader_requires_stop": "Stop the service before granting a reader.",
+      "unavailable": "The WebDAV storage is unavailable right now."
+    }
   }
 }

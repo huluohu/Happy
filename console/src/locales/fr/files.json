@@ -125,5 +125,54 @@
       "tls_required": "La bibliothèque s'ouvre uniquement en HTTPS.",
       "name_invalid": "Le nom ne porte aucun des caractères interdits et fait au plus 128 caractères."
     }
+  },
+  "webdav": {
+    "title": "WebDAV",
+    "description": "Partager la bibliothèque en WebDAV avec des utilisateurs nommés ; initialiser le service d'abord, puis accorder des lecteurs.",
+    "add": "Nouveau service WebDAV",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "empty": "Pas encore de service WebDAV.",
+    "resources": "Services WebDAV",
+    "column": {
+      "service": "Service",
+      "id": "ID de ressource",
+      "subjects": "Utilisateurs",
+      "state": "État"
+    },
+    "state": {
+      "unconfigured": "Non configuré",
+      "initializing": "En initialisation",
+      "started": "Démarré",
+      "stopped": "Arrêté"
+    },
+    "initTitle": "Nouveau service WebDAV",
+    "initDescription": "Nommez le service et ses utilisateurs en écriture ; seule une revue confirmée le crée.",
+    "field": {
+      "service": "Nom du service",
+      "users": "Utilisateurs en écriture"
+    },
+    "hint": {
+      "users": "Séparés par espaces ou virgules, 1 à 8."
+    },
+    "change": {
+      "service": "Service",
+      "id": "ID de ressource",
+      "users": "Utilisateurs"
+    },
+    "review": {
+      "title": "Créer {service} ?",
+      "body": "Confirmé, il prend effet par reçu."
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "invalid": "La réponse WebDAV ne se laisse pas lire.",
+      "forbidden": "La gestion WebDAV est pour les administrateurs en HTTPS.",
+      "not_found": "Le service n'est pas dans la liste.",
+      "conflict": "Un service de ce nom existe, ou la version a avancé.",
+      "reader_requires_stop": "Arrêtez le service avant d'accorder un lecteur.",
+      "unavailable": "Le stockage WebDAV est indisponible pour l'instant."
+    }
   }
 }

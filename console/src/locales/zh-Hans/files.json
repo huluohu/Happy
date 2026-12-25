@@ -125,5 +125,54 @@
       "tls_required": "文件夹库只在 HTTPS 下开放。",
       "name_invalid": "名称不能包含这些字符，最长 128 个字符。"
     }
+  },
+  "webdav": {
+    "title": "WebDAV",
+    "description": "把文件库以 WebDAV 分享给指定用户；服务先初始化，再授权读者。",
+    "add": "新建 WebDAV 服务",
+    "readonly": "你只能查看；改动需要管理员。",
+    "empty": "还没有 WebDAV 服务。",
+    "resources": "WebDAV 服务",
+    "column": {
+      "service": "服务",
+      "id": "资源 ID",
+      "subjects": "用户",
+      "state": "状态"
+    },
+    "state": {
+      "unconfigured": "未配置",
+      "initializing": "初始化中",
+      "started": "已启动",
+      "stopped": "已停止"
+    },
+    "initTitle": "新建 WebDAV 服务",
+    "initDescription": "命名服务并给出可读写的用户；复核确认才会创建。",
+    "field": {
+      "service": "服务名",
+      "users": "可读写用户"
+    },
+    "hint": {
+      "users": "用空格或顿号分隔，1–8 个。"
+    },
+    "change": {
+      "service": "服务",
+      "id": "资源 ID",
+      "users": "用户"
+    },
+    "review": {
+      "title": "创建 {service}？",
+      "body": "确认后按收据生效。"
+    },
+    "result": {
+      "applied": "已应用。"
+    },
+    "error": {
+      "invalid": "WebDAV 的应答无法解读。",
+      "forbidden": "WebDAV 管理只对 HTTPS 下的管理员开放。",
+      "not_found": "服务不在清单里。",
+      "conflict": "同名服务已存在，或版本已变化。",
+      "reader_requires_stop": "先停用服务，再授权读者。",
+      "unavailable": "WebDAV 存储暂时不可用。"
+    }
   }
 }
