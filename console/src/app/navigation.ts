@@ -40,7 +40,7 @@ export const navigation: NavGroup[] = [
         icon: "shieldCheck",
         to: { name: "certificates" },
       },
-      { key: "waf", icon: "blocks" },
+      { key: "waf", icon: "blocks", to: { name: "waf" } },
       { key: "grpc", icon: "arrowLeftRight" },
     ],
   },

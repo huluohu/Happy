@@ -226,5 +226,110 @@
       "applied": "Applied.",
       "unknown": "The outcome is unknown; refresh and check the real state."
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "Bind Coraza rules per service: stage first, review, then it binds; roll back to a stored version.",
+    "readonly": "You can only look; changes take an administrator.",
+    "pick": "Pick a service",
+    "pickHint": "Only plain reverse-proxying HTTP services can carry a WAF.",
+    "pickFirst": "Pick a service above first.",
+    "disable": "Disable",
+    "enable": "Enable WAF",
+    "rollback": "Roll back",
+    "state": {
+      "title": "{service}'s WAF",
+      "requests": "Requests",
+      "blocked": "Blocked",
+      "revision": "Revision",
+      "last": "Last blocks",
+      "restartLocked": "The instance is recovering; the policy is locked for now."
+    },
+    "status": {
+      "unconfigured": "Unconfigured",
+      "disabled": "Disabled",
+      "stopped": "Stopped",
+      "approval_required": "Approval needed",
+      "active": "Active",
+      "recovery_required": "Recovery needed",
+      "restart_locked": "Locked while recovering",
+      "unknown": "Unknown",
+      "orphan_locked": "Orphaned, locked"
+    },
+    "history": {
+      "title": "History"
+    },
+    "editor": {
+      "title": "Edit the policy",
+      "rollbackTitle": "Roll back to a stored version",
+      "description": "A staged policy lives for two minutes; only a confirmed review binds it.",
+      "mode": "Mode",
+      "rules": "Rules",
+      "rulesHint": "1–64; each variable allows its own phases.",
+      "exceptions": "Exceptions",
+      "budgets": "Budgets",
+      "rollbackPick": "Roll back to",
+      "rollbackChoose": "Pick a stored version"
+    },
+    "mode": {
+      "detect": "Log only (detect)",
+      "enforce": "Block (enforce)"
+    },
+    "rule": {
+      "id": "Rule ID",
+      "phase": "Phase",
+      "variable": "Variable",
+      "operator": "Operator",
+      "pattern": "Pattern",
+      "add": "Add a rule",
+      "remove": "Remove this rule"
+    },
+    "exception": {
+      "method": "Method",
+      "path": "Path",
+      "ruleIDs": "Excepted rule IDs",
+      "reason": "Reason",
+      "add": "Add an exception",
+      "remove": "Remove this exception"
+    },
+    "budget": {
+      "request": "Request cap (bytes)",
+      "response": "Response cap (bytes)",
+      "header": "Header cap (bytes)",
+      "concurrent": "Concurrency cap",
+      "timeout": "Timeout (ms)"
+    },
+    "problem": {
+      "mode": "The mode is not valid.",
+      "rules": "A rule is not valid: IDs are 1000–99999999 and unique, the variable, phase and operator must match, and a pattern carries no quotes, backslashes or percent signs.",
+      "exceptions": "An exception is not valid: the path starts with / and carries no %, ? or #, the rule IDs exist, the reason is filled.",
+      "budgets": "A budget is outside its range.",
+      "revision": "Pick the version to roll back to first."
+    },
+    "review": {
+      "enableTitle": "Enable the WAF for {service}?",
+      "disableTitle": "Disable {service}'s WAF?",
+      "rollbackTitle": "Roll back {service}'s WAF?",
+      "mode": "Mode",
+      "rules": "Rules",
+      "exceptions": "Exceptions",
+      "restartRestore": "After the instance recovers, one restart makes it effective.",
+      "disableBody": "The binding is undone; the service no longer passes through the WAF.",
+      "rollbackBody": "The policy returns to the version picked.",
+      "stage": "Stage and review",
+      "rollback": "Review the rollback"
+    },
+    "result": {
+      "applied": "Applied."
+    },
+    "error": {
+      "unavailable": "The WAF state cannot be read right now.",
+      "invalid": "The policy is not valid.",
+      "unsupported": "This service cannot carry a WAF.",
+      "restart_locked": "The instance is recovering; the policy is locked for now.",
+      "canceled": "The change was cancelled.",
+      "revision_missing": "The version to roll back to does not exist.",
+      "approval": "The binding needs an approval first."
+    }
   }
 }

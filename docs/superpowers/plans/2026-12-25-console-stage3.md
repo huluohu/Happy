@@ -48,7 +48,13 @@
 
 ### Task 3: WAF 页
 
-`/sites/waf`。`/api/http/waf*` 六端点；按梳理结论定展示与编辑范围。
+`/sites/waf`（路由名 `waf`）。`/api/http/waf*` 六端点；按梳理结论定展示与编辑范围。
+
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/sites/waf/model.ts`：状态逐字段解析（status 九态、last 观测、versions 历史）；策略矩阵镜像（变量×阶段表、detectSQLi/detectXSS 不得带匹配式、rx 需合法正则、匹配式禁引号/反斜杠/百分号、豁免路径与方法约束、五项预算的范围）；流程 stage（2 分钟）→ preview（启用要 stageId、停用不要、回滚要 rollbackRevision）→ execute/cancel。
+- 页面：服务选择（datalist 只列合格的代理服务：http+proxy、无传输预算、无 WebSocket）→ 状态卡（九态、请求/拦截、版本、最近命中、恢复锁提示）→ 策略编辑器（模式、规则行、豁免行、五项预算）→ 服务器复核（模式/规则数/摘要/restartRestore 提醒）→ 应用；历史版本卡与回滚流程齐备。
+- **真浏览器发现**：策略必须携带 `version: "coraza-typed-v1"`——服务端精确键解码缺它即拒。补上后端到端验证：给真实代理服务 web 绑定 detect 模式单规则（REQUEST_URI contains admin）→ 复核 → 生效中（版本 5、历史 r5）→ `curl /admin` 后状态请求计数 +2、拦截 0（detect 如实不拦）。
+- 测试：模型 5（矩阵、规则/豁免/预算检查、拒绝码）+ 页面 3（状态读取、暂存→复核→绑定、停用免暂存）；harness 按路径匹配（查询串丢弃），WAF 桩用纯路径键。
 
 ### Task 4: gRPC 页
 

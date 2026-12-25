@@ -226,5 +226,110 @@
       "applied": "Appliqué.",
       "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "Lier des règles Coraza par service : mise en attente, revue, puis liaison ; retour à une version stockée.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "pick": "Choisir un service",
+    "pickHint": "Seuls les services HTTP qui ne font que du proxy inverse peuvent porter un WAF.",
+    "pickFirst": "Choisissez d'abord un service ci-dessus.",
+    "disable": "Désactiver",
+    "enable": "Activer le WAF",
+    "rollback": "Retour arrière",
+    "state": {
+      "title": "WAF de {service}",
+      "requests": "Requêtes",
+      "blocked": "Bloquées",
+      "revision": "Révision",
+      "last": "Derniers blocages",
+      "restartLocked": "L'instance récupère ; la politique est verrouillée pour l'instant."
+    },
+    "status": {
+      "unconfigured": "Non configuré",
+      "disabled": "Désactivé",
+      "stopped": "Arrêté",
+      "approval_required": "Approbation requise",
+      "active": "Actif",
+      "recovery_required": "Récupération requise",
+      "restart_locked": "Verrouillé pendant la récupération",
+      "unknown": "Inconnu",
+      "orphan_locked": "Orphelin, verrouillé"
+    },
+    "history": {
+      "title": "Historique"
+    },
+    "editor": {
+      "title": "Modifier la politique",
+      "rollbackTitle": "Retour à une version stockée",
+      "description": "Une politique en attente vit deux minutes ; seule une revue confirmée la lie.",
+      "mode": "Mode",
+      "rules": "Règles",
+      "rulesHint": "1–64 ; chaque variable a ses phases permises.",
+      "exceptions": "Exceptions",
+      "budgets": "Quotas",
+      "rollbackPick": "Retour à",
+      "rollbackChoose": "Choisir une version stockée"
+    },
+    "mode": {
+      "detect": "Journaliser seulement (detect)",
+      "enforce": "Bloquer (enforce)"
+    },
+    "rule": {
+      "id": "ID de règle",
+      "phase": "Phase",
+      "variable": "Variable",
+      "operator": "Opérateur",
+      "pattern": "Motif",
+      "add": "Ajouter une règle",
+      "remove": "Retirer cette règle"
+    },
+    "exception": {
+      "method": "Méthode",
+      "path": "Chemin",
+      "ruleIDs": "IDs de règles exceptées",
+      "reason": "Motif",
+      "add": "Ajouter une exception",
+      "remove": "Retirer cette exception"
+    },
+    "budget": {
+      "request": "Plafond de requête (octets)",
+      "response": "Plafond de réponse (octets)",
+      "header": "Plafond d'en-tête (octets)",
+      "concurrent": "Plafond de concurrence",
+      "timeout": "Délai (ms)"
+    },
+    "problem": {
+      "mode": "Le mode n'est pas valide.",
+      "rules": "Une règle n'est pas valide : les IDs vont de 1000 à 99999999 et sont uniques, variable, phase et opérateur doivent correspondre, et un motif ne porte ni guillemet, ni antislash, ni pour cent.",
+      "exceptions": "Une exception n'est pas valide : le chemin commence par / sans %, ? ni #, les IDs de règles existent, le motif est rempli.",
+      "budgets": "Un quota sort de sa plage.",
+      "revision": "Choisissez d'abord la version du retour arrière."
+    },
+    "review": {
+      "enableTitle": "Activer le WAF pour {service} ?",
+      "disableTitle": "Désactiver le WAF de {service} ?",
+      "rollbackTitle": "Retour arrière du WAF de {service} ?",
+      "mode": "Mode",
+      "rules": "Règles",
+      "exceptions": "Exceptions",
+      "restartRestore": "Après la récupération de l'instance, un redémarrage le rend effectif.",
+      "disableBody": "La liaison est défite ; le service ne passe plus par le WAF.",
+      "rollbackBody": "La politique retourne à la version choisie.",
+      "stage": "Mettre en attente et revoir",
+      "rollback": "Revoir le retour arrière"
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "unavailable": "L'état du WAF ne se laisse pas lire pour l'instant.",
+      "invalid": "La politique n'est pas valide.",
+      "unsupported": "Ce service ne peut pas porter de WAF.",
+      "restart_locked": "L'instance récupère ; la politique est verrouillée pour l'instant.",
+      "canceled": "Le changement a été annulé.",
+      "revision_missing": "La version du retour arrière n'existe pas.",
+      "approval": "La liaison demande d'abord une approbation."
+    }
   }
 }

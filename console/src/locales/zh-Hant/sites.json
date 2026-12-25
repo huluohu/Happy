@@ -226,5 +226,110 @@
       "applied": "已應用。",
       "unknown": "結果未知：請重新整理後確認實際狀態。"
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "按服務綁定 Coraza 規則：先暫存，複核後生效；支援回滾到歷史版本。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "pick": "選擇服務",
+    "pickHint": "只有普通反向代理的 HTTP 服務可以綁定 WAF。",
+    "pickFirst": "先在上面選擇一個服務。",
+    "disable": "停用",
+    "enable": "啟用 WAF",
+    "rollback": "回滾",
+    "state": {
+      "title": "{service} 的 WAF",
+      "requests": "請求",
+      "blocked": "攔截",
+      "revision": "版本",
+      "last": "最近攔截",
+      "restartLocked": "實例正在恢復，策略暫時鎖住。"
+    },
+    "status": {
+      "unconfigured": "未配置",
+      "disabled": "已停用",
+      "stopped": "已停止",
+      "approval_required": "待批准",
+      "active": "生效中",
+      "recovery_required": "待恢復",
+      "restart_locked": "恢復中鎖定",
+      "unknown": "未知",
+      "orphan_locked": "孤兒鎖定"
+    },
+    "history": {
+      "title": "歷史版本"
+    },
+    "editor": {
+      "title": "編輯策略",
+      "rollbackTitle": "回滾到歷史版本",
+      "description": "規則在暫存後兩分鐘內有效；複核確認才會綁定。",
+      "mode": "工作模式",
+      "rules": "規則",
+      "rulesHint": "1–64 條；同一變數有允許的階段。",
+      "exceptions": "豁免",
+      "budgets": "資源上限",
+      "rollbackPick": "回滾到",
+      "rollbackChoose": "選擇一個歷史版本"
+    },
+    "mode": {
+      "detect": "只記錄（detect）",
+      "enforce": "攔截（enforce）"
+    },
+    "rule": {
+      "id": "規則 ID",
+      "phase": "階段",
+      "variable": "變數",
+      "operator": "算子",
+      "pattern": "匹配式",
+      "add": "加一條規則",
+      "remove": "刪除這條規則"
+    },
+    "exception": {
+      "method": "方法",
+      "path": "路徑",
+      "ruleIDs": "豁免的規則 ID",
+      "reason": "理由",
+      "add": "加一條豁免",
+      "remove": "刪除這條豁免"
+    },
+    "budget": {
+      "request": "請求上限（位元組）",
+      "response": "響應上限（位元組）",
+      "header": "頭部上限（位元組）",
+      "concurrent": "併發上限",
+      "timeout": "超時（毫秒）"
+    },
+    "problem": {
+      "mode": "工作模式不對。",
+      "rules": "規則不合法：ID 在 1000–99999999 之間且不重複，變數、階段與算子要匹配，匹配式不得含引號、反斜線與百分號。",
+      "exceptions": "豁免不合法：路徑以 / 開頭且不帶 %、?、#，規則 ID 必須存在，理由必填。",
+      "budgets": "資源上限超出允許的範圍。",
+      "revision": "先選擇要回滾到的版本。"
+    },
+    "review": {
+      "enableTitle": "為 {service} 啟用 WAF？",
+      "disableTitle": "停用 {service} 的 WAF？",
+      "rollbackTitle": "回滾 {service} 的 WAF？",
+      "mode": "模式",
+      "rules": "規則數",
+      "exceptions": "豁免數",
+      "restartRestore": "實例恢復後需要一次重啟才能生效。",
+      "disableBody": "綁定解除後，這個服務不再經過 WAF。",
+      "rollbackBody": "回到所選版本的策略。",
+      "stage": "暫存並複核",
+      "rollback": "複核回滾"
+    },
+    "result": {
+      "applied": "已應用。"
+    },
+    "error": {
+      "unavailable": "WAF 狀態暫時讀不到。",
+      "invalid": "策略不合法。",
+      "unsupported": "這個服務不支援 WAF。",
+      "restart_locked": "實例恢復中，策略暫時鎖住。",
+      "canceled": "這次改動已被取消。",
+      "revision_missing": "要回滾的版本不存在。",
+      "approval": "這次綁定需要先獲得批准。"
+    }
   }
 }

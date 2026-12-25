@@ -226,5 +226,110 @@
       "applied": "Aplikita.",
       "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton."
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "Ligi Coraza-regulojn laŭ servo: unu en atendovico, revizio, tiam ĝi ligiĝas; reveno al konservita versio.",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "pick": "Elekti servon",
+    "pickHint": "Nur HTTP-servoj de pura inversa prokurilo povas porti WAF.",
+    "pickFirst": "Unue elektu servon supre.",
+    "disable": "Malŝalti",
+    "enable": "Enŝalti WAF",
+    "rollback": "Reveni",
+    "state": {
+      "title": "WAF de {service}",
+      "requests": "Petoj",
+      "blocked": "Blokitaj",
+      "revision": "Revizio",
+      "last": "Lastaj blokoj",
+      "restartLocked": "La instalaĵo resaniĝas; la politiko ŝlosiĝas por nun."
+    },
+    "status": {
+      "unconfigured": "Neagordita",
+      "disabled": "Malŝaltita",
+      "stopped": "Haltigita",
+      "approval_required": "Aprobo deviga",
+      "active": "Aktiva",
+      "recovery_required": "Reakiro deviga",
+      "restart_locked": "Ŝlosita dum reakiro",
+      "unknown": "Nekonata",
+      "orphan_locked": "Orfa, ŝlosita"
+    },
+    "history": {
+      "title": "Historio"
+    },
+    "editor": {
+      "title": "Redakti la politikon",
+      "rollbackTitle": "Reveni al konservita versio",
+      "description": "Politiko en atendo vivas du minutojn; nur konfirmita revizio ligas ĝin.",
+      "mode": "Reĝimo",
+      "rules": "Reguloj",
+      "rulesHint": "1–64; ĉiu variablo havas siajn permesatajn fazojn.",
+      "exceptions": "Esceptoj",
+      "budgets": "Limigoj",
+      "rollbackPick": "Reveni al",
+      "rollbackChoose": "Elekti konservitan version"
+    },
+    "mode": {
+      "detect": "Nur protokoli (detect)",
+      "enforce": "Bloki (enforce)"
+    },
+    "rule": {
+      "id": "Regula ID",
+      "phase": "Fazo",
+      "variable": "Variablo",
+      "operator": "Operatoro",
+      "pattern": "Motivo",
+      "add": "Aldoni regulon",
+      "remove": "Forigi tiun regulon"
+    },
+    "exception": {
+      "method": "Metodo",
+      "path": "Vojo",
+      "ruleIDs": "Esceptitaj regulaj ID-oj",
+      "reason": "Kialo",
+      "add": "Aldoni escepton",
+      "remove": "Forigi tiun escepton"
+    },
+    "budget": {
+      "request": "Peta limo (bajtoj)",
+      "response": "Responda limo (bajtoj)",
+      "header": "Kaplinia limo (bajtoj)",
+      "concurrent": "Samtempa limo",
+      "timeout": "Tempolimo (ms)"
+    },
+    "problem": {
+      "mode": "La reĝimo ne validas.",
+      "rules": "Regulo ne validas: la ID-oj estas 1000–99999999 kaj unikaj, variablo, fazo kaj operatoro kongruu, kaj motivo portas nek citilojn, nek deklivojn, nek procentojn.",
+      "exceptions": "Escepto ne validas: la vojo komenciĝas per / sen %, ? aŭ #, la regulaj ID-oj ekzistas, la kialo estas plenigita.",
+      "budgets": "Limigo estas ekster sia gamo.",
+      "revision": "Unue elektu la revenan version."
+    },
+    "review": {
+      "enableTitle": "Enŝalti la WAF por {service}?",
+      "disableTitle": "Malŝalti la WAF de {service}?",
+      "rollbackTitle": "Revenigi la WAF de {service}?",
+      "mode": "Reĝimo",
+      "rules": "Reguloj",
+      "exceptions": "Esceptoj",
+      "restartRestore": "Post la reakiro de la instalaĵo, unu restartigo efektivigas ĝin.",
+      "disableBody": "La ligiĝo malfariĝas; la servo ne plu pasas tra la WAF.",
+      "rollbackBody": "La politiko revenas al la elektita versio.",
+      "stage": "Enatendigi kaj revizii",
+      "rollback": "Revizii la revenon"
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "unavailable": "La WAF-stato nuntempe ne legeblas.",
+      "invalid": "La politiko ne validas.",
+      "unsupported": "Ĉi tiu servo ne povas porti WAF.",
+      "restart_locked": "La instalaĵo resaniĝas; la politiko ŝlosiĝas por nun.",
+      "canceled": "La ŝanĝo nuliĝis.",
+      "revision_missing": "La revena versio ne ekzistas.",
+      "approval": "La ligiĝo bezonas unuan aprobon."
+    }
   }
 }

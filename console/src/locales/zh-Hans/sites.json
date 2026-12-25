@@ -226,5 +226,110 @@
       "applied": "已应用。",
       "unknown": "结果未知：请刷新后确认实际状态。"
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "按服务绑定 Coraza 规则：先暂存，复核后生效；支持回滚到历史版本。",
+    "readonly": "你只能查看；改动需要管理员。",
+    "pick": "选择服务",
+    "pickHint": "只有普通反向代理的 HTTP 服务可以绑定 WAF。",
+    "pickFirst": "先在上面选择一个服务。",
+    "disable": "停用",
+    "enable": "启用 WAF",
+    "rollback": "回滚",
+    "state": {
+      "title": "{service} 的 WAF",
+      "requests": "请求",
+      "blocked": "拦截",
+      "revision": "版本",
+      "last": "最近拦截",
+      "restartLocked": "实例正在恢复，策略暂时锁住。"
+    },
+    "status": {
+      "unconfigured": "未配置",
+      "disabled": "已停用",
+      "stopped": "已停止",
+      "approval_required": "待批准",
+      "active": "生效中",
+      "recovery_required": "待恢复",
+      "restart_locked": "恢复中锁定",
+      "unknown": "未知",
+      "orphan_locked": "孤儿锁定"
+    },
+    "history": {
+      "title": "历史版本"
+    },
+    "editor": {
+      "title": "编辑策略",
+      "rollbackTitle": "回滚到历史版本",
+      "description": "规则在暂存后两分钟内有效；复核确认才会绑定。",
+      "mode": "工作模式",
+      "rules": "规则",
+      "rulesHint": "1–64 条；同一变量有允许的阶段。",
+      "exceptions": "豁免",
+      "budgets": "资源上限",
+      "rollbackPick": "回滚到",
+      "rollbackChoose": "选择一个历史版本"
+    },
+    "mode": {
+      "detect": "只记录（detect）",
+      "enforce": "拦截（enforce）"
+    },
+    "rule": {
+      "id": "规则 ID",
+      "phase": "阶段",
+      "variable": "变量",
+      "operator": "算子",
+      "pattern": "匹配式",
+      "add": "加一条规则",
+      "remove": "删除这条规则"
+    },
+    "exception": {
+      "method": "方法",
+      "path": "路径",
+      "ruleIDs": "豁免的规则 ID",
+      "reason": "理由",
+      "add": "加一条豁免",
+      "remove": "删除这条豁免"
+    },
+    "budget": {
+      "request": "请求上限（字节）",
+      "response": "响应上限（字节）",
+      "header": "头部上限（字节）",
+      "concurrent": "并发上限",
+      "timeout": "超时（毫秒）"
+    },
+    "problem": {
+      "mode": "工作模式不对。",
+      "rules": "规则不合法：ID 在 1000–99999999 之间且不重复，变量、阶段与算子要匹配，匹配式不得含引号、反斜杠与百分号。",
+      "exceptions": "豁免不合法：路径以 / 开头且不带 %、?、#，规则 ID 必须存在，理由必填。",
+      "budgets": "资源上限超出允许的范围。",
+      "revision": "先选择要回滚到的版本。"
+    },
+    "review": {
+      "enableTitle": "为 {service} 启用 WAF？",
+      "disableTitle": "停用 {service} 的 WAF？",
+      "rollbackTitle": "回滚 {service} 的 WAF？",
+      "mode": "模式",
+      "rules": "规则数",
+      "exceptions": "豁免数",
+      "restartRestore": "实例恢复后需要一次重启才能生效。",
+      "disableBody": "绑定解除后，这个服务不再经过 WAF。",
+      "rollbackBody": "回到所选版本的策略。",
+      "stage": "暂存并复核",
+      "rollback": "复核回滚"
+    },
+    "result": {
+      "applied": "已应用。"
+    },
+    "error": {
+      "unavailable": "WAF 状态暂时读不到。",
+      "invalid": "策略不合法。",
+      "unsupported": "这个服务不支持 WAF。",
+      "restart_locked": "实例恢复中，策略暂时锁住。",
+      "canceled": "这次改动已被取消。",
+      "revision_missing": "要回滚的版本不存在。",
+      "approval": "这次绑定需要先获得批准。"
+    }
   }
 }

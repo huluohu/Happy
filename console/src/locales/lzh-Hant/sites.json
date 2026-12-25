@@ -226,5 +226,110 @@
       "applied": "已行。",
       "unknown": "果未知：復閱其況。"
     }
+  },
+  "waf": {
+    "title": "Coraza WAF",
+    "description": "以服繫 Coraza 之則：暫而復核，乃行；可復舊版。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "pick": "擇服",
+    "pickHint": "惟常反代之 HTTP 服可繫。",
+    "pickFirst": "先擇一服。",
+    "disable": "止",
+    "enable": "啟 WAF",
+    "rollback": "復舊",
+    "state": {
+      "title": "{service} 之 WAF",
+      "requests": "請",
+      "blocked": "卻",
+      "revision": "版",
+      "last": "近卻",
+      "restartLocked": "機方復，則暫鎖。"
+    },
+    "status": {
+      "unconfigured": "未設",
+      "disabled": "已止",
+      "stopped": "已停",
+      "approval_required": "待認",
+      "active": "行中",
+      "recovery_required": "待復",
+      "restart_locked": "復中而鎖",
+      "unknown": "未知",
+      "orphan_locked": "孤而鎖"
+    },
+    "history": {
+      "title": "舊版"
+    },
+    "editor": {
+      "title": "纂則",
+      "rollbackTitle": "復於舊版",
+      "description": "則暫存二刻而失效；復認乃繫。",
+      "mode": "行法",
+      "rules": "則",
+      "rulesHint": "一至六十四；變數各有所許之階。",
+      "exceptions": "免",
+      "budgets": "用度之限",
+      "rollbackPick": "復於",
+      "rollbackChoose": "擇一舊版"
+    },
+    "mode": {
+      "detect": "僅記",
+      "enforce": "卻之"
+    },
+    "rule": {
+      "id": "則之號",
+      "phase": "階",
+      "variable": "變",
+      "operator": "算",
+      "pattern": "所配",
+      "add": "增一則",
+      "remove": "去此則"
+    },
+    "exception": {
+      "method": "法",
+      "path": "徑",
+      "ruleIDs": "所免之則號",
+      "reason": "由",
+      "add": "增一免",
+      "remove": "去此免"
+    },
+    "budget": {
+      "request": "請之限（字節）",
+      "response": "答之限（字節）",
+      "header": "頭之限（字節）",
+      "concurrent": "併之限",
+      "timeout": "逾時（毫秒）"
+    },
+    "problem": {
+      "mode": "行法不合。",
+      "rules": "則不合：號在千至九千九百萬之間而不重，變階算相配，所配無引號反斜與百分。",
+      "exceptions": "免不合：徑以 / 起而無 %、?、#，則號必在，由必書。",
+      "budgets": "用度逾限。",
+      "revision": "先擇所復之版。"
+    },
+    "review": {
+      "enableTitle": "為 {service} 啟 WAF 乎？",
+      "disableTitle": "止 {service} 之 WAF 乎？",
+      "rollbackTitle": "復 {service} 之 WAF 乎？",
+      "mode": "法",
+      "rules": "則數",
+      "exceptions": "免數",
+      "restartRestore": "機復後須一啟乃行。",
+      "disableBody": "繫解，此服不復經 WAF。",
+      "rollbackBody": "歸所擇之版。",
+      "stage": "暫而復核",
+      "rollback": "復核而歸"
+    },
+    "result": {
+      "applied": "已行。"
+    },
+    "error": {
+      "unavailable": "WAF 之況暫不可得。",
+      "invalid": "則不合。",
+      "unsupported": "此服不容 WAF。",
+      "restart_locked": "機方復，則暫鎖。",
+      "canceled": "此改已罷。",
+      "revision_missing": "所復之版無存。",
+      "approval": "此繫須先得認。"
+    }
   }
 }

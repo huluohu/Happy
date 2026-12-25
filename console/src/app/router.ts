@@ -92,6 +92,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.web.title" },
       },
       {
+        path: "sites/waf",
+        name: "waf",
+        component: () => import("../features/sites/WafPage.vue"),
+        meta: { title: "sites.waf.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),
