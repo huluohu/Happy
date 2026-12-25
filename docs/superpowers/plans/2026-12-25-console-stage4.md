@@ -71,4 +71,12 @@
 
 ---
 
-**实现说明**：随各任务完成回填（接口形状、真浏览器发现、验收记录）。
+
+
+
+**实现说明（2026-12-25，第四期代码全部完成）**：
+- Task 4 WebDAV（6c0d94a2）：资源清单（resourceID/subjectID 大写键、Max* 限制键）、初始化 preview→复核→execute；读者授权留旧控制台（缺快照历史数据）。
+- Task 5 SMB（9e85c2c3）：status/setup（review→confirm）/retire+revoke-data-access（60 秒 HMAC 复核、202 异步直至 settled）；普通 HTTP 实例答 smb_native_forbidden，页面如实提示。
+- Task 6 FTP（39822b1a）：status 的 config 无 json tag（Go 字段名原样）；凭据先 stage-credentials → preview（authStageId）→ execute；停用是独立的 stop-preview→execute。
+- Task 7 Rclone（2c1e69ae）：capability 卡（版本/远端/加密后端）、库文件 preview→execute→progress 轮询→reconcile→下载验证结果。
+- Task 8 收尾：访客分享无后端（如实记录）；验收走查随后；happy-local 重建。
