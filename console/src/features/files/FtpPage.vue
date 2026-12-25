@@ -11,16 +11,17 @@ import AppInput from "../../components/ui/AppInput.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
+import { request } from "../../app/api";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import {
   cancelFTP,
+  stageCredentials,
   executeFTP,
   fetchFTPStatus,
   ftpProblem,
   previewFTP,
   previewFTPStop,
-  stageCredentials,
   type FTPConfig,
   type FTPServiceState,
 } from "./ftp/model";
@@ -103,6 +104,53 @@ function openEditor(): void {
   editorProblem.value = "";
   stagedId.value = "";
   editorOpen.value = true;
+}
+
+const accountDialog = ref<string | null>(null);
+const accountProblem = ref("");
+
+async function applyAccount(): Promise<void> {
+  const account = accountDialog.value;
+  if (!account || busy.value || !status.value) return;
+  busy.value = true;
+  accountProblem.value = "";
+  try {
+    const service = status.value.services[0];
+    if (!service) throw new Error("ftp_invalid");
+    const result = await request<unknown>("/api/ftp/account-state", {
+      method: "POST",
+      body: {
+        name: service.name,
+        revision: service.revision,
+        recordDigest: service.digest ?? "",
+        resourceId: service.resourceId,
+        username: account,
+        subjectId: service.subjects.find((s) => s.username === account)?.subjectId ?? "",
+      },
+    });
+    const runId = (result as Record<string, unknown>).runId as string;
+    await request("/api/ftp/account-suspend", {
+      method: "POST",
+      body: {
+        name: service.name,
+        revision: service.revision,
+        recordDigest: service.digest ?? "",
+        resourceId: service.resourceId,
+        username: account,
+        subjectId: service.subjects.find((s) => s.username === account)?.subjectId ?? "",
+        runId,
+        reviewId: (result as Record<string, unknown>).reviewId ?? "",
+        confirm: true,
+      },
+    });
+    accountDialog.value = null;
+    notice.value = { tone: "notice", text: t("files.ftp.result.applied") };
+    await refresh();
+  } catch (e) {
+    accountProblem.value = t(ftpProblem(e));
+  } finally {
+    busy.value = false;
+  }
 }
 
 const shownProblems = computed(() => {
@@ -341,14 +389,25 @@ async function stop(service: FTPServiceState): Promise<void> {
           </span>
         </template>
         <template #cell-actions="{ row }">
-          <AppButton
-            v-if="row.enabled"
-            variant="danger"
-            :loading="busy"
-            @click="stop(row)"
-          >
-            {{ t("files.ftp.stop") }}
-          </AppButton>
+          <div class="flex flex-wrap gap-x-3">
+            <AppButton
+              v-if="row.enabled"
+              variant="danger"
+              :loading="busy"
+              @click="stop(row)"
+            >
+              {{ t("files.ftp.stop") }}
+            </AppButton>
+            <AppButton
+              v-for="subject in row.subjects"
+              :key="subject.username"
+              variant="danger"
+              :loading="busy"
+              @click="accountDialog = subject.username"
+            >
+              {{ t("files.ftp.suspend") }} {{ subject.username }}
+            </AppButton>
+          </div>
         </template>
       </AppTable>
       <AppEmptyState v-else>{{ t("files.ftp.empty") }}</AppEmptyState>
@@ -459,6 +518,26 @@ async function stop(service: FTPServiceState): Promise<void> {
           }}</AppButton>
         </div>
       </form>
+    </AppDialog>
+
+    <!-- account suspend/retire -->
+    <AppDialog
+      v-if="accountDialog"
+      :open="accountDialog !== null"
+      :title="t('files.ftp.account.title')"
+      :close="t('common.cancel')"
+      size="sm"
+      :busy="busy"
+      @update:open="!$event && (accountDialog = null)"
+    >
+      <p class="text-sm">{{ t('files.ftp.account.body', { account: accountDialog }) }}</p>
+      <AppAlert v-if="accountProblem" tone="error" class="mt-4">{{ accountProblem }}</AppAlert>
+      <div class="mt-5 flex justify-end gap-2">
+        <AppButton :disabled="busy" @click="accountDialog = null">{{ t('common.cancel') }}</AppButton>
+        <AppButton variant="primary" :loading="busy" @click="applyAccount">
+          {{ t('common.apply') }}
+        </AppButton>
+      </div>
     </AppDialog>
 
     <ChangeReviewDialog
