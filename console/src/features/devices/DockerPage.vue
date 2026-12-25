@@ -264,7 +264,9 @@ function dismissReview(): void {
       }}</AppAlert>
       <div v-else class="grid gap-1 px-5 py-4 text-[13px]">
         <p v-if="detail.inspect">
-          <span class="text-muted">{{ t("devices.docker.field.status") }}:</span>
+          <span class="text-muted"
+            >{{ t("devices.docker.field.status") }}:</span
+          >
           {{ detail.inspect.status }}
           <span v-if="detail.inspect.running" class="text-muted">
             · {{ t("devices.docker.field.binding") }}:
@@ -276,12 +278,16 @@ function dismissReview(): void {
           <span class="font-mono text-xs">{{ detail.inspect.imageId }}</span>
         </p>
         <p v-if="detail.inspect">
-          <span class="text-muted">{{ t("devices.docker.field.observed") }}:</span>
+          <span class="text-muted"
+            >{{ t("devices.docker.field.observed") }}:</span
+          >
           {{ detail.inspect.observedAt?.slice(0, 19).replace("T", " ") }}
         </p>
         <template v-if="detail.stats">
           <p>
-            <span class="text-muted">{{ t("devices.docker.field.memory") }}:</span>
+            <span class="text-muted"
+              >{{ t("devices.docker.field.memory") }}:</span
+            >
             {{ bytes(detail.stats.memoryUsageBytes) }}
             <span v-if="detail.stats.memoryLimitBytes" class="text-muted">
               / {{ bytes(detail.stats.memoryLimitBytes) }}</span
@@ -292,7 +298,9 @@ function dismissReview(): void {
             {{ detail.stats.pids ?? "—" }}
           </p>
           <p>
-            <span class="text-muted">{{ t("devices.docker.field.network") }}:</span>
+            <span class="text-muted"
+              >{{ t("devices.docker.field.network") }}:</span
+            >
             ↑ {{ bytes(detail.stats.networkTxBytes) }} · ↓
             {{ bytes(detail.stats.networkRxBytes) }}
             <span class="text-muted">
@@ -304,10 +312,7 @@ function dismissReview(): void {
       </div>
     </AppCard>
 
-    <AppCard
-      v-if="status.receipts.length"
-      :title="t('devices.docker.history')"
-    >
+    <AppCard v-if="status.receipts.length" :title="t('devices.docker.history')">
       <ul class="grid gap-1 px-5 py-4 text-[13px]">
         <li
           v-for="(entry, index) in status.receipts"

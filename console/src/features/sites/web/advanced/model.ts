@@ -50,10 +50,21 @@ export interface AdvancedDraft {
   auth: BusinessAuthDraft;
 }
 
-const corsMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const corsMethods = [
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+];
 
 function splitList(raw: string): string[] {
-  return raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  return raw
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function parseCors(spec: StoredSpec): CORSDraft {
@@ -69,7 +80,9 @@ function parseCors(spec: StoredSpec): CORSDraft {
   }
   return {
     enabled: true,
-    origins: Array.isArray(cors.origins) ? (cors.origins as string[]).join(", ") : "",
+    origins: Array.isArray(cors.origins)
+      ? (cors.origins as string[]).join(", ")
+      : "",
     methods: Array.isArray(cors.methods) ? (cors.methods as string[]) : ["GET"],
     requestHeaders: Array.isArray(cors.requestHeaders)
       ? (cors.requestHeaders as string[]).join(", ")
@@ -88,7 +101,10 @@ function parseTransfer(spec: StoredSpec): TransferDraft {
   return {
     totalSeconds: t.totalSeconds !== undefined ? String(t.totalSeconds) : "",
     uploadSeconds: t.uploadSeconds !== undefined ? String(t.uploadSeconds) : "",
-    responseHeaderSeconds: t.responseHeaderSeconds !== undefined ? String(t.responseHeaderSeconds) : "",
+    responseHeaderSeconds:
+      t.responseHeaderSeconds !== undefined
+        ? String(t.responseHeaderSeconds)
+        : "",
   };
 }
 
@@ -104,17 +120,24 @@ function parsePool(spec: StoredSpec): BackendPoolDraft {
       targets: "",
     };
   }
-  const targets = Array.isArray(pool.targets) ? (pool.targets as unknown[]) : [];
+  const targets = Array.isArray(pool.targets)
+    ? (pool.targets as unknown[])
+    : [];
   return {
     enabled: true,
     mode: (pool.mode as BackendPoolDraft["mode"]) ?? "primary",
     healthPath: typeof pool.healthPath === "string" ? pool.healthPath : "",
-    intervalSeconds: pool.intervalSeconds !== undefined ? String(pool.intervalSeconds) : "",
-    timeoutMillis: pool.timeoutMillis !== undefined ? String(pool.timeoutMillis) : "",
-    targets: targets.map((t) => {
-      const entry = t as Record<string, unknown>;
-      return typeof entry.target === "string" ? entry.target : "";
-    }).filter(Boolean).join("\n"),
+    intervalSeconds:
+      pool.intervalSeconds !== undefined ? String(pool.intervalSeconds) : "",
+    timeoutMillis:
+      pool.timeoutMillis !== undefined ? String(pool.timeoutMillis) : "",
+    targets: targets
+      .map((t) => {
+        const entry = t as Record<string, unknown>;
+        return typeof entry.target === "string" ? entry.target : "";
+      })
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
@@ -179,10 +202,20 @@ export function advancedProblems(draft: AdvancedDraft): AdvancedProblems {
     if (!Number.isInteger(total) || total < 5 || total > 900)
       found.transferTotal = "total";
     const upload = Number(draft.transfer.uploadSeconds);
-    if (!Number.isInteger(upload) || upload < 1 || upload > 900 || upload > total)
+    if (
+      !Number.isInteger(upload) ||
+      upload < 1 ||
+      upload > 900 ||
+      upload > total
+    )
       found.transferUpload = "upload";
     const header = Number(draft.transfer.responseHeaderSeconds);
-    if (!Number.isInteger(header) || header < 1 || header > 120 || header > total)
+    if (
+      !Number.isInteger(header) ||
+      header < 1 ||
+      header > 120 ||
+      header > total
+    )
       found.transferUpload = "upload";
   }
   if (draft.pool.enabled) {

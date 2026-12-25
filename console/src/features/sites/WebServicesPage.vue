@@ -361,7 +361,11 @@ async function submitEditor(): Promise<void> {
         .join(" ");
       return;
     }
-    const reason = await reviewChange(state.draft, state.original, state.advanced);
+    const reason = await reviewChange(
+      state.draft,
+      state.original,
+      state.advanced,
+    );
     if (reason) editorProblem.value = t(reason);
     else editorOpen.value = false;
   } finally {
@@ -504,9 +508,13 @@ function changeText(field: string, value: string): string {
             {{ row.site.advanced.join("、") }}
           </span>
           <span class="phone-only mt-1 text-xs text-muted">
-            <span class="whitespace-nowrap font-mono">{{ row.site.listen }}</span>
+            <span class="whitespace-nowrap font-mono">{{
+              row.site.listen
+            }}</span>
             <span v-if="row.site.target" aria-hidden="true"> → </span>
-            <span class="whitespace-nowrap font-mono">{{ row.site.target }}</span>
+            <span class="whitespace-nowrap font-mono">{{
+              row.site.target
+            }}</span>
           </span>
         </template>
         <template #cell-host="{ row }">
@@ -1037,7 +1045,10 @@ function changeText(field: string, value: string): string {
               </AppCheckbox>
             </AppField>
             <template v-if="editor.advanced.cors.enabled">
-              <AppField v-slot="{ id }" :label="t('sites.web.advanced.corsOrigins')">
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.corsOrigins')"
+              >
                 <AppInput
                   :id="id"
                   v-model="editor.advanced.cors.origins"
@@ -1050,9 +1061,19 @@ function changeText(field: string, value: string): string {
               <AppField :label="t('sites.web.advanced.corsMethods')">
                 <div class="flex flex-wrap gap-3">
                   <AppCheckbox
-                    v-for="m in ['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']"
+                    v-for="m in [
+                      'GET',
+                      'HEAD',
+                      'POST',
+                      'PUT',
+                      'PATCH',
+                      'DELETE',
+                      'OPTIONS',
+                    ]"
                     :key="m"
-                    :model-value="editor?.advanced?.cors?.methods?.includes(m) ?? false"
+                    :model-value="
+                      editor?.advanced?.cors?.methods?.includes(m) ?? false
+                    "
                     @update:model-value="toggleCorsMethod(m, $event)"
                   >
                     {{ m }}
@@ -1071,7 +1092,10 @@ function changeText(field: string, value: string): string {
                 :placeholder="t('sites.web.advanced.transferHint')"
               />
             </AppField>
-            <AppField v-slot="{ id }" :label="t('sites.web.advanced.dnsResolver')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('sites.web.advanced.dnsResolver')"
+            >
               <AppInput
                 :id="id"
                 v-model="editor.advanced.dns.resolver"
@@ -1128,5 +1152,4 @@ function changeText(field: string, value: string): string {
   </template>
 </template>
 
-<style scoped>
-</style>
+<style scoped></style>

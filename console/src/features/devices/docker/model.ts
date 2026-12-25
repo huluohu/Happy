@@ -205,8 +205,7 @@ export function statsDocker(target: string): Promise<DockerStats> {
   }).then((value) => {
     const v = (value ?? {}) as Record<string, unknown>;
     if (!isText(v.target)) throw new Error("docker_invalid");
-    const num = (k: string) =>
-      isCount(v[k]) ? (v[k] as number) : undefined;
+    const num = (k: string) => (isCount(v[k]) ? (v[k] as number) : undefined);
     return {
       target: v.target as string,
       containerId: isText(v.containerId) ? v.containerId : "",

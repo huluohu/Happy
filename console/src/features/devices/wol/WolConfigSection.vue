@@ -21,7 +21,12 @@ const { t } = useI18n();
 const props = defineProps<{
   interfaces: WOLInterfaces;
   writable: boolean;
-  existing: { name: string; mac: string; enabled: boolean; spec: Record<string, unknown> }[];
+  existing: {
+    name: string;
+    mac: string;
+    enabled: boolean;
+    spec: Record<string, unknown>;
+  }[];
 }>();
 
 const emit = defineEmits<{ changed: [] }>();
@@ -46,22 +51,35 @@ const editingName = ref<string | null>(null);
 
 function openCreate(): void {
   draft.value = {
-    name: "", mac: "", interfaceName: props.interfaces.interfaces[0]?.name ?? "",
-    mode: "unicast", destinationIPv4: "", port: 9, group: "", enabled: false,
+    name: "",
+    mac: "",
+    interfaceName: props.interfaces.interfaces[0]?.name ?? "",
+    mode: "unicast",
+    destinationIPv4: "",
+    port: 9,
+    group: "",
+    enabled: false,
   };
   editingName.value = null;
   editorOpen.value = true;
   notice.value = null;
 }
 
-function openEdit(entry: { name: string; mac: string; enabled: boolean; spec: Record<string, unknown> }): void {
+function openEdit(entry: {
+  name: string;
+  mac: string;
+  enabled: boolean;
+  spec: Record<string, unknown>;
+}): void {
   const wol = entry.spec.wol as Record<string, unknown> | undefined;
   draft.value = {
     name: entry.name,
     mac: typeof wol?.mac === "string" ? wol.mac : entry.mac,
-    interfaceName: typeof wol?.interfaceName === "string" ? wol.interfaceName : "",
+    interfaceName:
+      typeof wol?.interfaceName === "string" ? wol.interfaceName : "",
     mode: wol?.mode === "directed-broadcast" ? "directed-broadcast" : "unicast",
-    destinationIPv4: typeof wol?.destinationIPv4 === "string" ? wol.destinationIPv4 : "",
+    destinationIPv4:
+      typeof wol?.destinationIPv4 === "string" ? wol.destinationIPv4 : "",
     port: typeof wol?.port === "number" ? wol.port : 9,
     group: typeof wol?.group === "string" ? wol.group : "",
     enabled: entry.enabled,
@@ -76,7 +94,11 @@ const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 // The instance takes the canonical MAC: lowercase, colon separated, a unicast
 // address (multicast bit clear), never all zeros.
 function canonicalMAC(raw: string): string | null {
-  if (!/^(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}$|^(?:[\da-fA-F]{2}-){5}[\da-fA-F]{2}$/.test(raw))
+  if (
+    !/^(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}$|^(?:[\da-fA-F]{2}-){5}[\da-fA-F]{2}$/.test(
+      raw,
+    )
+  )
     return null;
   const mac = raw.toLowerCase().replaceAll("-", ":");
   if (mac === "00:00:00:00:00:00") return null;
@@ -154,7 +176,10 @@ async function onModeChange(): Promise<void> {
 
 // ---- the review ----------------------------------------------------------------
 
-const review = ref<{ plan: ServicePlan; changes: { field: string; before: string; after: string }[] } | null>(null);
+const review = ref<{
+  plan: ServicePlan;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
 const reviewProblem = ref("");
 const reviewLabels = computed<Record<string, string>>(() => ({
   name: t("devices.wol.change.name"),
@@ -170,8 +195,14 @@ async function submitDraft(): Promise<void> {
   const wol: Record<string, unknown> = {
     mac: canonicalMAC(draft.value.mac) ?? "",
     interfaceName: draft.value.interfaceName,
-    sourceIPv4: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.sourceIPv4 ?? "",
-    subnetCIDR: props.interfaces.interfaces.find((i) => i.name === draft.value.interfaceName)?.subnetCIDR ?? "",
+    sourceIPv4:
+      props.interfaces.interfaces.find(
+        (i) => i.name === draft.value.interfaceName,
+      )?.sourceIPv4 ?? "",
+    subnetCIDR:
+      props.interfaces.interfaces.find(
+        (i) => i.name === draft.value.interfaceName,
+      )?.subnetCIDR ?? "",
     mode: draft.value.mode,
     destinationIPv4: draft.value.destinationIPv4,
     port: draft.value.port,
@@ -179,13 +210,20 @@ async function submitDraft(): Promise<void> {
   if (draft.value.group) wol.group = draft.value.group;
   try {
     const spec: Record<string, unknown> = {
-      kind: "wol", name: draft.value.name, enabled: draft.value.enabled, wol,
+      kind: "wol",
+      name: draft.value.name,
+      enabled: draft.value.enabled,
+      wol,
     };
     const plan = await previewService(spec);
     review.value = {
       plan,
       changes: [
-        { field: "name", before: editingName.value ?? "", after: draft.value.name },
+        {
+          field: "name",
+          before: editingName.value ?? "",
+          after: draft.value.name,
+        },
         { field: "mac", before: "", after: draft.value.mac },
       ],
     };
@@ -263,39 +301,97 @@ defineExpose({ openCreate, openEdit });
   <AppCard v-else :title="t('devices.wol.config.title')">
     <form class="grid gap-4 px-5 py-4" novalidate @submit.prevent="submitDraft">
       <AppField v-slot="{ id }" :label="t('devices.wol.field.name')">
-        <AppInput :id="id" v-model="draft.name" name="wol-cfg-name" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <AppInput
+          :id="id"
+          v-model="draft.name"
+          name="wol-cfg-name"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
       </AppField>
       <AppField v-slot="{ id }" :label="t('devices.wol.field.mac')">
-        <AppInput :id="id" v-model="draft.mac" name="wol-cfg-mac" autocomplete="off" spellcheck="false" class="font-mono" placeholder="AA:BB:CC:DD:EE:FF" />
+        <AppInput
+          :id="id"
+          v-model="draft.mac"
+          name="wol-cfg-mac"
+          autocomplete="off"
+          spellcheck="false"
+          class="font-mono"
+          placeholder="AA:BB:CC:DD:EE:FF"
+        />
       </AppField>
       <AppField v-slot="{ id }" :label="t('devices.wol.field.interface')">
-        <AppSelect :id="id" v-model="draft.interfaceName" name="wol-cfg-if" :label="t('devices.wol.field.interface')" fill>
-          <option v-for="i in interfaces.interfaces" :key="i.index" :value="i.name">{{ i.name }} ({{ i.sourceIPv4 }})</option>
+        <AppSelect
+          :id="id"
+          v-model="draft.interfaceName"
+          name="wol-cfg-if"
+          :label="t('devices.wol.field.interface')"
+          fill
+        >
+          <option
+            v-for="i in interfaces.interfaces"
+            :key="i.index"
+            :value="i.name"
+          >
+            {{ i.name }} ({{ i.sourceIPv4 }})
+          </option>
         </AppSelect>
       </AppField>
       <AppField v-slot="{ id }" :label="t('devices.wol.field.mode')">
-        <AppSelect :id="id" v-model="draft.mode" name="wol-cfg-mode" :label="t('devices.wol.field.mode')" fill @update:model-value="onModeChange">
-          <option value="unicast">{{ t('devices.wol.caps.unicast') }}</option>
-          <option value="directed-broadcast">{{ t('devices.wol.caps.broadcast') }}</option>
+        <AppSelect
+          :id="id"
+          v-model="draft.mode"
+          name="wol-cfg-mode"
+          :label="t('devices.wol.field.mode')"
+          fill
+          @update:model-value="onModeChange"
+        >
+          <option value="unicast">{{ t("devices.wol.caps.unicast") }}</option>
+          <option value="directed-broadcast">
+            {{ t("devices.wol.caps.broadcast") }}
+          </option>
         </AppSelect>
       </AppField>
       <AppField
         v-slot="{ id }"
         :label="t('devices.wol.field.destination')"
-        :hint="draft.mode === 'directed-broadcast' ? t('devices.wol.hint.broadcast') : t('devices.wol.hint.destination')"
+        :hint="
+          draft.mode === 'directed-broadcast'
+            ? t('devices.wol.hint.broadcast')
+            : t('devices.wol.hint.destination')
+        "
       >
-        <AppInput :id="id" v-model="draft.destinationIPv4" name="wol-cfg-dest" autocomplete="off" spellcheck="false" class="font-mono" />
+        <AppInput
+          :id="id"
+          v-model="draft.destinationIPv4"
+          name="wol-cfg-dest"
+          autocomplete="off"
+          spellcheck="false"
+          class="font-mono"
+        />
       </AppField>
       <div class="flex items-center gap-3">
-        <AppSwitch v-model="draft.enabled" :label="t('devices.wol.field.enabled')" />
-        <span class="text-[13px]">{{ t('devices.wol.field.enabled') }}</span>
+        <AppSwitch
+          v-model="draft.enabled"
+          :label="t('devices.wol.field.enabled')"
+        />
+        <span class="text-[13px]">{{ t("devices.wol.field.enabled") }}</span>
       </div>
       <AppAlert v-if="Object.keys(problems).length" tone="error">
-        {{ Object.values(problems).map((k) => t('devices.wol.problem.' + k, k)).join(' ') }}
+        {{
+          Object.values(problems)
+            .map((k) => t("devices.wol.problem." + k, k))
+            .join(" ")
+        }}
       </AppAlert>
       <div class="flex justify-end gap-2">
-        <AppButton :disabled="busy" @click="editorOpen = false">{{ t('common.cancel') }}</AppButton>
-        <AppButton type="submit" variant="primary" :loading="busy">{{ t('common.save') }}</AppButton>
+        <AppButton :disabled="busy" @click="editorOpen = false">{{
+          t("common.cancel")
+        }}</AppButton>
+        <AppButton type="submit" variant="primary" :loading="busy">{{
+          t("common.save")
+        }}</AppButton>
       </div>
     </form>
   </AppCard>
@@ -310,31 +406,31 @@ defineExpose({ openCreate, openEdit });
     @update:open="!$event && dismissReview()"
     @apply="applyReview"
   />
-<style scoped>
-.count {
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--raised);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--count);
-}
-.linkbtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: -4px -6px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.linkbtn:hover {
-  background: var(--raised);
-  color: var(--ink);
-}
-</style>
+  <style scoped>
+    .count {
+      margin-left: 8px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--raised);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--count);
+    }
+    .linkbtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin: -4px -6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .linkbtn:hover {
+      background: var(--raised);
+      color: var(--ink);
+    }
+  </style>
 </template>

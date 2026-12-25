@@ -156,7 +156,10 @@ const historyEntries = computed(() => {
   return certificateHistory(state, historyOpen.value);
 });
 
-async function restoreVersion(entry: CertificateEntry, version: number): Promise<void> {
+async function restoreVersion(
+  entry: CertificateEntry,
+  version: number,
+): Promise<void> {
   if (busy.value) return;
   busy.value = true;
   notice.value = null;
@@ -613,7 +616,9 @@ const reviewValues = computed<Record<string, string>>(() => ({
           :key="h.version"
           class="flex items-center gap-3 border-b border-hair px-1 py-2 text-[13px] last:border-b-0"
         >
-          <span class="tnum">{{ t("sites.certificates.version") }} {{ h.version }}</span>
+          <span class="tnum"
+            >{{ t("sites.certificates.version") }} {{ h.version }}</span
+          >
           <span class="flex-1" />
           <AppButton
             :disabled="busy"

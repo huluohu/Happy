@@ -96,8 +96,8 @@ const issuePassword = ref("");
 const issueProblem = ref("");
 const pfx = ref<string | null>(null);
 
-const activeDevices = computed(
-  () => (gate.value?.devices ?? []).filter((d) => !d.revoked),
+const activeDevices = computed(() =>
+  (gate.value?.devices ?? []).filter((d) => !d.revoked),
 );
 
 function openIssue(): void {
@@ -157,9 +157,11 @@ async function revokeDevice(id: string): Promise<void> {
 
 // protecting a site: pick the host/listen of one HTTPS service and the devices
 const siteOpen = ref(false);
-const siteForm = ref<{ host: string; listen: string; deviceIds: string[] } | null>(
-  null,
-);
+const siteForm = ref<{
+  host: string;
+  listen: string;
+  deviceIds: string[];
+} | null>(null);
 const siteProblem = ref("");
 
 const siteHosts = computed(() => {
@@ -214,7 +216,10 @@ async function submitSite(): Promise<void> {
   }
 }
 
-async function clearSite(site: { host: string; listen: string }): Promise<void> {
+async function clearSite(site: {
+  host: string;
+  listen: string;
+}): Promise<void> {
   if (!gate.value || deviceBusy.value) return;
   deviceBusy.value = true;
   try {
@@ -370,7 +375,10 @@ const plainHTTP = computed(() =>
 );
 
 const bareHost = (authority: string) =>
-  authority.slice(0, authority.indexOf(":") > 0 ? authority.indexOf(":") : undefined);
+  authority.slice(
+    0,
+    authority.indexOf(":") > 0 ? authority.indexOf(":") : undefined,
+  );
 
 function openEnable(listener?: FrontendTLSListener, spec?: StoredSpec): void {
   enable.value = {
@@ -513,7 +521,11 @@ function dismissEnable(): void {
         class="border-t border-hair px-5 py-3 text-xs text-muted"
       >
         {{ t("sites.tls.pairRenewal") }}:
-        {{ state.pairRenewal.enabled ? state.pairRenewal.phase : t("sites.tls.pairOff") }}
+        {{
+          state.pairRenewal.enabled
+            ? state.pairRenewal.phase
+            : t("sites.tls.pairOff")
+        }}
       </p>
     </AppCard>
 
@@ -545,8 +557,17 @@ function dismissEnable(): void {
         :label="t('sites.tls.devices.title')"
         :columns="[
           { key: 'label', label: t('sites.tls.devices.label'), truncate: true },
-          { key: 'expires', label: t('sites.tls.devices.expires'), width: '150px', phone: false },
-          { key: 'actions', label: t('sites.tls.column.actions'), width: '110px' },
+          {
+            key: 'expires',
+            label: t('sites.tls.devices.expires'),
+            width: '150px',
+            phone: false,
+          },
+          {
+            key: 'actions',
+            label: t('sites.tls.column.actions'),
+            width: '110px',
+          },
         ]"
         :rows="gate.devices"
         :row-key="(row: (typeof gate.devices)[number]) => row.id"
@@ -694,7 +715,9 @@ function dismissEnable(): void {
             type="button"
             class="linkbtn"
             :disabled="deviceBusy"
-            @click="item.manualRetained ? removeCustody(item) : openCustody(item)"
+            @click="
+              item.manualRetained ? removeCustody(item) : openCustody(item)
+            "
           >
             {{
               item.manualRetained
@@ -819,7 +842,9 @@ function dismissEnable(): void {
           :label="t('sites.tls.sites.devices')"
           :hint="t('sites.tls.sites.devicesHint')"
         >
-          <div class="grid max-h-40 gap-1 overflow-y-auto rounded-control border border-line p-3">
+          <div
+            class="grid max-h-40 gap-1 overflow-y-auto rounded-control border border-line p-3"
+          >
             <label
               v-for="device in activeDevices"
               :key="device.id"
@@ -954,9 +979,7 @@ function dismissEnable(): void {
           >
             <AppButton
               type="button"
-              :disabled="
-                deviceBusy || !enable.keyPEM || !!enable.materialId
-              "
+              :disabled="deviceBusy || !enable.keyPEM || !!enable.materialId"
               :loading="deviceBusy"
               @click="stageEnableMaterial"
             >

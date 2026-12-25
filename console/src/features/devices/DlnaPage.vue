@@ -56,7 +56,9 @@ const busy = ref(false);
 
 const saved = computed(() => status.value?.services ?? []);
 
-const stopReview = ref<{ planId: string; digest: string; name: string } | null>(null);
+const stopReview = ref<{ planId: string; digest: string; name: string } | null>(
+  null,
+);
 
 // ---- starting a service: fields, media intake, review --------------------------
 
@@ -89,7 +91,13 @@ const vaultQuery = useQuery({
 // once the owner steps into one, when the instance has enrolled any.
 const vaultMedia = computed(() =>
   ((vaultQuery.data.value?.items ?? []) as VaultItem[])
-    .filter((item) => !item.trashed && DLNA_MIMES.includes(guessMIME(item.name) as (typeof DLNA_MIMES)[number]))
+    .filter(
+      (item) =>
+        !item.trashed &&
+        DLNA_MIMES.includes(
+          guessMIME(item.name) as (typeof DLNA_MIMES)[number],
+        ),
+    )
     .map((item) => ({
       id: item.id,
       name: item.name,
@@ -99,7 +107,9 @@ const vaultMedia = computed(() =>
 );
 const pick = computed(() => pickQuery.data.value as DLNAFolderView | undefined);
 const pickError = computed(() =>
-  pickFolderId.value === "root" ? vaultQuery.error.value : pickQuery.error.value,
+  pickFolderId.value === "root"
+    ? vaultQuery.error.value
+    : pickQuery.error.value,
 );
 const picked = ref<Set<string>>(new Set());
 
@@ -127,7 +137,11 @@ const pickRows = computed(() => {
     }));
   if (!pick.value) return [];
   return [
-    ...pick.value.children.map((c) => ({ id: c.id, name: c.name, isFolder: true })),
+    ...pick.value.children.map((c) => ({
+      id: c.id,
+      name: c.name,
+      isFolder: true,
+    })),
     ...pick.value.items.map((i) => ({
       id: i.id,
       name: i.name,
@@ -155,7 +169,11 @@ const shareScope = computed(() => {
   const folderId = view.current.id === "root" ? "" : view.current.id;
   const whole = folderId !== "" && picked.value.size === view.items.length;
   if (folderId !== "" && !whole)
-    return { mode: "exact-members", folderId, folderRevision: view.current.revision };
+    return {
+      mode: "exact-members",
+      folderId,
+      folderRevision: view.current.revision,
+    };
   return null;
 });
 
@@ -550,9 +568,7 @@ const folderRows = computed<FolderRow[]>(() => {
         <!-- the media: pick files in the folder on view -->
         <div class="grid gap-2">
           <div class="flex flex-wrap items-center gap-x-2 text-[13px]">
-            <span class="font-medium">{{
-              t("devices.dlna.field.media")
-            }}</span>
+            <span class="font-medium">{{ t("devices.dlna.field.media") }}</span>
             <button
               type="button"
               class="linkbtn"
@@ -584,7 +600,10 @@ const folderRows = computed<FolderRow[]>(() => {
                   v-if="row.isFolder"
                   type="button"
                   class="linkbtn"
-                  @click="pickFolderId = row.id; picked = new Set()"
+                  @click="
+                    pickFolderId = row.id;
+                    picked = new Set();
+                  "
                 >
                   {{ row.name }}
                 </button>
@@ -596,11 +615,18 @@ const folderRows = computed<FolderRow[]>(() => {
                     :checked="picked.has(row.id)"
                     @change="togglePick(row.id)"
                   />
-                  <label :for="'pick-' + row.id" class="min-w-0 flex-1 cursor-pointer truncate">
+                  <label
+                    :for="'pick-' + row.id"
+                    class="min-w-0 flex-1 cursor-pointer truncate"
+                  >
                     {{ row.name }}
                   </label>
                   <span
-                    v-if="!DLNA_MIMES.includes(guessMIME(row.name) as (typeof DLNA_MIMES)[number])"
+                    v-if="
+                      !DLNA_MIMES.includes(
+                        guessMIME(row.name) as (typeof DLNA_MIMES)[number],
+                      )
+                    "
                     class="text-xs text-muted"
                     >{{ t("devices.dlna.unsupported") }}</span
                   >
@@ -609,12 +635,17 @@ const folderRows = computed<FolderRow[]>(() => {
             </ul>
           </div>
           <p
-            v-else-if="pickFolderId !== 'root' ? !!pick : vaultQuery.isSuccess.value"
+            v-else-if="
+              pickFolderId !== 'root' ? !!pick : vaultQuery.isSuccess.value
+            "
             class="text-[13px] text-muted"
           >
             {{ t("files.folders.empty") }}
           </p>
-          <p v-if="pickFolderId !== 'root' && pick?.overLimit" class="text-xs text-muted">
+          <p
+            v-if="pickFolderId !== 'root' && pick?.overLimit"
+            class="text-xs text-muted"
+          >
             {{ t("devices.dlna.overLimit") }}
           </p>
         </div>

@@ -185,11 +185,11 @@ async function applyAccount(): Promise<void> {
   busy.value = true;
   accountProblem.value = "";
   try {
-    const service = status.value.services.find(
-      (s) => s.name === account.name,
-    );
+    const service = status.value.services.find((s) => s.name === account.name);
     if (!service) throw new Error("ftp_invalid");
-    const subject = service.subjects.find((s) => s.username === account.username);
+    const subject = service.subjects.find(
+      (s) => s.username === account.username,
+    );
     const result = await request<unknown>("/api/ftp/account-state", {
       method: "POST",
       body: {
@@ -252,11 +252,7 @@ const shownProblems = computed(() => {
     found.name = "name_invalid";
   const listen = draft.config.ControlListen;
   const port = Number(listen.slice(listen.indexOf(":") + 1));
-  if (
-    !/^127\.0\.0\.1:[0-9]{4,5}$/.test(listen) ||
-    port < 1024 ||
-    port > 65535
-  )
+  if (!/^127\.0\.0\.1:[0-9]{4,5}$/.test(listen) || port < 1024 || port > 65535)
     found.listen = "listen_invalid";
   if (
     draft.config.PassiveLast < draft.config.PassiveFirst ||
@@ -630,7 +626,11 @@ async function stop(service: FTPServiceState): Promise<void> {
             fill
           >
             <option value="">—</option>
-            <option v-for="name in certificateServices" :key="name" :value="name">
+            <option
+              v-for="name in certificateServices"
+              :key="name"
+              :value="name"
+            >
               {{ name }}
             </option>
           </AppSelect>
@@ -688,12 +688,18 @@ async function stop(service: FTPServiceState): Promise<void> {
       :busy="busy"
       @update:open="!$event && (accountDialog = null)"
     >
-      <p class="text-sm">{{ t('files.ftp.account.body', { account: accountDialog.username }) }}</p>
-      <AppAlert v-if="accountProblem" tone="error" class="mt-4">{{ accountProblem }}</AppAlert>
+      <p class="text-sm">
+        {{ t("files.ftp.account.body", { account: accountDialog.username }) }}
+      </p>
+      <AppAlert v-if="accountProblem" tone="error" class="mt-4">{{
+        accountProblem
+      }}</AppAlert>
       <div class="mt-5 flex justify-end gap-2">
-        <AppButton :disabled="busy" @click="accountDialog = null">{{ t('common.cancel') }}</AppButton>
+        <AppButton :disabled="busy" @click="accountDialog = null">{{
+          t("common.cancel")
+        }}</AppButton>
         <AppButton variant="primary" :loading="busy" @click="applyAccount">
-          {{ t('common.apply') }}
+          {{ t("common.apply") }}
         </AppButton>
       </div>
     </AppDialog>

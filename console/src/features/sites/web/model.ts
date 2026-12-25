@@ -491,7 +491,10 @@ export function payload(
   if (advanced) {
     for (const [key, value] of Object.entries(advancedPayload(advanced))) {
       const forbidden =
-        (!proxy && ["httpCORS", "httpTransfer", "backendPool", "backendDNS"].includes(key)) ||
+        (!proxy &&
+          ["httpCORS", "httpTransfer", "backendPool", "backendDNS"].includes(
+            key,
+          )) ||
         (redirect && key === "httpAuth");
       if (!forbidden) spec[key] = value;
     }
@@ -500,10 +503,15 @@ export function payload(
 }
 
 /** Builds the spec's advanced fields from a filled advanced draft. */
-export function advancedPayload(advanced: AdvancedDraft): Record<string, unknown> {
+export function advancedPayload(
+  advanced: AdvancedDraft,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const split = (raw: string) =>
-    raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+    raw
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
   if (advanced.cors.enabled) {
     out.httpCORS = {
       origins: split(advanced.cors.origins),

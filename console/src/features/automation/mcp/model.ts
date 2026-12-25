@@ -136,7 +136,8 @@ export function executeGrant(planId: string): Promise<MCPGrantOutcome> {
       credential:
         credential && isText(credential.endpoint) && isText(credential.token)
           ? {
-              version: typeof credential.version === "number" ? credential.version : 1,
+              version:
+                typeof credential.version === "number" ? credential.version : 1,
               endpoint: credential.endpoint,
               token: credential.token,
             }

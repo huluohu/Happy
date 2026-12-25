@@ -268,7 +268,12 @@ async function submitGrant(): Promise<void> {
 
 // The initialization only registers the resource; the service is a separate
 // stored spec bound to it, created through the generic service contract.
-const serviceForm = ref<{ resource: WebDAVResource; listen: string; host: string; prefix: string } | null>(null);
+const serviceForm = ref<{
+  resource: WebDAVResource;
+  listen: string;
+  host: string;
+  prefix: string;
+} | null>(null);
 const serviceBusy = ref(false);
 const svcProblem = ref("");
 
@@ -284,9 +289,16 @@ function serviceFormProblem(): string | null {
   const f = serviceForm.value;
   if (!f) return "files.webdav.error.invalid";
   const port = Number(f.listen.slice(f.listen.indexOf(":") + 1));
-  if (!/^127\.0\.0\.1:[0-9]{4,5}$/.test(f.listen) || port < 1024 || port > 65535)
+  if (
+    !/^127\.0\.0\.1:[0-9]{4,5}$/.test(f.listen) ||
+    port < 1024 ||
+    port > 65535
+  )
     return "files.webdav.error.listen";
-  const host = f.host.slice(0, f.host.indexOf(":") > 0 ? f.host.indexOf(":") : undefined);
+  const host = f.host.slice(
+    0,
+    f.host.indexOf(":") > 0 ? f.host.indexOf(":") : undefined,
+  );
   const labels = host.split(".");
   if (
     !f.host ||
@@ -618,7 +630,11 @@ async function submitInitForm(): Promise<void> {
             :label="t('files.webdav.field.writer')"
             fill
           >
-            <option v-for="name in activeWriters(grant.resource)" :key="name" :value="name">
+            <option
+              v-for="name in activeWriters(grant.resource)"
+              :key="name"
+              :value="name"
+            >
               {{ name }}
             </option>
           </AppSelect>
@@ -649,7 +665,9 @@ async function submitInitForm(): Promise<void> {
     <AppDialog
       v-if="serviceForm"
       :open="true"
-      :title="t('files.webdav.serviceTitle', { name: serviceForm.resource.service })"
+      :title="
+        t('files.webdav.serviceTitle', { name: serviceForm.resource.service })
+      "
       :close="t('common.cancel')"
       size="md"
       :busy="serviceBusy"

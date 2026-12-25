@@ -53,9 +53,10 @@ const savedWolServices = computed(() =>
     .filter((spec) => spec.kind === "wol")
     .map((spec) => ({
       name: String(spec.name),
-      mac: typeof (spec.wol as Record<string, unknown>)?.mac === "string"
-        ? String((spec.wol as Record<string, unknown>).mac)
-        : "",
+      mac:
+        typeof (spec.wol as Record<string, unknown>)?.mac === "string"
+          ? String((spec.wol as Record<string, unknown>).mac)
+          : "",
       enabled: spec.enabled === true,
       spec,
     })),

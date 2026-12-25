@@ -87,7 +87,9 @@ export function fetchTLSState(): Promise<FrontendTLSState> {
                 ? (pairRenewal.hosts as string[])
                 : [],
               binding: isText(pairRenewal.binding) ? pairRenewal.binding : "",
-              revision: isCount(pairRenewal.revision) ? pairRenewal.revision : 0,
+              revision: isCount(pairRenewal.revision)
+                ? pairRenewal.revision
+                : 0,
               enabled: pairRenewal.enabled === true,
               phase: isText(pairRenewal.phase) ? pairRenewal.phase : "",
               activeLeafSHA256: isText(pairRenewal.activeLeafSHA256)
@@ -230,9 +232,7 @@ export function sendFileSource(input: {
       host: input.host,
       source: input.source,
       action: input.action,
-      ...(input.automatic !== undefined
-        ? { automatic: input.automatic }
-        : {}),
+      ...(input.automatic !== undefined ? { automatic: input.automatic } : {}),
       ...(input.review ? { review: input.review } : {}),
       ...(input.confirm ? { confirm: true } : {}),
       version: input.version,

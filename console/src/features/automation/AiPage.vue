@@ -197,7 +197,9 @@ function reset(): void {
             :label="t('automation.ai.field.services')"
             :hint="t('automation.ai.hint.services')"
           >
-            <div class="grid max-h-40 flex-wrap gap-1 rounded-control border border-line p-3">
+            <div
+              class="grid max-h-40 flex-wrap gap-1 rounded-control border border-line p-3"
+            >
               <label
                 v-for="name in shareable"
                 :key="name"

@@ -68,7 +68,9 @@ describe("the reader grant", () => {
     expect(got.id).toBe(plan.id);
     expect(got.digest).toBe(plan.digest);
     const body = JSON.parse(
-      String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body),
+      String(
+        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body,
+      ),
     ) as Record<string, unknown>;
     expect(body).toEqual({
       version: 7,
@@ -88,12 +90,14 @@ describe("the reader grant", () => {
     vi.stubGlobal("fetch", fetchMock);
     await readerExecute(plan.id, plan.digest);
     const body = JSON.parse(
-      String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body),
+      String(
+        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body,
+      ),
     ) as Record<string, unknown>;
     expect(body).toEqual({
       planId: plan.id,
       digest: plan.digest,
-      key: `${plan.id}-console`,
+      key: expect.stringMatching(/^k-[0-9a-f]{32}$/),
       confirm: true,
     });
   });
@@ -108,11 +112,15 @@ describe("the reader grant", () => {
 
 describe("the initialization", () => {
   it("carries the readers only when they are given", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify(plan), { status: 200 }));
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify(plan), { status: 200 }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     await previewInitialize({ version: 7, service: "dav", users: ["alice"] });
     const plain = JSON.parse(
-      String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body),
+      String(
+        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.body,
+      ),
     ) as Record<string, unknown>;
     expect(plain.readOnly).toBeUndefined();
     await previewInitialize({
@@ -122,7 +130,9 @@ describe("the initialization", () => {
       readers: [{ username: "carol", owner: "alice" }],
     });
     const withReaders = JSON.parse(
-      String((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1]?.body),
+      String(
+        (fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1]?.body,
+      ),
     ) as Record<string, unknown>;
     expect(withReaders.readOnly).toEqual([
       { username: "carol", owner: "alice" },

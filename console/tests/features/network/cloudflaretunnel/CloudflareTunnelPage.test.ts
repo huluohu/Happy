@@ -211,7 +211,7 @@ describe("the tunnel page", () => {
     await flushPromises();
     expect(sentTo(server, "/api/cloudflared/prepare/execute", "POST")).toEqual({
       planId: "p-1",
-      key: "p-1-console",
+      key: expect.stringMatching(/^k-[0-9a-f]{32}$/),
       confirm: true,
     });
     expect(wrapper.text()).toContain("已应用。");

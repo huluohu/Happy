@@ -81,7 +81,11 @@ async function revoke(grantId: string): Promise<void> {
 const issuing = ref(false);
 const draft = ref<{ names: string[]; ttlSeconds: string } | null>(null);
 const draftProblem = ref("");
-const review = ref<{ planId: string; names: string[]; ttlSeconds: number } | null>(null);
+const review = ref<{
+  planId: string;
+  names: string[];
+  ttlSeconds: number;
+} | null>(null);
 const reviewProblem = ref("");
 const credential = ref<MCPCredential | null>(null);
 const copied = ref(false);
@@ -114,7 +118,11 @@ async function submitDraft(): Promise<void> {
       names: [...d.names].sort(),
       ttlSeconds: Number(d.ttlSeconds),
     });
-    review.value = { planId: plan.id, names: plan.names, ttlSeconds: plan.ttlSeconds };
+    review.value = {
+      planId: plan.id,
+      names: plan.names,
+      ttlSeconds: plan.ttlSeconds,
+    };
     issuing.value = false;
   } catch (e) {
     draftProblem.value = t(mcpProblem(e));
@@ -233,7 +241,10 @@ async function copyToken(): Promise<void> {
           :label="t('automation.mcp.field.services')"
           :hint="t('automation.mcp.hint.services')"
         >
-          <div :id="id" class="grid max-h-48 gap-1 overflow-y-auto rounded-control border border-line p-3">
+          <div
+            :id="id"
+            class="grid max-h-48 gap-1 overflow-y-auto rounded-control border border-line p-3"
+          >
             <label
               v-for="name in shareable"
               :key="name"
@@ -317,8 +328,10 @@ async function copyToken(): Promise<void> {
           {{ t("automation.mcp.credentialOnce") }}
         </p>
         <div class="grid gap-1 font-mono text-[13px]">
-          <span>{{ t("automation.mcp.field.endpoint") }}:
-            {{ credential.endpoint }}</span>
+          <span
+            >{{ t("automation.mcp.field.endpoint") }}:
+            {{ credential.endpoint }}</span
+          >
           <span class="break-all">{{ credential.token }}</span>
         </div>
         <div class="flex justify-end gap-2">

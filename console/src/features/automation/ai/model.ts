@@ -44,7 +44,10 @@ export function fetchDescriptor(): Promise<LocalAIDescriptor> {
       available: v.available === true,
       model:
         model && isText(model.id)
-          ? { id: model.id, label: isText(model.label) ? model.label : undefined }
+          ? {
+              id: model.id,
+              label: isText(model.label) ? model.label : undefined,
+            }
           : null,
       budget: parseBudget(v.budget),
       writesAvailable: v.writesAvailable === true,
@@ -92,13 +95,10 @@ export function previewQuestion(input: {
 }
 
 export function executeQuestion(planId: string): Promise<{ jobId: string }> {
-  return request<unknown>(
-    "/api/assistant/local/execute",
-    {
-      method: "POST",
-      body: { planId, key: executionKey(), confirm: true },
-    },
-  ).then((value) => {
+  return request<unknown>("/api/assistant/local/execute", {
+    method: "POST",
+    body: { planId, key: executionKey(), confirm: true },
+  }).then((value) => {
     const v = (value ?? {}) as Record<string, unknown>;
     return { jobId: isText(v.jobId) ? v.jobId : "" };
   });

@@ -173,9 +173,7 @@ export function setupReview(revision: number): Promise<SMBReview> {
 }
 
 /** Commits the dedicated-workspace migration a legacy review proposed. */
-export function setupMigrateDedicated(
-  reviewId: string,
-): Promise<SMBSetup> {
+export function setupMigrateDedicated(reviewId: string): Promise<SMBSetup> {
   return request<unknown>("/api/smb-local/setup/confirm", {
     method: "POST",
     body: {

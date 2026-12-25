@@ -94,7 +94,8 @@ const editorProblems = computed(() => {
   const d = editor.value;
   if (!d) return found;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(d.name)) found.push("name");
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(d.service)) found.push("service");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(d.service))
+    found.push("service");
   if (d.mode === "interval") {
     const n = Number(d.everySeconds);
     if (!Number.isInteger(n) || n < 10 || n > 86400) found.push("interval");
@@ -122,9 +123,15 @@ const untilLocal = (value: string): string => {
 
 function openCreate(): void {
   editor.value = {
-    name: "", service: "", enabled: true, mode: "interval",
-    zone: "Asia/Shanghai", everySeconds: "300", at: "09:00",
-    expression: "", until: untilLocal(new Date(Date.now() + 86400000).toISOString()),
+    name: "",
+    service: "",
+    enabled: true,
+    mode: "interval",
+    zone: "Asia/Shanghai",
+    everySeconds: "300",
+    at: "09:00",
+    expression: "",
+    until: untilLocal(new Date(Date.now() + 86400000).toISOString()),
   };
   editorOriginal.value = null;
   editorRevision.value = 0;
@@ -140,7 +147,10 @@ function openEdit(item: ScheduleItem): void {
     enabled: item.spec.enabled,
     mode: item.spec.timing.mode as "interval" | "daily" | "cron",
     zone: item.spec.timing.zone,
-    everySeconds: item.spec.timing.everySeconds !== undefined ? String(item.spec.timing.everySeconds) : "",
+    everySeconds:
+      item.spec.timing.everySeconds !== undefined
+        ? String(item.spec.timing.everySeconds)
+        : "",
     at: item.spec.timing.at ?? "",
     expression: item.spec.timing.expression ?? "",
     until: untilLocal(item.spec.until),
@@ -152,7 +162,10 @@ function openEdit(item: ScheduleItem): void {
   editProblem.value = "";
 }
 
-const review = ref<{ planId: string; changes: { field: string; before: string; after: string }[] } | null>(null);
+const review = ref<{
+  planId: string;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
 const reviewProblem = ref("");
 const reviewLabels = computed<Record<string, string>>(() => ({
   name: t("automation.schedules.change.name"),
@@ -177,8 +190,11 @@ async function submitEditor(): Promise<void> {
     const plan = await previewSchedule({
       version: state.value?.version ?? 0,
       spec: {
-        name: d.name, type: "service_status", service: d.service,
-        enabled: d.enabled, timing: timing as unknown as ScheduleItem["spec"]["timing"],
+        name: d.name,
+        type: "service_status",
+        service: d.service,
+        enabled: d.enabled,
+        timing: timing as unknown as ScheduleItem["spec"]["timing"],
         until: new Date(d.until).toISOString(),
       },
     });
@@ -206,7 +222,10 @@ async function applyReview(): Promise<void> {
   try {
     await executeSchedule(current.planId);
     review.value = null;
-    notice.value = { tone: "notice", text: t("automation.schedules.result.applied") };
+    notice.value = {
+      tone: "notice",
+      text: t("automation.schedules.result.applied"),
+    };
     await refresh();
   } catch (e) {
     reviewProblem.value = t(scheduleProblem(e));
@@ -274,7 +293,7 @@ async function remove(item: ScheduleItem): Promise<void> {
     <AppCard :title="t('automation.schedules.items')">
       <template #actions>
         <AppButton variant="primary" @click="openCreate">
-          {{ t('automation.schedules.create') }}
+          {{ t("automation.schedules.create") }}
         </AppButton>
       </template>
       <template v-if="state.items.length" #badge>
@@ -355,75 +374,148 @@ async function remove(item: ScheduleItem): Promise<void> {
     {{ t("automation.schedules.readonly") }}
   </p>
 
-    <!-- the create/edit dialog -->
-    <AppDialog
-      v-if="editor"
-      :open="editorOpen"
-      :title="editorOriginal ? t('automation.schedules.editTitle', { name: editorOriginal }) : t('automation.schedules.createTitle')"
-      :close="t('common.cancel')"
-      size="md"
-      :busy="busy"
-      @update:open="!$event && (editorOpen = false)"
-    >
-      <form class="grid gap-4" novalidate @submit.prevent="submitEditor">
-        <AppField v-slot="{ id }" :label="t('automation.schedules.field.name')">
-          <AppInput :id="id" v-model="editor.name" name="sched-name" autocomplete="off" spellcheck="false" />
-        </AppField>
-        <AppField v-slot="{ id }" :label="t('automation.schedules.field.service')">
-          <AppInput :id="id" v-model="editor.service" name="sched-service" autocomplete="off" spellcheck="false" class="font-mono" />
-        </AppField>
-        <AppField v-slot="{ id }" :label="t('automation.schedules.field.mode')">
-          <AppSelect :id="id" v-model="editor.mode" name="sched-mode" :label="t('automation.schedules.field.mode')" fill>
-            <option value="interval">{{ t('automation.schedules.mode.interval') }}</option>
-            <option value="daily">{{ t('automation.schedules.mode.daily') }}</option>
-            <option value="cron">{{ t('automation.schedules.mode.cron') }}</option>
-          </AppSelect>
-        </AppField>
-        <AppField v-if="editor.mode === 'interval'" v-slot="{ id }" :label="t('automation.schedules.field.everySeconds')">
-          <AppInput :id="id" v-model="editor.everySeconds" name="sched-every" inputmode="numeric" autocomplete="off" class="tnum font-mono" />
-        </AppField>
-        <AppField v-if="editor.mode === 'daily'" v-slot="{ id }" :label="t('automation.schedules.field.at')">
-          <AppInput :id="id" v-model="editor.at" name="sched-at" autocomplete="off" class="font-mono" placeholder="09:00" />
-        </AppField>
-        <AppField v-if="editor.mode === 'cron'" v-slot="{ id }" :label="t('automation.schedules.field.expression')">
-          <AppInput :id="id" v-model="editor.expression" name="sched-cron" autocomplete="off" spellcheck="false" class="font-mono" />
-        </AppField>
-        <AppField
-          v-slot="{ id }"
-          :label="t('automation.schedules.field.until')"
-          :hint="t('automation.schedules.hint.until')"
+  <!-- the create/edit dialog -->
+  <AppDialog
+    v-if="editor"
+    :open="editorOpen"
+    :title="
+      editorOriginal
+        ? t('automation.schedules.editTitle', { name: editorOriginal })
+        : t('automation.schedules.createTitle')
+    "
+    :close="t('common.cancel')"
+    size="md"
+    :busy="busy"
+    @update:open="!$event && (editorOpen = false)"
+  >
+    <form class="grid gap-4" novalidate @submit.prevent="submitEditor">
+      <AppField v-slot="{ id }" :label="t('automation.schedules.field.name')">
+        <AppInput
+          :id="id"
+          v-model="editor.name"
+          name="sched-name"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </AppField>
+      <AppField
+        v-slot="{ id }"
+        :label="t('automation.schedules.field.service')"
+      >
+        <AppInput
+          :id="id"
+          v-model="editor.service"
+          name="sched-service"
+          autocomplete="off"
+          spellcheck="false"
+          class="font-mono"
+        />
+      </AppField>
+      <AppField v-slot="{ id }" :label="t('automation.schedules.field.mode')">
+        <AppSelect
+          :id="id"
+          v-model="editor.mode"
+          name="sched-mode"
+          :label="t('automation.schedules.field.mode')"
+          fill
         >
-          <AppInput
-            :id="id"
-            v-model="editor.until"
-            name="sched-until"
-            type="datetime-local"
-            autocomplete="off"
-            class="font-mono"
-          />
-        </AppField>
-        <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
-        <AppAlert v-if="editorProblems.length" tone="error">
-          {{ editorProblems.map((k) => t('automation.schedules.error.' + k, k)).join(' ') }}
-        </AppAlert>
-        <div class="flex justify-end gap-2">
-          <AppButton :disabled="busy" @click="editorOpen = false">{{ t('common.cancel') }}</AppButton>
-          <AppButton type="submit" variant="primary" :loading="busy">{{ t('common.save') }}</AppButton>
-        </div>
-      </form>
-    </AppDialog>
+          <option value="interval">
+            {{ t("automation.schedules.mode.interval") }}
+          </option>
+          <option value="daily">
+            {{ t("automation.schedules.mode.daily") }}
+          </option>
+          <option value="cron">
+            {{ t("automation.schedules.mode.cron") }}
+          </option>
+        </AppSelect>
+      </AppField>
+      <AppField
+        v-if="editor.mode === 'interval'"
+        v-slot="{ id }"
+        :label="t('automation.schedules.field.everySeconds')"
+      >
+        <AppInput
+          :id="id"
+          v-model="editor.everySeconds"
+          name="sched-every"
+          inputmode="numeric"
+          autocomplete="off"
+          class="tnum font-mono"
+        />
+      </AppField>
+      <AppField
+        v-if="editor.mode === 'daily'"
+        v-slot="{ id }"
+        :label="t('automation.schedules.field.at')"
+      >
+        <AppInput
+          :id="id"
+          v-model="editor.at"
+          name="sched-at"
+          autocomplete="off"
+          class="font-mono"
+          placeholder="09:00"
+        />
+      </AppField>
+      <AppField
+        v-if="editor.mode === 'cron'"
+        v-slot="{ id }"
+        :label="t('automation.schedules.field.expression')"
+      >
+        <AppInput
+          :id="id"
+          v-model="editor.expression"
+          name="sched-cron"
+          autocomplete="off"
+          spellcheck="false"
+          class="font-mono"
+        />
+      </AppField>
+      <AppField
+        v-slot="{ id }"
+        :label="t('automation.schedules.field.until')"
+        :hint="t('automation.schedules.hint.until')"
+      >
+        <AppInput
+          :id="id"
+          v-model="editor.until"
+          name="sched-until"
+          type="datetime-local"
+          autocomplete="off"
+          class="font-mono"
+        />
+      </AppField>
+      <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
+      <AppAlert v-if="editorProblems.length" tone="error">
+        {{
+          editorProblems
+            .map((k) => t("automation.schedules.error." + k, k))
+            .join(" ")
+        }}
+      </AppAlert>
+      <div class="flex justify-end gap-2">
+        <AppButton :disabled="busy" @click="editorOpen = false">{{
+          t("common.cancel")
+        }}</AppButton>
+        <AppButton type="submit" variant="primary" :loading="busy">{{
+          t("common.save")
+        }}</AppButton>
+      </div>
+    </form>
+  </AppDialog>
 
-    <ChangeReviewDialog
-      :open="review !== null"
-      :title="t('automation.schedules.review.title')"
-      :description="t('automation.schedules.review.body')"
-      :changes="review?.changes ?? []"
-      :labels="reviewLabels"
-      :busy="busy"
-      :problem="reviewProblem"
-      @update:open="!$event && dismissReview()"
-      @apply="applyReview"
-    />
+  <ChangeReviewDialog
+    :open="review !== null"
+    :title="t('automation.schedules.review.title')"
+    :description="t('automation.schedules.review.body')"
+    :changes="review?.changes ?? []"
+    :labels="reviewLabels"
+    :busy="busy"
+    :problem="reviewProblem"
+    @update:open="!$event && dismissReview()"
+    @apply="applyReview"
+  />
 </template>
 
 <style scoped>
