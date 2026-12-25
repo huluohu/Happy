@@ -340,7 +340,8 @@
     },
     "action": {
       "stageTLS": "暫存私鑰"
-    }
+    },
+    "recompose": "重新配置"
   },
   "rclone": {
     "title": "Rclone",

@@ -340,7 +340,8 @@
     },
     "action": {
       "stageTLS": "Deponezi la ŝlosilon"
-    }
+    },
+    "recompose": "Rekomponi"
   },
   "rclone": {
     "title": "Rclone",

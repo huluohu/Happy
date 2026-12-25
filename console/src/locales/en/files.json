@@ -340,7 +340,8 @@
     },
     "action": {
       "stageTLS": "Stage the key"
-    }
+    },
+    "recompose": "Re-compose"
   },
   "rclone": {
     "title": "Rclone",

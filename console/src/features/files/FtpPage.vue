@@ -131,6 +131,25 @@ function openEditor(): void {
   editorOpen.value = true;
 }
 
+// A service locked after a restart re-enters through the same editor, with
+// the stored config pre-filled; its credentials and TLS key are re-staged
+// because the instance retains neither.
+function recompose(row: FTPServiceState): void {
+  if (!status.value) return;
+  editor.value = {
+    name: row.name,
+    config: { ...row.config },
+    users: "",
+    certificate: row.certificate ?? "",
+    keyPEM: "",
+    materialId: "",
+  };
+  editorAttempted.value = false;
+  editorProblem.value = "";
+  stagedId.value = "";
+  editorOpen.value = true;
+}
+
 // FTP serves its own TLS: the private key of one stored certificate service
 // is staged first, and the review binds the resulting material.
 const certificateServices = computed(() =>
@@ -469,6 +488,14 @@ async function stop(service: FTPServiceState): Promise<void> {
         </template>
         <template #cell-actions="{ row }">
           <div class="flex flex-wrap gap-x-3">
+            <AppButton
+              v-if="row.runtime === 'restart_locked'"
+              variant="primary"
+              :loading="busy"
+              @click="recompose(row)"
+            >
+              {{ t("files.ftp.recompose") }}
+            </AppButton>
             <AppButton
               v-if="row.enabled"
               variant="danger"

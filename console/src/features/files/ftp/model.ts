@@ -27,6 +27,7 @@ export interface FTPRecord {
   resourceId: string;
   subjects: { username: string; subjectId: string }[];
   config: FTPConfig;
+  certificate?: string;
   certificateSHA256?: string;
   digest?: string;
 }
@@ -96,6 +97,7 @@ function parseRecord(value: unknown): FTPRecord {
         })
       : [],
     config: parseConfig(v.config),
+    certificate: isText(v.certificate) ? (v.certificate as string) : undefined,
     certificateSHA256: isText(v.certificateSHA256)
       ? (v.certificateSHA256 as string)
       : undefined,
