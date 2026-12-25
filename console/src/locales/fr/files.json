@@ -91,5 +91,39 @@
       "start": "Créer le coffre",
       "readonly": "Aucun coffre n'existe encore ; sa création demande un administrateur."
     }
+  },
+  "folders": {
+    "title": "Bibliothèque de dossiers",
+    "refresh": "Rafraîchir",
+    "root": "Racine",
+    "createFolder": "Nouveau dossier",
+    "upload": "Téléverser ici",
+    "inFolder": "Dans {name}",
+    "empty": "Ce dossier est encore vide.",
+    "column": {
+      "name": "Nom",
+      "size": "Taille",
+      "actions": "Actions"
+    },
+    "dialog": {
+      "folder": "Nouveau dossier",
+      "rename-folder": "Renommer le dossier {name}",
+      "rename-file": "Renommer {name}",
+      "upload": "Téléverser ici"
+    },
+    "field": {
+      "name": "Nom"
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "invalid": "La réponse de la bibliothèque ne se laisse pas lire.",
+      "forbidden": "La bibliothèque a refusé cet accès.",
+      "not_found": "Le dossier n'est pas dans la bibliothèque.",
+      "conflict": "Une entrée de ce nom existe, ou la version a avancé.",
+      "tls_required": "La bibliothèque s'ouvre uniquement en HTTPS.",
+      "name_invalid": "Le nom ne porte aucun des caractères interdits et fait au plus 128 caractères."
+    }
   }
 }

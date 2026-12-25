@@ -30,7 +30,9 @@ const reportQuery = useQuery({
   retry: false,
   enabled: computed(() => writable.value),
 });
-const report = computed(() => reportQuery.data.value as StorageReport | undefined);
+const report = computed(
+  () => reportQuery.data.value as StorageReport | undefined,
+);
 const reportError = computed(() => reportQuery.error.value);
 
 async function refresh(): Promise<void> {
@@ -43,7 +45,10 @@ async function refresh(): Promise<void> {
     <template #title>{{ t("files.storage.title") }}</template>
     <template #description>{{ t("files.storage.description") }}</template>
     <template #actions>
-      <AppButton :disabled="!writable || reportQuery.isFetching.value" @click="refresh">
+      <AppButton
+        :disabled="!writable || reportQuery.isFetching.value"
+        @click="refresh"
+      >
         {{ t("files.storage.refresh") }}
       </AppButton>
     </template>
@@ -55,14 +60,24 @@ async function refresh(): Promise<void> {
   <AppAlert v-else-if="reportError" tone="error">
     {{ t(storageProblem(reportError)) }}
   </AppAlert>
-  <p v-else-if="reportQuery.isPending.value && writable" role="status" class="text-sm text-muted">
+  <p
+    v-else-if="reportQuery.isPending.value && writable"
+    role="status"
+    class="text-sm text-muted"
+  >
     {{ t("common.loading") }}
   </p>
 
   <AppCard v-else-if="report" :title="t('files.storage.target')">
     <template #badge>
       <AppStatus
-        :tone="report.status === 'observed' ? 'ok' : report.status === 'unsupported' ? 'muted' : 'bad'"
+        :tone="
+          report.status === 'observed'
+            ? 'ok'
+            : report.status === 'unsupported'
+              ? 'muted'
+              : 'bad'
+        "
       >
         {{ t(`files.storage.status.${report.status}`, report.status) }}
       </AppStatus>
@@ -84,7 +99,9 @@ async function refresh(): Promise<void> {
           </div>
           <div class="flex justify-between gap-3">
             <dt class="text-muted">{{ t("files.storage.available") }}</dt>
-            <dd class="tnum">{{ formatBytes(report.capacity.availableBytes) }}</dd>
+            <dd class="tnum">
+              {{ formatBytes(report.capacity.availableBytes) }}
+            </dd>
           </div>
           <div class="flex justify-between gap-3">
             <dt class="text-muted">{{ t("files.storage.readOnly") }}</dt>

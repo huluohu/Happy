@@ -91,5 +91,39 @@
       "start": "Create the vault",
       "readonly": "No vault exists yet; creating one takes an administrator."
     }
+  },
+  "folders": {
+    "title": "Folder library",
+    "refresh": "Refresh",
+    "root": "Root",
+    "createFolder": "New folder",
+    "upload": "Upload here",
+    "inFolder": "Inside {name}",
+    "empty": "This folder is still empty.",
+    "column": {
+      "name": "Name",
+      "size": "Size",
+      "actions": "Actions"
+    },
+    "dialog": {
+      "folder": "New folder",
+      "rename-folder": "Rename the folder {name}",
+      "rename-file": "Rename {name}",
+      "upload": "Upload here"
+    },
+    "field": {
+      "name": "Name"
+    },
+    "result": {
+      "applied": "Applied."
+    },
+    "error": {
+      "invalid": "The library's answer cannot be read.",
+      "forbidden": "The folder library refused this access.",
+      "not_found": "The folder is not in the library.",
+      "conflict": "An entry by that name exists, or the version moved on.",
+      "tls_required": "The folder library opens only over HTTPS.",
+      "name_invalid": "The name carries none of the forbidden characters and is at most 128 characters."
+    }
   }
 }

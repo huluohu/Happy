@@ -91,5 +91,39 @@
       "start": "Krei la fonton",
       "readonly": "Neniu fonto ekzistas; krei unu bezonas administranton."
     }
+  },
+  "folders": {
+    "title": "Dosierujo-biblioteko",
+    "refresh": "Refreŝigi",
+    "root": "Radiko",
+    "createFolder": "Nova dosierujo",
+    "upload": "Enigi ĉi tien",
+    "inFolder": "Ene de {name}",
+    "empty": "Ĉi tiu dosierujo estas ankoraŭ malplena.",
+    "column": {
+      "name": "Nomo",
+      "size": "Grandeco",
+      "actions": "Agoj"
+    },
+    "dialog": {
+      "folder": "Nova dosierujo",
+      "rename-folder": "Renomi la dosierujon {name}",
+      "rename-file": "Renomi {name}",
+      "upload": "Enigi ĉi tien"
+    },
+    "field": {
+      "name": "Nomo"
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "invalid": "La respondo de la biblioteko ne legeblas.",
+      "forbidden": "La biblioteko rifuzis ĉi tiun aliron.",
+      "not_found": "La dosierujo ne estas en la biblioteko.",
+      "conflict": "Eniro kun tiu nomo ekzistas, aŭ la versio avancis.",
+      "tls_required": "La biblioteko malfermiĝas nur per HTTPS.",
+      "name_invalid": "La nomo portas neniun el la malpermesataj signoj kaj estas maksimume 128 signoj."
+    }
   }
 }

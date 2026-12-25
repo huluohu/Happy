@@ -91,5 +91,39 @@
       "start": "建庫",
       "readonly": "檔案庫還沒有建立；建庫需要管理員。"
     }
+  },
+  "folders": {
+    "title": "資料夾庫",
+    "refresh": "重新整理",
+    "root": "根",
+    "createFolder": "新增資料夾",
+    "upload": "上傳到這裡",
+    "inFolder": "目前在 {name}",
+    "empty": "這個資料夾還是空的。",
+    "column": {
+      "name": "名稱",
+      "size": "大小",
+      "actions": "操作"
+    },
+    "dialog": {
+      "folder": "新增資料夾",
+      "rename-folder": "為資料夾「{name}」改名",
+      "rename-file": "為「{name}」改名",
+      "upload": "上傳到這裡"
+    },
+    "field": {
+      "name": "名稱"
+    },
+    "result": {
+      "applied": "已應用。"
+    },
+    "error": {
+      "invalid": "檔案庫的應答無法解讀。",
+      "forbidden": "資料夾庫拒絕這次存取。",
+      "not_found": "資料夾不在庫裡。",
+      "conflict": "同名項已存在，或版本已變化。",
+      "tls_required": "資料夾庫只在 HTTPS 下開放。",
+      "name_invalid": "名稱不能包含這些字元，最長 128 個字元。"
+    }
   }
 }

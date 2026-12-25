@@ -18,12 +18,31 @@ const snapshot = {
   blocked: false,
   observation: "o".repeat(64),
   items: [
-    { id: "f-1", name: "backup.tar", bytes: 1024, sha256: "a".repeat(60) + "9999", revision: 3, trashed: false },
-    { id: "f-2", name: "old.txt", bytes: 12, sha256: "b".repeat(64), revision: 1, trashed: true },
+    {
+      id: "f-1",
+      name: "backup.tar",
+      bytes: 1024,
+      sha256: "a".repeat(60) + "9999",
+      revision: 3,
+      trashed: false,
+    },
+    {
+      id: "f-2",
+      name: "old.txt",
+      bytes: 12,
+      sha256: "b".repeat(64),
+      revision: 1,
+      trashed: true,
+    },
   ],
   stages: [],
   receipts: [],
-  limits: { fileBytes: 104857600, ownerFiles: 64, payloadBytes: 65536, ownerReceipts: 256 },
+  limits: {
+    fileBytes: 104857600,
+    ownerFiles: 64,
+    payloadBytes: 65536,
+    ownerReceipts: 256,
+  },
 };
 
 const plan = (after: object) => ({
@@ -139,9 +158,11 @@ describe("the vault page", () => {
     await form.get("form").trigger("submit");
     await flushPromises();
     await flushPromises();
-    expect(
-      sentTo(server, "/api/files/preview", "POST"),
-    ).toMatchObject({ operation: "rename", fileId: "f-1", name: "kept.tar" });
+    expect(sentTo(server, "/api/files/preview", "POST")).toMatchObject({
+      operation: "rename",
+      fileId: "f-1",
+      name: "kept.tar",
+    });
     const review = Array.from(document.body.querySelectorAll('[role="dialog"]'))
       .map((element) => new DOMWrapper(element))
       .find((d) => d.text().includes("对 kept.tar 的改动"))!;
@@ -150,9 +171,9 @@ describe("the vault page", () => {
     await flushPromises();
     await flushPromises();
     expect(wrapper.text()).toContain("已应用。");
-    expect(
-      sentTo(server, "/api/files/execute", "POST"),
-    ).toMatchObject({ planId: "p-1" });
+    expect(sentTo(server, "/api/files/execute", "POST")).toMatchObject({
+      planId: "p-1",
+    });
   });
 
   it("trashes through the same review", async () => {
@@ -184,9 +205,10 @@ describe("the vault page", () => {
     await button(review, "应用").trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(
-      sentTo(server, "/api/files/preview", "POST"),
-    ).toMatchObject({ operation: "trash", fileId: "f-1" });
+    expect(sentTo(server, "/api/files/preview", "POST")).toMatchObject({
+      operation: "trash",
+      fileId: "f-1",
+    });
     expect(wrapper.text()).toContain("已应用。");
   });
 

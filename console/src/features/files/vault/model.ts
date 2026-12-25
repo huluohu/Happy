@@ -153,14 +153,10 @@ export async function stageFile(
       expiresAt: isText(v.expiresAt) ? v.expiresAt : "",
     };
   });
-  const response = await rawPost(
-    "/api/files/stages/body",
-    bytes,
-    {
-      "Content-Type": "application/octet-stream",
-      "X-Happy-File-Stage": reserve.id,
-    },
-  );
+  const response = await rawPost("/api/files/stages/body", bytes, {
+    "Content-Type": "application/octet-stream",
+    "X-Happy-File-Stage": reserve.id,
+  });
   return response.json().then(parseStage);
 }
 
@@ -272,7 +268,10 @@ export interface VaultReceipt {
   recordedAt: string;
 }
 
-export function executeMutation(planId: string, key: string): Promise<VaultReceipt> {
+export function executeMutation(
+  planId: string,
+  key: string,
+): Promise<VaultReceipt> {
   return request<unknown>("/api/files/execute", {
     method: "POST",
     body: { planId, key },
@@ -358,7 +357,10 @@ export function initializePreview(version: number): Promise<InitPlan> {
   });
 }
 
-export function initializeExecute(planId: string, key: string): Promise<unknown> {
+export function initializeExecute(
+  planId: string,
+  key: string,
+): Promise<unknown> {
   return request("/api/files/initialize/execute", {
     method: "POST",
     body: { planId, key },
@@ -373,7 +375,9 @@ export function initializeCancel(planId: string): Promise<void> {
 }
 
 /** Brings one file down: a POST with JSON that answers octet-stream. */
-export function downloadFile(item: VaultItem): Promise<{ filename: string; bytes: ArrayBuffer }> {
+export function downloadFile(
+  item: VaultItem,
+): Promise<{ filename: string; bytes: ArrayBuffer }> {
   return downloadBytes("/api/files/download", {
     fileId: item.id,
     revision: item.revision,

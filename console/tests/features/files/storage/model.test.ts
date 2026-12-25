@@ -29,10 +29,13 @@ describe("the capacity report", () => {
       target: "management_data",
       status: "observed",
     });
-    expect(
-      parseStorageReport(report).capacity?.totalBytes,
-    ).toBe("2000398934016");
-    const broken = { ...report, capacity: { ...report.capacity, totalBytes: 2 } };
+    expect(parseStorageReport(report).capacity?.totalBytes).toBe(
+      "2000398934016",
+    );
+    const broken = {
+      ...report,
+      capacity: { ...report.capacity, totalBytes: 2 },
+    };
     expect(() => parseStorageReport(broken)).toThrow("storage_invalid");
   });
 

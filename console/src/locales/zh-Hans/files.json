@@ -91,5 +91,39 @@
       "start": "建库",
       "readonly": "文件库还没有建立；建库需要管理员。"
     }
+  },
+  "folders": {
+    "title": "文件夹库",
+    "refresh": "刷新",
+    "root": "根",
+    "createFolder": "新建文件夹",
+    "upload": "上传到这里",
+    "inFolder": "当前在 {name}",
+    "empty": "这个文件夹还是空的。",
+    "column": {
+      "name": "名称",
+      "size": "大小",
+      "actions": "操作"
+    },
+    "dialog": {
+      "folder": "新建文件夹",
+      "rename-folder": "给文件夹「{name}」改名",
+      "rename-file": "给「{name}」改名",
+      "upload": "上传到这里"
+    },
+    "field": {
+      "name": "名称"
+    },
+    "result": {
+      "applied": "已应用。"
+    },
+    "error": {
+      "invalid": "文件库的应答无法解读。",
+      "forbidden": "文件夹库拒绝这次访问。",
+      "not_found": "文件夹不在库里。",
+      "conflict": "同名项已存在，或版本已变化。",
+      "tls_required": "文件夹库只在 HTTPS 下开放。",
+      "name_invalid": "名称不能包含这些字符，最长 128 个字符。"
+    }
   }
 }

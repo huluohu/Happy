@@ -43,6 +43,12 @@
 
 `/files/files` 页内的文件夹库区：树导航（parent=root|d-…）、建目录、改名/移动、文件进/出/恢复、上传与下载、断点续传起步。
 
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/files/folders/model.ts`：清单（version/generation/current/children/items/trash）逐字段解析；建/改名/换位/进纸篓都带乐观并发（version+generation+各 revision）；上传 = base64url 头 + 裸体；下载 POST-JSON → 附件流。
+- 页面 `folders/FoldersSection.vue`：面包屑树导航、文件夹与文件同表（文件夹行进目录/改名，文件行下载/改名/进纸篓）、上传对话框（元数据先行，拒绝空文件）。
+- **真浏览器确认**：普通 HTTP 实例上文件夹库答 `tls_required`，区块如实显示「文件夹库只在 HTTPS 下开放」——这是服务端既有规则（serveEnrolledFolders 强制 TLS），完整 CRUD 由单测对假服务器核对。
+- 测试随 Task 2 的文件组测试一起跑（语言键 3 项一致）。
+
 ### Task 4: WebDAV 页
 
 `/files/webdav`（路由名 `webdav`）。资源清单（resources）、初始化（preview→execute）、读者授权。

@@ -91,5 +91,39 @@
       "start": "立庫",
       "readonly": "檔庫未立；立之須管理之員。"
     }
+  },
+  "folders": {
+    "title": "夾庫",
+    "refresh": "復閱",
+    "root": "根",
+    "createFolder": "立夾",
+    "upload": "納於此",
+    "inFolder": "今在 {name}",
+    "empty": "此夾猶空。",
+    "column": {
+      "name": "名",
+      "size": "大小",
+      "actions": "行"
+    },
+    "dialog": {
+      "folder": "立夾",
+      "rename-folder": "易夾「{name}」之名",
+      "rename-file": "易「{name}」之名",
+      "upload": "納於此"
+    },
+    "field": {
+      "name": "名"
+    },
+    "result": {
+      "applied": "已行。"
+    },
+    "error": {
+      "invalid": "庫之應答不可讀。",
+      "forbidden": "夾庫卻此訪。",
+      "not_found": "夾不在庫。",
+      "conflict": "同名已在，或版已變。",
+      "tls_required": "夾庫惟 HTTPS 開之。",
+      "name_invalid": "名內不得有礙之符，至長百二十八字。"
+    }
   }
 }

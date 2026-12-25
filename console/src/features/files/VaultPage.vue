@@ -15,6 +15,7 @@ import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
+import FoldersSection from "./folders/FoldersSection.vue";
 import {
   cancelPlan,
   cancelStage,
@@ -65,7 +66,9 @@ const needsInit = computed(
     (vaultError.value as ApiError).code === "files_conflict",
 );
 const initBusy = ref(false);
-const initPlan = ref<{ id: string; storeId: string; digest: string } | null>(null);
+const initPlan = ref<{ id: string; storeId: string; digest: string } | null>(
+  null,
+);
 const initProblem = ref("");
 
 async function startInit(): Promise<void> {
@@ -74,7 +77,11 @@ async function startInit(): Promise<void> {
   initProblem.value = "";
   try {
     const plan = await initializePreview(services.value?.version ?? 0);
-    initPlan.value = { id: plan.id, storeId: plan.storeId, digest: plan.digest };
+    initPlan.value = {
+      id: plan.id,
+      storeId: plan.storeId,
+      digest: plan.digest,
+    };
   } catch (e) {
     initProblem.value = t(vaultProblem(e));
   } finally {
@@ -186,7 +193,8 @@ async function applyReview(): Promise<void> {
       current.plan.id,
       `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
     );
-    if (current.stageId) await cancelStage(current.stageId).catch(() => undefined);
+    if (current.stageId)
+      await cancelStage(current.stageId).catch(() => undefined);
     review.value = null;
     notice.value = {
       tone: receipt.status === "unknown" ? "notice" : "notice",
@@ -328,9 +336,7 @@ async function trash(item: VaultItem): Promise<void> {
       fileId: item.id,
       revision: item.revision,
     });
-    await askReview(plan, [
-      { field: "trash", before: "keep", after: "trash" },
-    ]);
+    await askReview(plan, [{ field: "trash", before: "keep", after: "trash" }]);
   } catch (e) {
     notice.value = { tone: "error", text: t(vaultProblem(e)) };
   } finally {
@@ -349,9 +355,7 @@ async function restore(item: VaultItem): Promise<void> {
       fileId: item.id,
       revision: item.revision,
     });
-    await askReview(plan, [
-      { field: "trash", before: "trash", after: "keep" },
-    ]);
+    await askReview(plan, [{ field: "trash", before: "trash", after: "keep" }]);
   } catch (e) {
     notice.value = { tone: "error", text: t(vaultProblem(e)) };
   } finally {
@@ -396,7 +400,11 @@ async function download(item: VaultItem): Promise<void> {
   <AppAlert v-if="vaultError && !needsInit" tone="error">{{
     t(vaultProblem(vaultError))
   }}</AppAlert>
-  <p v-else-if="vaultQuery.isPending.value && writable" role="status" class="text-sm text-muted">
+  <p
+    v-else-if="vaultQuery.isPending.value && writable"
+    role="status"
+    class="text-sm text-muted"
+  >
     {{ t("common.loading") }}
   </p>
 
@@ -411,12 +419,10 @@ async function download(item: VaultItem): Promise<void> {
           {{ t("files.vault.init.store") }}:
           <span class="font-mono">{{ initPlan.storeId }}</span>
         </p>
-        <p class="font-mono text-xs text-muted">{{
-          initPlan.digest.slice(0, 16)
-        }}</p>
-        <AppAlert v-if="initProblem" tone="error">{{
-          initProblem
-        }}</AppAlert>
+        <p class="font-mono text-xs text-muted">
+          {{ initPlan.digest.slice(0, 16) }}
+        </p>
+        <AppAlert v-if="initProblem" tone="error">{{ initProblem }}</AppAlert>
         <div class="mt-1 flex justify-end gap-2">
           <AppButton :disabled="initBusy" @click="dismissInit">{{
             t("common.cancel")
@@ -533,9 +539,17 @@ async function download(item: VaultItem): Promise<void> {
           : t("files.vault.empty")
       }}</AppEmptyState>
       <p class="border-t border-hair px-5 py-3 text-xs text-muted">
-        {{ t("files.vault.limits", { files: vault.limits.ownerFiles, size: sizeText(vault.limits.fileBytes) }) }}
+        {{
+          t("files.vault.limits", {
+            files: vault.limits.ownerFiles,
+            size: sizeText(vault.limits.fileBytes),
+          })
+        }}
       </p>
     </AppCard>
+
+    <!-- the enrolled folder library: real directories on disk -->
+    <FoldersSection />
 
     <!-- upload: bytes staged before a review opens -->
     <AppDialog
@@ -548,10 +562,7 @@ async function download(item: VaultItem): Promise<void> {
       @update:open="!$event && (uploadOpen = false)"
     >
       <form class="grid gap-4" novalidate @submit.prevent="submitUpload">
-        <AppField
-          v-slot="{ id }"
-          :label="t('files.vault.field.file')"
-        >
+        <AppField v-slot="{ id }" :label="t('files.vault.field.file')">
           <AppInput :id="id" type="file" name="vault-file" @change="pickFile" />
         </AppField>
         <AppAlert v-if="uploadProblem" tone="error">{{
@@ -605,9 +616,7 @@ async function download(item: VaultItem): Promise<void> {
     <ChangeReviewDialog
       :open="review !== null"
       :title="
-        review
-          ? t('files.vault.review.title', { name: review.name })
-          : ''
+        review ? t('files.vault.review.title', { name: review.name }) : ''
       "
       :description="t('files.vault.review.body')"
       :changes="review?.changes ?? []"

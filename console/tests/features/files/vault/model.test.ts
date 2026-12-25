@@ -19,31 +19,54 @@ const snapshot = {
   blocked: false,
   observation: "o".repeat(64),
   items: [
-    { id: "f-1", name: "backup.tar", bytes: 1024, sha256: "a".repeat(64), revision: 3, trashed: false },
-    { id: "f-2", name: "old.txt", bytes: 12, sha256: "b".repeat(64), revision: 1, trashed: true },
+    {
+      id: "f-1",
+      name: "backup.tar",
+      bytes: 1024,
+      sha256: "a".repeat(64),
+      revision: 3,
+      trashed: false,
+    },
+    {
+      id: "f-2",
+      name: "old.txt",
+      bytes: 12,
+      sha256: "b".repeat(64),
+      revision: 1,
+      trashed: true,
+    },
   ],
   stages: [],
   receipts: [],
-  limits: { fileBytes: 104857600, ownerFiles: 64, payloadBytes: 65536, ownerReceipts: 256 },
+  limits: {
+    fileBytes: 104857600,
+    ownerFiles: 64,
+    payloadBytes: 65536,
+    ownerReceipts: 256,
+  },
 };
 
 describe("the snapshot", () => {
   it("is read strictly with every item and the limits", () => {
     const parsed = parseSnapshot(snapshot);
     expect(parsed.items).toHaveLength(2);
-    expect(parsed.items[0]).toMatchObject({ name: "backup.tar", trashed: false });
-    expect(parsed.limits).toMatchObject({ fileBytes: 104857600, ownerFiles: 64 });
+    expect(parsed.items[0]).toMatchObject({
+      name: "backup.tar",
+      trashed: false,
+    });
+    expect(parsed.limits).toMatchObject({
+      fileBytes: 104857600,
+      ownerFiles: 64,
+    });
     const broken = { ...snapshot, items: [{ id: "x" }] };
     expect(() => parseSnapshot(broken)).toThrow("files_invalid");
   });
 
   it("is fetched with the session's stamps", async () => {
-    const fetchMock = vi.fn(
-      async (input: string | URL) => {
-        void input;
-        return new Response(JSON.stringify(snapshot), { status: 200 });
-      },
-    );
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      void input;
+      return new Response(JSON.stringify(snapshot), { status: 200 });
+    });
     vi.stubGlobal("fetch", fetchMock);
     await fetchVault();
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/files");
@@ -56,12 +79,25 @@ describe("staging bytes", () => {
       const path = String(input);
       if (path.endsWith("/stages"))
         return new Response(
-          JSON.stringify({ id: "s-" + "a".repeat(32), name: "x.bin", bytes: 3, status: "staging", expiresAt: "2026-12-25T10:00:00Z" }),
+          JSON.stringify({
+            id: "s-" + "a".repeat(32),
+            name: "x.bin",
+            bytes: 3,
+            status: "staging",
+            expiresAt: "2026-12-25T10:00:00Z",
+          }),
           { status: 201 },
         );
       if (path.endsWith("/stages/body"))
         return new Response(
-          JSON.stringify({ id: "s-" + "a".repeat(32), name: "x.bin", bytes: 3, sha256: "a".repeat(64), status: "staged", expiresAt: "2026-12-25T10:00:00Z" }),
+          JSON.stringify({
+            id: "s-" + "a".repeat(32),
+            name: "x.bin",
+            bytes: 3,
+            sha256: "a".repeat(64),
+            status: "staged",
+            expiresAt: "2026-12-25T10:00:00Z",
+          }),
           { status: 200 },
         );
       throw new Error("unexpected " + path);
@@ -82,11 +118,15 @@ describe("staging bytes", () => {
 
   it("cancels a stage without a body", async () => {
     const fetchMock = vi.fn(
-      async () => new Response(JSON.stringify({ cancelled: true }), { status: 200 }),
+      async () =>
+        new Response(JSON.stringify({ cancelled: true }), { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);
     await cancelStage("s-1");
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
     expect(init.body).toBe(JSON.stringify({ stageId: "s-1" }));
   });
 });
@@ -104,7 +144,14 @@ describe("mutations", () => {
             identityVersion: 1,
             version: 7,
             before: null,
-            after: { id: "f-1", name: "backup.tar", bytes: 1024, sha256: "a".repeat(64), revision: 4, trashed: false },
+            after: {
+              id: "f-1",
+              name: "backup.tar",
+              bytes: 1024,
+              sha256: "a".repeat(64),
+              revision: 4,
+              trashed: false,
+            },
             expiresAt: "2026-12-25T10:10:00Z",
             digest: "d".repeat(64),
           }),
@@ -117,7 +164,14 @@ describe("mutations", () => {
             planId: "p-1",
             operation: "publish",
             fileId: "f-1",
-            after: { id: "f-1", name: "backup.tar", bytes: 1024, sha256: "a".repeat(64), revision: 4, trashed: false },
+            after: {
+              id: "f-1",
+              name: "backup.tar",
+              bytes: 1024,
+              sha256: "a".repeat(64),
+              revision: 4,
+              trashed: false,
+            },
             status: "committed",
             recordedAt: "2026-12-25T10:00:01Z",
           }),
@@ -134,12 +188,20 @@ describe("mutations", () => {
     expect(plan).toMatchObject({ operation: "publish", version: 7 });
     expect(plan.after).toMatchObject({ name: "backup.tar" });
     expect(
-      JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body)),
+      JSON.parse(
+        String(
+          (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body,
+        ),
+      ),
     ).toEqual({ operation: "publish", version: 7, stageId: "s-1" });
     const receipt = await executeMutation("p-1", "k-" + "a".repeat(32));
     expect(receipt).toMatchObject({ status: "committed", planId: "p-1" });
     expect(
-      JSON.parse(String((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body)),
+      JSON.parse(
+        String(
+          (fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body,
+        ),
+      ),
     ).toEqual({ planId: "p-1", key: "k-" + "a".repeat(32) });
   });
 });
