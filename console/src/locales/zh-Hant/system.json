@@ -77,5 +77,48 @@
     "result": {
       "applied": "已應用。"
     }
+  },
+  "icons": {
+    "title": "圖示庫",
+    "description": "服務收藏夾圖示來自這裡：查看、新增、改名或移除。",
+    "library": "圖示",
+    "add": "新增圖示",
+    "addTitle": "新增圖示",
+    "edit": "編輯",
+    "editTitle": "編輯圖示",
+    "delete": "移除",
+    "deleteTitle": "移除圖示",
+    "deleteBody": "圖示 {name} 將從庫裡移除。",
+    "builtin": "內建",
+    "blocked": "圖示庫暫被阻塞。",
+    "empty": "還沒有圖示。",
+    "field": {
+      "name": "名稱",
+      "tags": "標籤",
+      "file": "圖片檔案",
+      "operation": "操作"
+    },
+    "hint": {
+      "tags": "逗號分隔，可空。",
+      "file": "PNG 或 SVG。"
+    },
+    "operation": {
+      "add": "新增",
+      "edit": "編輯",
+      "delete": "移除"
+    },
+    "reviewTitle": "改動圖示庫？",
+    "reviewBody": "確認後按收據生效。",
+    "error": {
+      "invalid": "圖示無法接受。",
+      "forbidden": "圖示庫管理需要管理員。",
+      "not_found": "圖示不在庫裡。",
+      "duplicate": "同名圖示已存在。",
+      "unavailable": "圖示庫暫不可用。",
+      "name": "請填寫名稱。"
+    },
+    "result": {
+      "applied": "已應用。"
+    }
   }
 }

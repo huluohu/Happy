@@ -77,5 +77,48 @@
     "result": {
       "applied": "Applied."
     }
+  },
+  "icons": {
+    "title": "Icon library",
+    "description": "The services' favicons come from here: view, add, rename or remove.",
+    "library": "Icons",
+    "add": "Add icon",
+    "addTitle": "Add an icon",
+    "edit": "Edit",
+    "editTitle": "Edit the icon",
+    "delete": "Remove",
+    "deleteTitle": "Remove the icon",
+    "deleteBody": "The icon {name} will be removed from the library.",
+    "builtin": "Built-in",
+    "blocked": "The icon library is temporarily blocked.",
+    "empty": "No icons yet.",
+    "field": {
+      "name": "Name",
+      "tags": "Tags",
+      "file": "Image file",
+      "operation": "Operation"
+    },
+    "hint": {
+      "tags": "Comma separated, optional.",
+      "file": "PNG or SVG."
+    },
+    "operation": {
+      "add": "Add",
+      "edit": "Edit",
+      "delete": "Remove"
+    },
+    "reviewTitle": "Change the icon library?",
+    "reviewBody": "Once confirmed it takes effect by receipt.",
+    "error": {
+      "invalid": "The icon cannot be accepted.",
+      "forbidden": "Icon library management needs an administrator.",
+      "not_found": "The icon is not in the library.",
+      "duplicate": "An icon with that name exists.",
+      "unavailable": "The icon library is unavailable right now.",
+      "name": "Name the icon first."
+    },
+    "result": {
+      "applied": "Applied."
+    }
   }
 }

@@ -77,5 +77,48 @@
     "result": {
       "applied": "Aplikita."
     }
+  },
+  "icons": {
+    "title": "Icona biblioteko",
+    "description": "La favicons de servoj venas de ĉi tie: vidi, aldoni, renomi aŭ forigi.",
+    "library": "Iconoj",
+    "add": "Aldoni iconon",
+    "addTitle": "Aldoni iconon",
+    "edit": "Redakti",
+    "editTitle": "Redakti la iconon",
+    "delete": "Forigi",
+    "deleteTitle": "Forigi la iconon",
+    "deleteBody": "La icono {name} foriĝos el la biblioteko.",
+    "builtin": "Enkonstruita",
+    "blocked": "La icona biblioteko estas provizore blokita.",
+    "empty": "Ankoraŭ neniuj iconoj.",
+    "field": {
+      "name": "Nomo",
+      "tags": "Etikedoj",
+      "file": "Bilda dosiero",
+      "operation": "Operacio"
+    },
+    "hint": {
+      "tags": "Per komoj apartigitaj, nedeviga.",
+      "file": "PNG aŭ SVG."
+    },
+    "operation": {
+      "add": "Aldoni",
+      "edit": "Redakti",
+      "delete": "Forigi"
+    },
+    "reviewTitle": "Ŝanĝi la iconan bibliotekon?",
+    "reviewBody": "Konfirmita, ĝi efektiviĝas per ricevilo.",
+    "error": {
+      "invalid": "La icono ne akcepteblas.",
+      "forbidden": "Icona biblioteka administrado bezonas administranton.",
+      "not_found": "La icono ne estas en la biblioteko.",
+      "duplicate": "Icono de tiu nomo jam ekzistas.",
+      "unavailable": "La icona biblioteko ne disponeblas nun.",
+      "name": "Unue nomu la iconon."
+    },
+    "result": {
+      "applied": "Aplikita."
+    }
   }
 }

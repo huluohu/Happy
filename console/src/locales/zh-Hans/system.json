@@ -77,5 +77,48 @@
     "result": {
       "applied": "已应用。"
     }
+  },
+  "icons": {
+    "title": "图标库",
+    "description": "服务收藏夹图标来自这里：查看、添加、改名或移除。",
+    "library": "图标",
+    "add": "添加图标",
+    "addTitle": "添加图标",
+    "edit": "编辑",
+    "editTitle": "编辑图标",
+    "delete": "移除",
+    "deleteTitle": "移除图标",
+    "deleteBody": "图标 {name} 将从库里移除。",
+    "builtin": "内置",
+    "blocked": "图标库暂被阻塞。",
+    "empty": "还没有图标。",
+    "field": {
+      "name": "名称",
+      "tags": "标签",
+      "file": "图片文件",
+      "operation": "操作"
+    },
+    "hint": {
+      "tags": "逗号分隔，可空。",
+      "file": "PNG 或 SVG。"
+    },
+    "operation": {
+      "add": "添加",
+      "edit": "编辑",
+      "delete": "移除"
+    },
+    "reviewTitle": "改动图标库？",
+    "reviewBody": "确认后按收据生效。",
+    "error": {
+      "invalid": "图标无法接受。",
+      "forbidden": "图标库管理需要管理员。",
+      "not_found": "图标不在库里。",
+      "duplicate": "同名图标已存在。",
+      "unavailable": "图标库暂不可用。",
+      "name": "请填写名称。"
+    },
+    "result": {
+      "applied": "已应用。"
+    }
   }
 }

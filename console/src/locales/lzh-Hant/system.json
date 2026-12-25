@@ -77,5 +77,48 @@
     "result": {
       "applied": "已行。"
     }
+  },
+  "icons": {
+    "title": "圖之庫",
+    "description": "諸服之favicons出於此：觀、增、易其名、或去之。",
+    "library": "圖",
+    "add": "增圖",
+    "addTitle": "增圖",
+    "edit": "纂",
+    "editTitle": "纂圖",
+    "delete": "去之",
+    "deleteTitle": "去圖",
+    "deleteBody": "圖 {name} 將去於庫。",
+    "builtin": "既有",
+    "blocked": "圖庫暫塞。",
+    "empty": "未有圖。",
+    "field": {
+      "name": "名",
+      "tags": "籤",
+      "file": "圖檔",
+      "operation": "作"
+    },
+    "hint": {
+      "tags": "逗點隔之，可空。",
+      "file": "PNG 或 SVG。"
+    },
+    "operation": {
+      "add": "增",
+      "edit": "纂",
+      "delete": "去"
+    },
+    "reviewTitle": "改圖庫乎？",
+    "reviewBody": "認後依收據而行。",
+    "error": {
+      "invalid": "圖不可受。",
+      "forbidden": "圖庫之管須管理之員。",
+      "not_found": "圖不在庫。",
+      "duplicate": "同名之圖既有。",
+      "unavailable": "圖庫暫不可得。",
+      "name": "書其名。"
+    },
+    "result": {
+      "applied": "已行。"
+    }
   }
 }

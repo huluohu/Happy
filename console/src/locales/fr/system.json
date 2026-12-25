@@ -77,5 +77,48 @@
     "result": {
       "applied": "Appliqué."
     }
+  },
+  "icons": {
+    "title": "Bibliothèque d'icônes",
+    "description": "Les favicons des services viennent d'ici : voir, ajouter, renommer ou retirer.",
+    "library": "Icônes",
+    "add": "Ajouter une icône",
+    "addTitle": "Ajouter une icône",
+    "edit": "Modifier",
+    "editTitle": "Modifier l'icône",
+    "delete": "Retirer",
+    "deleteTitle": "Retirer l'icône",
+    "deleteBody": "L'icône {name} sera retirée de la bibliothèque.",
+    "builtin": "Intégrée",
+    "blocked": "La bibliothèque d'icônes est temporairement bloquée.",
+    "empty": "Aucune icône.",
+    "field": {
+      "name": "Nom",
+      "tags": "Étiquettes",
+      "file": "Fichier image",
+      "operation": "Opération"
+    },
+    "hint": {
+      "tags": "Séparées par des virgules, facultatif.",
+      "file": "PNG ou SVG."
+    },
+    "operation": {
+      "add": "Ajouter",
+      "edit": "Modifier",
+      "delete": "Retirer"
+    },
+    "reviewTitle": "Modifier la bibliothèque ?",
+    "reviewBody": "Confirmé, cela prend effet par reçu.",
+    "error": {
+      "invalid": "L'icône ne peut être acceptée.",
+      "forbidden": "La gestion des icônes exige un administrateur.",
+      "not_found": "L'icône n'est pas dans la bibliothèque.",
+      "duplicate": "Une icône de ce nom existe.",
+      "unavailable": "La bibliothèque d'icônes est indisponible.",
+      "name": "Nommez d'abord l'icône."
+    },
+    "result": {
+      "applied": "Appliqué."
+    }
   }
 }
