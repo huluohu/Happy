@@ -273,18 +273,30 @@ export interface TLSPlan {
   digest?: string;
 }
 
-/** Asks what enabling or re-pointing one listener would change. */
+/** Asks what enabling or re-pointing one listener would change. The hosts
+ * are bare domain names — the instance computes them from the services. */
 export function previewTLS(draft: {
   listen: string;
   certificate: string;
   materialId?: string;
+  httpHosts?: string[];
+  redirectHosts?: string[];
   enabled: boolean;
   lock?: boolean;
   version: number;
 }): Promise<TLSPlan> {
   return request<unknown>("/api/http/tls/preview", {
     method: "POST",
-    body: draft,
+    body: {
+      listen: draft.listen,
+      certificate: draft.certificate,
+      ...(draft.materialId ? { materialId: draft.materialId } : {}),
+      ...(draft.httpHosts ? { httpHosts: draft.httpHosts } : {}),
+      ...(draft.redirectHosts ? { redirectHosts: draft.redirectHosts } : {}),
+      enabled: draft.enabled,
+      lock: draft.lock === true,
+      version: draft.version,
+    },
   }).then((value) => {
     const v = (value ?? {}) as Record<string, unknown>;
     if (!isText(v.id)) throw new Error("frontend_tls_invalid");
@@ -292,6 +304,22 @@ export function previewTLS(draft: {
       id: v.id,
       digest: isText(v.digest) ? v.digest : undefined,
     };
+  });
+}
+
+/** Stages one certificate service's private key for the TLS listener. */
+export function stageTLSMaterial(input: {
+  certificate: string;
+  version: number;
+  keyPEM: string;
+}): Promise<{ id: string }> {
+  return request<unknown>("/api/http/tls/material", {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    const v = (value ?? {}) as Record<string, unknown>;
+    if (!isText(v.id)) throw new Error("frontend_tls_invalid");
+    return { id: v.id };
   });
 }
 

@@ -502,8 +502,20 @@
       "key": "Collez d'abord la clé PEM.",
       "site": "Renseignez hôte et écoute, et choisissez au moins un device.",
       "noSite": "Aucun hôte de site à protéger.",
-      "password": "Le mot de passe exige 12 à 96 caractères."
+      "password": "Le mot de passe exige 12 à 96 caractères.",
+      "enable": "Choisissez un certificat et déposez sa clé avant d'activer."
     },
-    "readonly": "Vous ne pouvez que consulter ; les changements exigent un administrateur."
+    "readonly": "Vous ne pouvez que consulter ; les changements exigent un administrateur.",
+    "upgrade": {
+      "title": "Services pouvant passer en HTTPS",
+      "action": "Activer HTTPS"
+    },
+    "field": {
+      "certificate": "Service de certificats"
+    },
+    "hint": {
+      "certificate": "Choisissez un service de certificats activé couvrant l'hôte."
+    },
+    "stageKey": "Déposer la clé"
   }
 }

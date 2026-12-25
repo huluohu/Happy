@@ -502,8 +502,20 @@
       "key": "貼私鑰 PEM。",
       "site": "書名與聽，且擇一台設備。",
       "noSite": "無可護之站名。",
-      "password": "令須十二至九十六字。"
+      "password": "令須十二至九十六字。",
+      "enable": "擇證、暫鑰而後啟。"
     },
-    "readonly": "爾唯觀之；改須管理之員。"
+    "readonly": "爾唯觀之；改須管理之員。",
+    "upgrade": {
+      "title": "可升為 HTTPS 之服",
+      "action": "啟 HTTPS"
+    },
+    "field": {
+      "certificate": "證之服"
+    },
+    "hint": {
+      "certificate": "擇既啟之證服以覆其名。"
+    },
+    "stageKey": "暫其鑰"
   }
 }

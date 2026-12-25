@@ -502,8 +502,20 @@
       "key": "请粘贴私钥 PEM。",
       "site": "请填写域名、监听并选择至少一台设备。",
       "noSite": "没有可保护的站点域名。",
-      "password": "口令须 12–96 个字符。"
+      "password": "口令须 12–96 个字符。",
+      "enable": "请选证书、暂存私钥后再启用。"
     },
-    "readonly": "你只能查看；改动需要管理员。"
+    "readonly": "你只能查看；改动需要管理员。",
+    "upgrade": {
+      "title": "可升级为 HTTPS 的服务",
+      "action": "启用 HTTPS"
+    },
+    "field": {
+      "certificate": "证书服务"
+    },
+    "hint": {
+      "certificate": "选一个已启用的证书服务覆盖该域名。"
+    },
+    "stageKey": "暂存私钥"
   }
 }

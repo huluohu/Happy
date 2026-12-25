@@ -502,8 +502,20 @@
       "key": "Unue algluu la PEM-ŝlosilon.",
       "site": "Renseignu gastigon kaj aŭskulton, kaj elektu almenaŭ unu aparaton.",
       "noSite": "Neniu reteja gastigo por protekti.",
-      "password": "La pasvorto bezonas 12 ĝis 96 signojn."
+      "password": "La pasvorto bezonas 12 ĝis 96 signojn.",
+      "enable": "Elektu atestilon kaj deponezu ĝian ŝlosilon antaŭ ol ŝalti."
     },
-    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton."
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "upgrade": {
+      "title": "Servoj, kiuj povas akiri HTTPS-on",
+      "action": "Ŝalti HTTPS-on"
+    },
+    "field": {
+      "certificate": "Atestilservo"
+    },
+    "hint": {
+      "certificate": "Elektu ŝaltitan atestilservon kovranta la gastigon."
+    },
+    "stageKey": "Deponezi la ŝlosilon"
   }
 }

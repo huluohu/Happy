@@ -9,6 +9,7 @@ import AppDialog from "../../components/ui/AppDialog.vue";
 import AppEmptyState from "../../components/ui/AppEmptyState.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
+import AppSelect from "../../components/ui/AppSelect.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import AppTextarea from "../../components/ui/AppTextarea.vue";
@@ -21,11 +22,13 @@ import {
   sendDeviceCommand,
   sendFileSource,
   sendManualCustody,
+  stageTLSMaterial,
   tlsProblem,
   type DeviceGateView,
   type FrontendTLSListener,
 } from "./tls/model";
 import { useServices } from "../services/useServices";
+import type { StoredSpec } from "../services/model";
 
 const { t } = useI18n();
 const queryClient = useQueryClient();
@@ -338,16 +341,62 @@ async function toggleFileAuto(listener: FrontendTLSListener): Promise<void> {
   }
 }
 
-// ---- enabling or stopping a listener ----------------------------------------------
+// ---- enabling HTTPS: from a plain HTTP service or an existing listener ----------
 
-const enable = ref<{ listener?: FrontendTLSListener; keyPEM: string } | null>(
-  null,
-);
+const enable = ref<{
+  listener?: FrontendTLSListener;
+  spec?: StoredSpec;
+  certificate: string;
+  keyPEM: string;
+  materialId: string;
+} | null>(null);
 const enableProblem = ref("");
 
-function openEnable(listener?: FrontendTLSListener): void {
-  enable.value = { listener, keyPEM: "" };
+const certificateServices = computed(() =>
+  (services.value?.services ?? [])
+    .filter((spec) => spec.kind === "certificate" && spec.enabled === true)
+    .map((spec) => String(spec.name)),
+);
+
+// Plain HTTP services whose listen carries no TLS listener yet.
+const plainHTTP = computed(() =>
+  (services.value?.services ?? []).filter(
+    (spec) =>
+      spec.kind === "http" &&
+      spec.enabled === true &&
+      typeof spec.listen === "string" &&
+      !(state.value?.items ?? []).some((i) => i.listen === spec.listen),
+  ),
+);
+
+const bareHost = (authority: string) =>
+  authority.slice(0, authority.indexOf(":") > 0 ? authority.indexOf(":") : undefined);
+
+function openEnable(listener?: FrontendTLSListener, spec?: StoredSpec): void {
+  enable.value = {
+    listener,
+    spec,
+    certificate: listener?.certificate ?? "",
+    keyPEM: "",
+    materialId: "",
+  };
   enableProblem.value = "";
+}
+
+async function stageEnableMaterial(): Promise<void> {
+  const draft = enable.value;
+  if (!draft || deviceBusy.value) return;
+  enableProblem.value = "";
+  try {
+    const material = await stageTLSMaterial({
+      certificate: draft.certificate,
+      version: state.value?.version ?? 0,
+      keyPEM: draft.keyPEM,
+    });
+    draft.materialId = material.id;
+  } catch (e) {
+    enableProblem.value = t(tlsProblem(e));
+  }
 }
 
 async function submitEnable(): Promise<void> {
@@ -356,13 +405,33 @@ async function submitEnable(): Promise<void> {
   deviceBusy.value = true;
   enableProblem.value = "";
   try {
-    const plan = await previewTLS({
-      listen: draft.listener?.listen ?? "",
-      certificate: draft.listener?.certificate ?? "",
-      enabled: draft.listener ? !draft.listener.enabled : true,
-      version: state.value?.version ?? 0,
-    });
-    await executeTLS(plan.id);
+    if (draft.listener) {
+      // An existing listener toggles with its retained certificate/material.
+      const plan = await previewTLS({
+        listen: draft.listener.listen,
+        certificate: draft.listener.certificate,
+        enabled: !draft.listener.enabled,
+        version: state.value?.version ?? 0,
+      });
+      await executeTLS(plan.id);
+    } else if (draft.spec) {
+      // A plain HTTP service becomes HTTPS: its host moves onto the listener.
+      const host = bareHost(String(draft.spec.httpHost ?? ""));
+      if (!host || !draft.certificate || !draft.materialId) {
+        enableProblem.value = t("sites.tls.error.enable");
+        deviceBusy.value = false;
+        return;
+      }
+      const plan = await previewTLS({
+        listen: String(draft.spec.listen ?? ""),
+        certificate: draft.certificate,
+        materialId: draft.materialId,
+        httpHosts: [host],
+        enabled: true,
+        version: state.value?.version ?? 0,
+      });
+      await executeTLS(plan.id);
+    }
     enable.value = null;
     notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
     await refresh();
@@ -563,6 +632,32 @@ function dismissEnable(): void {
           </button>
         </div>
       </div>
+    </AppCard>
+
+    <!-- plain HTTP services that can gain HTTPS -->
+    <AppCard v-if="plainHTTP.length" :title="t('sites.tls.upgrade.title')">
+      <ul class="grid">
+        <li
+          v-for="spec in plainHTTP"
+          :key="String(spec.name)"
+          class="flex flex-wrap items-center gap-2 border-b border-hair px-5 py-3 text-[13px] last:border-b-0"
+        >
+          <span class="font-medium">{{ String(spec.name) }}</span>
+          <span class="font-mono text-muted">{{
+            String(spec.listen ?? "")
+          }}</span>
+          <span class="font-mono text-muted">{{
+            String(spec.httpHost ?? "")
+          }}</span>
+          <span class="flex-1" />
+          <AppButton
+            :disabled="deviceBusy"
+            @click="openEnable(undefined, spec)"
+          >
+            {{ t("sites.tls.upgrade.action") }}
+          </AppButton>
+        </li>
+      </ul>
     </AppCard>
 
     <!-- per-listener custody and enablement -->
@@ -803,27 +898,94 @@ function dismissEnable(): void {
       v-if="enable"
       :open="enable !== null"
       :title="
-        enable.listener?.enabled
-          ? t('sites.tls.custody.stopTitle')
-          : t('sites.tls.custody.startTitle')
+        enable.spec
+          ? t('sites.tls.upgrade.title')
+          : enable.listener?.enabled
+            ? t('sites.tls.custody.stopTitle')
+            : t('sites.tls.custody.startTitle')
       "
       :close="t('common.cancel')"
-      size="sm"
+      size="md"
       :busy="deviceBusy"
       @update:open="!$event && dismissEnable()"
     >
-      <p class="text-sm">{{ t("sites.tls.custody.enableBody") }}</p>
-      <AppAlert v-if="enableProblem" tone="error" class="mt-4">{{
-        enableProblem
-      }}</AppAlert>
-      <div class="mt-5 flex justify-end gap-2">
-        <AppButton :disabled="deviceBusy" @click="dismissEnable">{{
-          t("common.cancel")
-        }}</AppButton>
-        <AppButton variant="primary" :loading="deviceBusy" @click="submitEnable">
-          {{ t("common.apply") }}
-        </AppButton>
-      </div>
+      <form class="grid gap-4" novalidate @submit.prevent="submitEnable">
+        <template v-if="enable.spec">
+          <AppField
+            v-slot="{ id }"
+            :label="t('sites.tls.field.certificate')"
+            :hint="t('sites.tls.hint.certificate')"
+          >
+            <AppSelect
+              :id="id"
+              v-model="enable.certificate"
+              name="tls-cert"
+              :label="t('sites.tls.field.certificate')"
+              fill
+            >
+              <option value="">—</option>
+              <option
+                v-for="name in certificateServices"
+                :key="name"
+                :value="name"
+              >
+                {{ name }}
+              </option>
+            </AppSelect>
+          </AppField>
+          <AppField
+            v-if="enable.certificate && !enable.materialId"
+            v-slot="{ id }"
+            :label="t('sites.tls.custody.keyPEM')"
+          >
+            <AppTextarea
+              :id="id"
+              v-model="enable.keyPEM"
+              name="tls-key"
+              :rows="5"
+              spellcheck="false"
+              autocomplete="off"
+              class="font-mono"
+            />
+          </AppField>
+          <div
+            v-if="enable.certificate"
+            class="flex items-center justify-end gap-3"
+          >
+            <AppButton
+              type="button"
+              :disabled="
+                deviceBusy || !enable.keyPEM || !!enable.materialId
+              "
+              :loading="deviceBusy"
+              @click="stageEnableMaterial"
+            >
+              {{
+                enable.materialId
+                  ? t("files.ftp.result.staged")
+                  : t("sites.tls.stageKey")
+              }}
+            </AppButton>
+          </div>
+        </template>
+        <p v-else class="text-sm">{{ t("sites.tls.custody.enableBody") }}</p>
+        <AppAlert v-if="enableProblem" tone="error">{{
+          enableProblem
+        }}</AppAlert>
+        <div class="flex justify-end gap-2">
+          <AppButton :disabled="deviceBusy" @click="dismissEnable">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton
+            type="submit"
+            variant="primary"
+            :loading="deviceBusy"
+            :disabled="!!enable.spec && !enable.materialId"
+          >
+            {{ t("common.apply") }}
+          </AppButton>
+        </div>
+      </form>
     </AppDialog>
   </template>
   <p v-else-if="writable" class="text-[13px] text-muted">
