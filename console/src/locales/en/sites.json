@@ -450,7 +450,7 @@
       "issueTitle": "Issue a client device",
       "label": "Device name",
       "password": "Export password",
-      "passwordHint": "Protects the exported device file; optional.",
+      "passwordHint": "Protects the exported device file; 12 to 96 characters.",
       "expires": "Expires",
       "revoke": "Revoke",
       "empty": "No devices yet.",
@@ -501,7 +501,8 @@
       "label": "Name the device first.",
       "key": "Paste the private key PEM first.",
       "site": "Fill in the host and listen, and pick at least one device.",
-      "noSite": "There is no site host to protect."
+      "noSite": "There is no site host to protect.",
+      "password": "The password needs 12 to 96 characters."
     },
     "readonly": "You can only look; changes need an administrator."
   }

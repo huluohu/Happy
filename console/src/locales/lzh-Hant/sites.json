@@ -450,7 +450,7 @@
       "issueTitle": "發客之設備",
       "label": "設備之名",
       "password": "出之令",
-      "passwordHint": "護所出之檔；可空。",
+      "passwordHint": "護所出之檔；須十二至九十六字。",
       "expires": "效至",
       "revoke": "收之",
       "empty": "未有設備。",
@@ -501,7 +501,8 @@
       "label": "書設備之名。",
       "key": "貼私鑰 PEM。",
       "site": "書名與聽，且擇一台設備。",
-      "noSite": "無可護之站名。"
+      "noSite": "無可護之站名。",
+      "password": "令須十二至九十六字。"
     },
     "readonly": "爾唯觀之；改須管理之員。"
   }

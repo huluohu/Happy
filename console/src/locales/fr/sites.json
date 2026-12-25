@@ -450,7 +450,7 @@
       "issueTitle": "Émettre un device client",
       "label": "Nom du device",
       "password": "Mot de passe d'export",
-      "passwordHint": "Protège le fichier exporté ; facultatif.",
+      "passwordHint": "Protège le fichier exporté ; 12 à 96 caractères.",
       "expires": "Expire",
       "revoke": "Révoquer",
       "empty": "Aucun device.",
@@ -501,7 +501,8 @@
       "label": "Nommez d'abord le device.",
       "key": "Collez d'abord la clé PEM.",
       "site": "Renseignez hôte et écoute, et choisissez au moins un device.",
-      "noSite": "Aucun hôte de site à protéger."
+      "noSite": "Aucun hôte de site à protéger.",
+      "password": "Le mot de passe exige 12 à 96 caractères."
     },
     "readonly": "Vous ne pouvez que consulter ; les changements exigent un administrateur."
   }

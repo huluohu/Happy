@@ -110,6 +110,10 @@ async function submitIssue(): Promise<void> {
     issueProblem.value = t("sites.tls.error.label");
     return;
   }
+  if (issuePassword.value.length < 12 || issuePassword.value.length > 96) {
+    issueProblem.value = t("sites.tls.error.password");
+    return;
+  }
   deviceBusy.value = true;
   issueProblem.value = "";
   try {

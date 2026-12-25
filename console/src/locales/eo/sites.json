@@ -450,7 +450,7 @@
       "issueTitle": "Eldoni klientan aparaton",
       "label": "Nomo de la aparato",
       "password": "Eksporta pasvorto",
-      "passwordHint": "Protektas la eksportatan dosieron; nedeviga.",
+      "passwordHint": "Protektas la eksportatan dosieron; 12 ĝis 96 signoj.",
       "expires": "Eksvalidiĝas",
       "revoke": "Revoki",
       "empty": "Ankoraŭ neniu aparato.",
@@ -501,7 +501,8 @@
       "label": "Unue nomu la aparaton.",
       "key": "Unue algluu la PEM-ŝlosilon.",
       "site": "Renseignu gastigon kaj aŭskulton, kaj elektu almenaŭ unu aparaton.",
-      "noSite": "Neniu reteja gastigo por protekti."
+      "noSite": "Neniu reteja gastigo por protekti.",
+      "password": "La pasvorto bezonas 12 ĝis 96 signojn."
     },
     "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton."
   }
