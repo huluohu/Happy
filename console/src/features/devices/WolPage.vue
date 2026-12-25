@@ -43,7 +43,21 @@ const interfacesError = computed(() => interfacesQuery.error.value);
 
 async function refresh(): Promise<void> {
   await queryClient.invalidateQueries({ queryKey: ["wol-interfaces"] });
+  await queryClient.invalidateQueries({ queryKey: ["services"] });
 }
+
+const savedWolServices = computed(() =>
+  (services.value?.services ?? [])
+    .filter((spec) => spec.kind === "wol")
+    .map((spec) => ({
+      name: String(spec.name),
+      mac: typeof (spec.wol as Record<string, unknown>)?.mac === "string"
+        ? String((spec.wol as Record<string, unknown>).mac)
+        : "",
+      enabled: spec.enabled === true,
+      spec,
+    })),
+);
 
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
 const busy = ref(false);
@@ -228,6 +242,13 @@ function dismissReview(): void {
           </div>
         </form>
       </AppCard>
+
+      <WolConfigSection
+        :interfaces="interfaces"
+        :writable="writable"
+        :existing="savedWolServices"
+        @changed="refresh"
+      />
 
       <ChangeReviewDialog
         :open="review !== null"
