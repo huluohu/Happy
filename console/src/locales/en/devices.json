@@ -58,7 +58,8 @@
       "broadcast": "Broadcast"
     },
     "send": {
-      "title": "Send a wake-up"
+      "title": "Send a wake-up",
+      "go": "Send"
     },
     "field": {
       "name": "The target service's name"
@@ -94,6 +95,22 @@
       "interface_changed": "The interfaces changed; refresh and try again.",
       "receipt_invalid": "The receipt is invalid.",
       "name_invalid": "The name starts with a letter or digit and is at most 48 characters."
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "New WOL service",
+      "edit": "Edit",
+      "empty": "No WOL services yet."
+    },
+    "condition": {
+      "disabled": "Disabled"
+    },
+    "problem": {
+      "name_invalid": "The name is not valid.",
+      "name_taken": "The name is already in use.",
+      "mac_invalid": "The MAC address is not valid.",
+      "interface_required": "Pick an interface.",
+      "destination_required": "A directed broadcast needs a destination address."
     }
   },
   "dlna": {

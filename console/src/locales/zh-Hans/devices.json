@@ -58,7 +58,8 @@
       "broadcast": "广播"
     },
     "send": {
-      "title": "发送唤醒"
+      "title": "发送唤醒",
+      "go": "发送"
     },
     "field": {
       "name": "目标服务的名称"
@@ -94,6 +95,22 @@
       "interface_changed": "网卡已变化；请刷新后重试。",
       "receipt_invalid": "回执无效。",
       "name_invalid": "名称须以字母或数字开头，最长 48 个字符。"
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "新建 WOL 服务",
+      "edit": "编辑",
+      "empty": "还没有 WOL 服务。"
+    },
+    "condition": {
+      "disabled": "已停用"
+    },
+    "problem": {
+      "name_invalid": "名称不合法。",
+      "name_taken": "名称已被使用。",
+      "mac_invalid": "MAC 地址不合法。",
+      "interface_required": "请选择网卡。",
+      "destination_required": "定向广播需要目标地址。"
     }
   },
   "dlna": {

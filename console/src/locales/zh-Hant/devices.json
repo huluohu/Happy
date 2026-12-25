@@ -58,7 +58,8 @@
       "broadcast": "廣播"
     },
     "send": {
-      "title": "發送喚醒"
+      "title": "發送喚醒",
+      "go": "發送"
     },
     "field": {
       "name": "目標服務的名稱"
@@ -94,6 +95,22 @@
       "interface_changed": "網卡已變化；請重新整理後重試。",
       "receipt_invalid": "回執無效。",
       "name_invalid": "名稱須以字母或數字開頭，最長 48 個字元。"
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "新增 WOL 服務",
+      "edit": "編輯",
+      "empty": "還沒有 WOL 服務。"
+    },
+    "condition": {
+      "disabled": "已停用"
+    },
+    "problem": {
+      "name_invalid": "名稱不合法。",
+      "name_taken": "名稱已被使用。",
+      "mac_invalid": "MAC 位址不合法。",
+      "interface_required": "請選擇網卡。",
+      "destination_required": "定向廣播需要目標位址。"
     }
   },
   "dlna": {

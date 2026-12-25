@@ -58,7 +58,8 @@
       "broadcast": "Broadcast"
     },
     "send": {
-      "title": "Envoyer un réveil"
+      "title": "Envoyer un réveil",
+      "go": "Envoyer"
     },
     "field": {
       "name": "Le nom du service cible"
@@ -94,6 +95,22 @@
       "interface_changed": "Les interfaces ont changé ; rafraîchissez et réessayez.",
       "receipt_invalid": "Le reçu est invalide.",
       "name_invalid": "Le nom commence par une lettre ou un chiffre et fait au plus 48 caractères."
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "Nouveau service WOL",
+      "edit": "Modifier",
+      "empty": "Aucun service WOL."
+    },
+    "condition": {
+      "disabled": "Désactivé"
+    },
+    "problem": {
+      "name_invalid": "Le nom n'est pas valide.",
+      "name_taken": "Le nom est déjà utilisé.",
+      "mac_invalid": "L'adresse MAC n'est pas valide.",
+      "interface_required": "Choisissez une interface.",
+      "destination_required": "Un broadcast dirigé exige une adresse de destination."
     }
   },
   "dlna": {

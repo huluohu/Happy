@@ -58,7 +58,8 @@
       "broadcast": "廣播"
     },
     "send": {
-      "title": "發喚"
+      "title": "發喚",
+      "go": "發"
     },
     "field": {
       "name": "標的服務之名"
@@ -94,6 +95,22 @@
       "interface_changed": "卡已變；復試之。",
       "receipt_invalid": "回執無效。",
       "name_invalid": "名當以字母或數字為首，至長四十八字。"
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "新立 WOL 之服",
+      "edit": "纂",
+      "empty": "未有 WOL 之服。"
+    },
+    "condition": {
+      "disabled": "已止"
+    },
+    "problem": {
+      "name_invalid": "名不合法。",
+      "name_taken": "名已為他用。",
+      "mac_invalid": "MAC 址不合法。",
+      "interface_required": "擇一網卡。",
+      "destination_required": "定向往播須標的之址。"
     }
   },
   "dlna": {

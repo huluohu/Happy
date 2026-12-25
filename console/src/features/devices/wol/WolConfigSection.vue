@@ -165,7 +165,42 @@ function dismissReview(): void {
 defineExpose({ openCreate, openEdit });
 </script>
 <template>
-  <AppCard v-if="editorOpen" :title="t('devices.wol.config.title')">
+  <AppCard v-if="!editorOpen" :title="t('devices.wol.config.title')">
+    <template #actions>
+      <AppButton variant="primary" :loading="busy" @click="openCreate">
+        {{ t("devices.wol.config.create") }}
+      </AppButton>
+    </template>
+    <template v-if="existing.length" #badge>
+      <span class="count">{{ existing.length }}</span>
+    </template>
+    <ul v-if="existing.length" class="grid">
+      <li
+        v-for="entry in existing"
+        :key="entry.name"
+        class="flex items-center gap-3 border-b border-hair px-5 py-3 last:border-b-0 text-[13px]"
+      >
+        <span class="font-medium">{{ entry.name }}</span>
+        <span class="font-mono text-muted">{{ entry.mac }}</span>
+        <span v-if="!entry.enabled" class="text-muted">{{
+          t("devices.wol.condition.disabled")
+        }}</span>
+        <span class="flex-1" />
+        <button
+          type="button"
+          class="linkbtn"
+          :disabled="busy"
+          @click="openEdit(entry)"
+        >
+          {{ t("devices.wol.config.edit") }}
+        </button>
+      </li>
+    </ul>
+    <p v-else class="px-5 py-3 text-[13px] text-muted">
+      {{ t("devices.wol.config.empty") }}
+    </p>
+  </AppCard>
+  <AppCard v-else :title="t('devices.wol.config.title')">
     <form class="grid gap-4 px-5 py-4" novalidate @submit.prevent="submitDraft">
       <AppField v-slot="{ id }" :label="t('devices.wol.field.name')">
         <AppInput :id="id" v-model="draft.name" name="wol-cfg-name" autocomplete="off" autocapitalize="off" spellcheck="false" />
@@ -211,4 +246,31 @@ defineExpose({ openCreate, openEdit });
     @update:open="!$event && dismissReview()"
     @apply="applyReview"
   />
+<style scoped>
+.count {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--count);
+}
+.linkbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.linkbtn:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+</style>
 </template>

@@ -58,7 +58,8 @@
       "broadcast": "Broadcast"
     },
     "send": {
-      "title": "Sendi vekon"
+      "title": "Sendi vekon",
+      "go": "Sendi"
     },
     "field": {
       "name": "La nomo de la cela servo"
@@ -94,6 +95,22 @@
       "interface_changed": "La interfacoj \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu.",
       "receipt_invalid": "La ricevilo ne validas.",
       "name_invalid": "La nomo komenci\\u011das per litero a\\u016d cifero kaj estas maksimume 48 signoj."
+    },
+    "config": {
+      "title": "WOL 服务配置",
+      "create": "Nova WOL-servo",
+      "edit": "Redakti",
+      "empty": "Neniu WOL-servo."
+    },
+    "condition": {
+      "disabled": "Malŝaltita"
+    },
+    "problem": {
+      "name_invalid": "La nomo ne validas.",
+      "name_taken": "La nomo jam uzatas.",
+      "mac_invalid": "La MAC-adreso ne validas.",
+      "interface_required": "Elektu interfacon.",
+      "destination_required": "Direkta elsendo bezonas celadreson."
     }
   },
   "dlna": {
