@@ -15,6 +15,7 @@ import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import { useServices } from "../services/useServices";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
+import { fetchVault, type VaultItem } from "../files/vault/model";
 import {
   browseFolder,
   cancelDLNA,
@@ -78,8 +79,28 @@ const pickQuery = useQuery({
   retry: false,
   enabled: writable,
 });
+const vaultQuery = useQuery({
+  queryKey: ["dlna-vault"],
+  queryFn: fetchVault,
+  retry: false,
+  enabled: writable,
+});
+// The vault's own media serves the root level; registered folders take over
+// once the owner steps into one, when the instance has enrolled any.
+const vaultMedia = computed(() =>
+  ((vaultQuery.data.value?.items ?? []) as VaultItem[])
+    .filter((item) => !item.trashed && DLNA_MIMES.includes(guessMIME(item.name) as (typeof DLNA_MIMES)[number]))
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      revision: item.revision,
+      sha256: item.sha256,
+    })),
+);
 const pick = computed(() => pickQuery.data.value as DLNAFolderView | undefined);
-const pickError = computed(() => pickQuery.error.value);
+const pickError = computed(() =>
+  pickFolderId.value === "root" ? vaultQuery.error.value : pickQuery.error.value,
+);
 const picked = ref<Set<string>>(new Set());
 
 function openStart(): void {
@@ -97,18 +118,23 @@ function openStart(): void {
   showStart.value = true;
 }
 
-const pickRows = computed(() =>
-  pick.value
-    ? [
-        ...pick.value.children.map((c) => ({ id: c.id, name: c.name, isFolder: true })),
-        ...pick.value.items.map((i) => ({
-          id: i.id,
-          name: i.name,
-          isFolder: false,
-        })),
-      ]
-    : [],
-);
+const pickRows = computed(() => {
+  if (pickFolderId.value === "root")
+    return vaultMedia.value.map((item) => ({
+      id: item.id,
+      name: item.name,
+      isFolder: false,
+    }));
+  if (!pick.value) return [];
+  return [
+    ...pick.value.children.map((c) => ({ id: c.id, name: c.name, isFolder: true })),
+    ...pick.value.items.map((i) => ({
+      id: i.id,
+      name: i.name,
+      isFolder: false,
+    })),
+  ];
+});
 
 function togglePick(id: string): void {
   const next = new Set(picked.value);
@@ -117,13 +143,15 @@ function togglePick(id: string): void {
   picked.value = next;
 }
 
-const pickable = computed(
-  () => !!pick.value && !pick.value.overLimit && pick.value.items.length > 0,
-);
+const pickable = computed(() => {
+  if (pickFolderId.value === "root") return vaultMedia.value.length > 0;
+  return !!pick.value && !pick.value.overLimit && pick.value.items.length > 0;
+});
 
 const shareScope = computed(() => {
   const view = pick.value;
   if (!view || picked.value.size === 0) return null;
+  if (pickFolderId.value === "root") return null;
   const folderId = view.current.id === "root" ? "" : view.current.id;
   const whole = folderId !== "" && picked.value.size === view.items.length;
   if (folderId !== "" && !whole)
@@ -134,21 +162,26 @@ const shareScope = computed(() => {
 const pickedCount = computed(() => picked.value.size);
 
 async function submitStart(): Promise<void> {
+  const atRoot = pickFolderId.value === "root";
   const view = pick.value;
-  if (!view || busy.value || !deviceId.value) return;
+  if ((!atRoot && !view) || busy.value || !deviceId.value) return;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(startForm.value.name)) {
     startProblem.value = t("devices.dlna.error.invalid");
     return;
   }
-  if (picked.value.size === 0 || view.overLimit) {
+  if (picked.value.size === 0 || (!atRoot && view!.overLimit)) {
     startProblem.value = t("devices.dlna.error.picked");
     return;
   }
   busy.value = true;
   startProblem.value = "";
   try {
-    const byId = new Map(view.items.map((i) => [i.id, i]));
-    const folderId = view.current.id === "root" ? "" : view.current.id;
+    const byId = new Map(
+      pickFolderId.value === "root"
+        ? vaultMedia.value.map((i) => [i.id, i])
+        : view!.items.map((i) => [i.id, i]),
+    );
+    const folderId = atRoot ? "" : view!.current.id;
     const selections = [...picked.value].map((id) => {
       const item = byId.get(id)!;
       return {
@@ -538,7 +571,7 @@ const folderRows = computed<FolderRow[]>(() => {
             t(dlnaProblem(pickError))
           }}</AppAlert>
           <div
-            v-if="pick && (pick.children.length || pick.items.length)"
+            v-if="pickRows.length"
             class="max-h-56 overflow-y-auto rounded-control border border-line"
           >
             <ul class="grid">
@@ -575,10 +608,13 @@ const folderRows = computed<FolderRow[]>(() => {
               </li>
             </ul>
           </div>
-          <p v-else-if="pick" class="text-[13px] text-muted">
+          <p
+            v-else-if="pickFolderId !== 'root' ? !!pick : vaultQuery.isSuccess.value"
+            class="text-[13px] text-muted"
+          >
             {{ t("files.folders.empty") }}
           </p>
-          <p v-if="pick?.overLimit" class="text-xs text-muted">
+          <p v-if="pickFolderId !== 'root' && pick?.overLimit" class="text-xs text-muted">
             {{ t("devices.dlna.overLimit") }}
           </p>
         </div>
