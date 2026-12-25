@@ -104,6 +104,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.grpc.title" },
       },
       {
+        path: "sites/tls",
+        name: "tls",
+        component: () => import("../features/sites/TlsPage.vue"),
+        meta: { title: "sites.tls.title" },
+      },
+      {
         path: "files/storage",
         name: "storage",
         component: () => import("../features/files/StoragePage.vue"),

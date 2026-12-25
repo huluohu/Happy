@@ -423,5 +423,86 @@
       "invalid": "La grpc-politiko ne validas.",
       "forbidden": "La sondo estas por administrantoj per HTTPS."
     }
+  },
+  "tls": {
+    "title": "HTTPS-administro",
+    "description": "La atestilo de ĉiu aŭskulto kaj la pordego por aparatoj: eldono, revoko kaj enirebleco de retejoj.",
+    "listeners": "TLS-aŭskultoj",
+    "empty": "Ankoraŭ neniu TLS-aŭskulto.",
+    "column": {
+      "listen": "Aŭskulto",
+      "certificate": "Atestilo",
+      "hosts": "Gastigoj",
+      "state": "Stato",
+      "actions": "Agoj"
+    },
+    "status": {
+      "listening": "Aktiva",
+      "stopped": "Haltigita",
+      "locked": "Ŝlosita",
+      "started": "Aktiva"
+    },
+    "pairRenewal": "Para renovigo",
+    "pairOff": "Malŝaltita",
+    "devices": {
+      "title": "Pordego por aparatoj",
+      "issue": "Eldoni aparaton",
+      "issueTitle": "Eldoni klientan aparaton",
+      "label": "Nomo de la aparato",
+      "password": "Eksporta pasvorto",
+      "passwordHint": "Protektas la eksportatan dosieron; nedeviga.",
+      "expires": "Eksvalidiĝas",
+      "revoke": "Revoki",
+      "empty": "Ankoraŭ neniu aparato.",
+      "ca": "CA de aparatoj",
+      "pfxTitle": "La aparata dosiero pretas",
+      "pfxBody": "La dosiero doniĝas nur unu foje: elŝutu kaj importu ĝin en la klienton.",
+      "pfxDownload": "Elŝuti la dosieron"
+    },
+    "sites": {
+      "title": "Protektataj retejoj",
+      "protect": "Protekti retejon",
+      "protectTitle": "Protekti retejon",
+      "host": "Gastigo",
+      "listen": "Aŭskulto",
+      "devices": "Permesataj aparatoj",
+      "devicesHint": "Elektu la aparatojn kiuj rajtas atingi la retejon.",
+      "count": "{count} aparatoj",
+      "clear": "Levi",
+      "empty": "Ankoraŭ neniu protektata retejo.",
+      "legacy": "La malnova enirebleco por ĉiuj aparatoj ankoraŭ kovras {host}.",
+      "clearLegacy": "Levi la malnovan enireblecon"
+    },
+    "custody": {
+      "title": "Atestila gardado",
+      "install": "Instali mane tenatan ŝlosilon",
+      "remove": "Forigi la ŝlosilon",
+      "installTitle": "Instali mane tenatan ŝlosilon",
+      "keyPEM": "Privata ŝlosilo PEM",
+      "keyHint": "Rekte algluu la PEM-ŝlosilon; la servilo konservas nur sigelitan kopion.",
+      "manualRetained": "Mane tenata ŝlosilo konserviĝas",
+      "fileSource": "Atestila fonto",
+      "autoOn": "Sekvi aŭtomate",
+      "autoOff": "Ĉesi sekvadon",
+      "start": "Ŝalti",
+      "stop": "Malŝalti",
+      "startTitle": "Ŝalti HTTPS-on?",
+      "stopTitle": "Malŝalti HTTPS-on?",
+      "enableBody": "Ĝi efektiviĝas per ricevilo; gastigoj kaj vojoj restas samaj."
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "invalid": "La respondo de HTTPS-administro ne legeblas.",
+      "certificate": "La atestilservo de la aŭskulto ne disponeblas.",
+      "material": "La atestila materialo ne validas.",
+      "file_source": "La atestila fonto estis rifuzita.",
+      "label": "Unue nomu la aparaton.",
+      "key": "Unue algluu la PEM-ŝlosilon.",
+      "site": "Renseignu gastigon kaj aŭskulton, kaj elektu almenaŭ unu aparaton.",
+      "noSite": "Neniu reteja gastigo por protekti."
+    },
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton."
   }
 }

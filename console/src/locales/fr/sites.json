@@ -423,5 +423,86 @@
       "invalid": "La politique gRPC n'est pas valide.",
       "forbidden": "La sonde est pour les administrateurs en HTTPS."
     }
+  },
+  "tls": {
+    "title": "Gestion HTTPS",
+    "description": "Le certificat de chaque écoute et la porte à devices : émission, révocation et admission des sites.",
+    "listeners": "Écoutes TLS",
+    "empty": "Aucune écoute TLS.",
+    "column": {
+      "listen": "Écoute",
+      "certificate": "Certificat",
+      "hosts": "Hôtes",
+      "state": "État",
+      "actions": "Actions"
+    },
+    "status": {
+      "listening": "En cours",
+      "stopped": "Arrêtée",
+      "locked": "Verrouillée",
+      "started": "En cours"
+    },
+    "pairRenewal": "Renouvellement par paire",
+    "pairOff": "Non activé",
+    "devices": {
+      "title": "Porte à devices",
+      "issue": "Émettre un device",
+      "issueTitle": "Émettre un device client",
+      "label": "Nom du device",
+      "password": "Mot de passe d'export",
+      "passwordHint": "Protège le fichier exporté ; facultatif.",
+      "expires": "Expire",
+      "revoke": "Révoquer",
+      "empty": "Aucun device.",
+      "ca": "CA des devices",
+      "pfxTitle": "Le fichier device est prêt",
+      "pfxBody": "Le fichier n'est offert qu'une fois : téléchargez-le puis importez-le dans le client.",
+      "pfxDownload": "Télécharger le fichier"
+    },
+    "sites": {
+      "title": "Sites protégés",
+      "protect": "Protéger un site",
+      "protectTitle": "Protéger un site",
+      "host": "Hôte",
+      "listen": "Écoute",
+      "devices": "Devices admis",
+      "devicesHint": "Choisissez les devices qui peuvent atteindre le site.",
+      "count": "{count} devices",
+      "clear": "Lever",
+      "empty": "Aucun site protégé.",
+      "legacy": "L'admission historique de tous les devices couvre encore {host}.",
+      "clearLegacy": "Lever l'admission historique"
+    },
+    "custody": {
+      "title": "Custodie du certificat",
+      "install": "Installer une clé manuelle",
+      "remove": "Retirer la clé",
+      "installTitle": "Installer une clé manuelle",
+      "keyPEM": "Clé privée PEM",
+      "keyHint": "Collez la clé PEM ; le serveur ne garde qu'une copie scellée.",
+      "manualRetained": "Clé manuelle conservée",
+      "fileSource": "Source du certificat",
+      "autoOn": "Suivre automatiquement",
+      "autoOff": "Ne plus suivre",
+      "start": "Activer",
+      "stop": "Désactiver",
+      "startTitle": "Activer HTTPS ?",
+      "stopTitle": "Désactiver HTTPS ?",
+      "enableBody": "Elle prend effet par reçu ; hôtes et routes restent inchangés."
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "invalid": "La réponse HTTPS ne se laisse pas lire.",
+      "certificate": "Le service de certificats de l'écoute est indisponible.",
+      "material": "Le matériau du certificat n'est pas valide.",
+      "file_source": "La source du certificat a été refusée.",
+      "label": "Nommez d'abord le device.",
+      "key": "Collez d'abord la clé PEM.",
+      "site": "Renseignez hôte et écoute, et choisissez au moins un device.",
+      "noSite": "Aucun hôte de site à protéger."
+    },
+    "readonly": "Vous ne pouvez que consulter ; les changements exigent un administrateur."
   }
 }

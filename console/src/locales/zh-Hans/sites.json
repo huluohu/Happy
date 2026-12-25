@@ -423,5 +423,86 @@
       "invalid": "gRPC 策略不合法。",
       "forbidden": "探活只对 HTTPS 下的管理员开放。"
     }
+  },
+  "tls": {
+    "title": "HTTPS 管理",
+    "description": "各监听的证书与设备门：签发、吊销与站点准入。",
+    "listeners": "TLS 监听",
+    "empty": "还没有 TLS 监听。",
+    "column": {
+      "listen": "监听",
+      "certificate": "证书",
+      "hosts": "域名",
+      "state": "状态",
+      "actions": "操作"
+    },
+    "status": {
+      "listening": "运行中",
+      "stopped": "已停用",
+      "locked": "已锁定",
+      "started": "运行中"
+    },
+    "pairRenewal": "成对续期",
+    "pairOff": "未启用",
+    "devices": {
+      "title": "设备门",
+      "issue": "签发设备",
+      "issueTitle": "签发客户端设备",
+      "label": "设备名称",
+      "password": "导出口令",
+      "passwordHint": "保护导出的设备文件；可为空。",
+      "expires": "有效期至",
+      "revoke": "吊销",
+      "empty": "还没有设备。",
+      "ca": "设备 CA",
+      "pfxTitle": "设备文件已就绪",
+      "pfxBody": "设备文件只提供这一次：下载后导入客户端。",
+      "pfxDownload": "下载设备文件"
+    },
+    "sites": {
+      "title": "受保护的站点",
+      "protect": "保护站点",
+      "protectTitle": "保护站点",
+      "host": "域名",
+      "listen": "监听",
+      "devices": "允许的设备",
+      "devicesHint": "勾选能访问该站点的设备。",
+      "count": "{count} 台设备",
+      "clear": "解除",
+      "empty": "还没有受保护的站点。",
+      "legacy": "旧版全设备准入仍对 {host} 生效。",
+      "clearLegacy": "解除旧版准入"
+    },
+    "custody": {
+      "title": "证书保管",
+      "install": "装入手持私钥",
+      "remove": "移除私钥",
+      "installTitle": "装入手持私钥",
+      "keyPEM": "私钥 PEM",
+      "keyHint": "直接粘贴 PEM 私钥；服务端只暂存密封副本。",
+      "manualRetained": "手持私钥保管中",
+      "fileSource": "证书来源",
+      "autoOn": "开启自动跟随",
+      "autoOff": "停用自动跟随",
+      "start": "启用",
+      "stop": "停用",
+      "startTitle": "启用 HTTPS？",
+      "stopTitle": "停用 HTTPS？",
+      "enableBody": "按收据生效；监听的域名与路由保持不变。"
+    },
+    "result": {
+      "applied": "已应用。"
+    },
+    "error": {
+      "invalid": "HTTPS 管理的应答无法解读。",
+      "certificate": "监听指向的证书服务不可用。",
+      "material": "证书材料不合法。",
+      "file_source": "证书来源被拒绝。",
+      "label": "请填写设备名称。",
+      "key": "请粘贴私钥 PEM。",
+      "site": "请填写域名、监听并选择至少一台设备。",
+      "noSite": "没有可保护的站点域名。"
+    },
+    "readonly": "你只能查看；改动需要管理员。"
   }
 }

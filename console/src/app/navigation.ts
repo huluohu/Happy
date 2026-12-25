@@ -42,6 +42,7 @@ export const navigation: NavGroup[] = [
       },
       { key: "waf", icon: "blocks", to: { name: "waf" } },
       { key: "grpc", icon: "arrowLeftRight", to: { name: "grpc" } },
+      { key: "tls", icon: "keyRound", to: { name: "tls" } },
     ],
   },
   {

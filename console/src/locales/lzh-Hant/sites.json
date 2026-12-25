@@ -423,5 +423,86 @@
       "invalid": "gRPC 之策不合。",
       "forbidden": "探之惟 HTTPS 下管理員可得。"
     }
+  },
+  "tls": {
+    "title": "HTTPS 之管",
+    "description": "各聽之證與設備之門：發、收與站之准。",
+    "listeners": "TLS 之聽",
+    "empty": "未有 TLS 之聽。",
+    "column": {
+      "listen": "聽",
+      "certificate": "證",
+      "hosts": "名",
+      "state": "態",
+      "actions": "操作"
+    },
+    "status": {
+      "listening": "行中",
+      "stopped": "已止",
+      "locked": "已鎖",
+      "started": "行中"
+    },
+    "pairRenewal": "成對之續",
+    "pairOff": "未啟",
+    "devices": {
+      "title": "設備之門",
+      "issue": "發其設備",
+      "issueTitle": "發客之設備",
+      "label": "設備之名",
+      "password": "出之令",
+      "passwordHint": "護所出之檔；可空。",
+      "expires": "效至",
+      "revoke": "收之",
+      "empty": "未有設備。",
+      "ca": "設備之 CA",
+      "pfxTitle": "設備檔已成",
+      "pfxBody": "檔唯予一次：下之而錄於客。",
+      "pfxDownload": "下其檔"
+    },
+    "sites": {
+      "title": "受護之站",
+      "protect": "護其站",
+      "protectTitle": "護其站",
+      "host": "名",
+      "listen": "聽",
+      "devices": "許之設備",
+      "devicesHint": "擇能訪此站之設備。",
+      "count": "{count} 設備",
+      "clear": "解之",
+      "empty": "未有受護之站。",
+      "legacy": "舊之全設准入仍施於 {host}。",
+      "clearLegacy": "解舊之准"
+    },
+    "custody": {
+      "title": "證之守",
+      "install": "納手持之鑰",
+      "remove": "去其鑰",
+      "installTitle": "納手持之鑰",
+      "keyPEM": "私鑰 PEM",
+      "keyHint": "直貼 PEM 私鑰；端唯存密封之本。",
+      "manualRetained": "手持之鑰守中",
+      "fileSource": "證之源",
+      "autoOn": "啟自動之隨",
+      "autoOff": "罷自動之隨",
+      "start": "啟",
+      "stop": "止",
+      "startTitle": "啟 HTTPS 乎？",
+      "stopTitle": "止 HTTPS 乎？",
+      "enableBody": "依收據而行；聽之名與徑不移。"
+    },
+    "result": {
+      "applied": "已行。"
+    },
+    "error": {
+      "invalid": "HTTPS 之答不可解。",
+      "certificate": "聽所指之證服不可得。",
+      "material": "證之材不合法。",
+      "file_source": "證之源被拒。",
+      "label": "書設備之名。",
+      "key": "貼私鑰 PEM。",
+      "site": "書名與聽，且擇一台設備。",
+      "noSite": "無可護之站名。"
+    },
+    "readonly": "爾唯觀之；改須管理之員。"
   }
 }

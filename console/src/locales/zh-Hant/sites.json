@@ -423,5 +423,86 @@
       "invalid": "gRPC 策略不合法。",
       "forbidden": "探活只對 HTTPS 下的管理員開放。"
     }
+  },
+  "tls": {
+    "title": "HTTPS 管理",
+    "description": "各監聽的憑證與設備門：簽發、吊銷與站點准入。",
+    "listeners": "TLS 監聽",
+    "empty": "還沒有 TLS 監聽。",
+    "column": {
+      "listen": "監聽",
+      "certificate": "憑證",
+      "hosts": "域名",
+      "state": "狀態",
+      "actions": "操作"
+    },
+    "status": {
+      "listening": "執行中",
+      "stopped": "已停用",
+      "locked": "已鎖定",
+      "started": "執行中"
+    },
+    "pairRenewal": "成對續期",
+    "pairOff": "未啟用",
+    "devices": {
+      "title": "設備門",
+      "issue": "簽發設備",
+      "issueTitle": "簽發用戶端設備",
+      "label": "設備名稱",
+      "password": "匯出口令",
+      "passwordHint": "保護匯出的設備檔；可為空。",
+      "expires": "有效期至",
+      "revoke": "吊銷",
+      "empty": "還沒有設備。",
+      "ca": "設備 CA",
+      "pfxTitle": "設備檔已就緒",
+      "pfxBody": "設備檔只提供這一次：下載後匯入用戶端。",
+      "pfxDownload": "下載設備檔"
+    },
+    "sites": {
+      "title": "受保護的站點",
+      "protect": "保護站點",
+      "protectTitle": "保護站點",
+      "host": "域名",
+      "listen": "監聽",
+      "devices": "允許的設備",
+      "devicesHint": "勾選能存取該站點的設備。",
+      "count": "{count} 台設備",
+      "clear": "解除",
+      "empty": "還沒有受保護的站點。",
+      "legacy": "舊版全設備准入仍對 {host} 生效。",
+      "clearLegacy": "解除舊版准入"
+    },
+    "custody": {
+      "title": "憑證保管",
+      "install": "裝入手持私鑰",
+      "remove": "移除私鑰",
+      "installTitle": "裝入手持私鑰",
+      "keyPEM": "私鑰 PEM",
+      "keyHint": "直接貼上 PEM 私鑰；伺服器只暫存密封副本。",
+      "manualRetained": "手持私鑰保管中",
+      "fileSource": "憑證來源",
+      "autoOn": "開啟自動跟隨",
+      "autoOff": "停用自動跟隨",
+      "start": "啟用",
+      "stop": "停用",
+      "startTitle": "啟用 HTTPS？",
+      "stopTitle": "停用 HTTPS？",
+      "enableBody": "按收據生效；監聽的域名與路由保持不變。"
+    },
+    "result": {
+      "applied": "已應用。"
+    },
+    "error": {
+      "invalid": "HTTPS 管理的應答無法解讀。",
+      "certificate": "監聽指向的憑證服務不可用。",
+      "material": "憑證材料不合法。",
+      "file_source": "憑證來源被拒絕。",
+      "label": "請填寫設備名稱。",
+      "key": "請貼上私鑰 PEM。",
+      "site": "請填寫域名、監聽並選擇至少一台設備。",
+      "noSite": "沒有可保護的站點域名。"
+    },
+    "readonly": "你只能查看；改動需要管理員。"
   }
 }
