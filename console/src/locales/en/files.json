@@ -174,5 +174,58 @@
       "reader_requires_stop": "Stop the service before granting a reader.",
       "unavailable": "The WebDAV storage is unavailable right now."
     }
+  },
+  "smb": {
+    "title": "SMB",
+    "description": "The machine's own SMB share: build the workspace first, then stop it or freeze its data only when needed.",
+    "readonly": "You can only look; changes take an administrator.",
+    "status": {
+      "title": "This machine",
+      "listening": "Sharing",
+      "idle": "Not sharing",
+      "address": "Address",
+      "share": "Share name",
+      "readOnly": "Read-only",
+      "signing": "Signing enforced",
+      "workspace": "Workspace"
+    },
+    "setup": {
+      "title": "Workspace setup",
+      "state": "State",
+      "workspace": "Workspace",
+      "migrationInterrupted": "The last migration was interrupted; confirming starts it again.",
+      "start": "Start setup",
+      "reviewTitle": "Turn on local SMB?",
+      "reviewBody": "The workspace starts sharing on the port shown.",
+      "state_ready": "Ready",
+      "state_legacy": "Awaiting migration",
+      "state_blocked": "Blocked",
+      "state_saved": "Saved",
+      "state_revoked": "Revoked"
+    },
+    "change": {
+      "port": "Port"
+    },
+    "retire": {
+      "title": "Stop and freeze",
+      "body": "Stopping retires the whole share; freezing pauses data access only, keeping the accounts and configuration.",
+      "freeze": "Freeze data only",
+      "go": "Stop sharing",
+      "freezeTitle": "Freeze data access?",
+      "freezeBody": "Until the next restart, data access to the shared directories pauses.",
+      "goTitle": "Stop the SMB share?",
+      "goBody": "The share goes offline until the next restart."
+    },
+    "result": {
+      "applied": "Applied.",
+      "pending": "Accepted: running asynchronously; refresh later to confirm."
+    },
+    "error": {
+      "not_enabled": "Native SMB is not enabled on this machine.",
+      "forbidden": "SMB management is for administrators over HTTPS.",
+      "conflict": "The setup moved on; refresh and try again.",
+      "unavailable": "SMB is unavailable right now.",
+      "pause_review": "A review for the paused period is required first."
+    }
   }
 }

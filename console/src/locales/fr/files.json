@@ -174,5 +174,58 @@
       "reader_requires_stop": "Arrêtez le service avant d'accorder un lecteur.",
       "unavailable": "Le stockage WebDAV est indisponible pour l'instant."
     }
+  },
+  "smb": {
+    "title": "SMB",
+    "description": "Le partage SMB natif de la machine : construire l'espace de travail d'abord, puis l'arrêter ou geler ses données au besoin.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "status": {
+      "title": "Cette machine",
+      "listening": "Partage en cours",
+      "idle": "Sans partage",
+      "address": "Adresse",
+      "share": "Nom du partage",
+      "readOnly": "Lecture seule",
+      "signing": "Signature imposée",
+      "workspace": "Espace de travail"
+    },
+    "setup": {
+      "title": "Configuration de l'espace",
+      "state": "État",
+      "workspace": "Espace de travail",
+      "migrationInterrupted": "La dernière migration a été interrompue ; la confirmer la relance.",
+      "start": "Commencer",
+      "reviewTitle": "Activer le SMB local ?",
+      "reviewBody": "L'espace de travail partage sur le port indiqué.",
+      "state_ready": "Prêt",
+      "state_legacy": "En attente de migration",
+      "state_blocked": "Bloqué",
+      "state_saved": "Enregistré",
+      "state_revoked": "Révoqué"
+    },
+    "change": {
+      "port": "Port"
+    },
+    "retire": {
+      "title": "Arrêt et gel",
+      "body": "L'arrêt retire tout le partage ; le gel ne suspend que l'accès aux données, comptes et configuration restent.",
+      "freeze": "Geler les données",
+      "go": "Arrêter le partage",
+      "freezeTitle": "Geler l'accès aux données ?",
+      "freezeBody": "Jusqu'au prochain redémarrage, l'accès aux données des dossiers partagés s'interrompt.",
+      "goTitle": "Arrêter le partage SMB ?",
+      "goBody": "Le partage passe hors ligne jusqu'au prochain redémarrage."
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "pending": "Accepté : s'exécute de façon asynchrone ; rafraîchissez plus tard pour confirmer."
+    },
+    "error": {
+      "not_enabled": "Le SMB natif n'est pas activé sur cette machine.",
+      "forbidden": "La gestion SMB est pour les administrateurs en HTTPS.",
+      "conflict": "La configuration a avancé ; rafraîchissez et réessayez.",
+      "unavailable": "Le SMB est indisponible pour l'instant.",
+      "pause_review": "Une revue pour la période de pause est d'abord requise."
+    }
   }
 }

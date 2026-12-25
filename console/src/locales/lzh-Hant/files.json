@@ -174,5 +174,58 @@
       "reader_requires_stop": "先止其服，後授讀者。",
       "unavailable": "WebDAV 之儲暫不可得。"
     }
+  },
+  "smb": {
+    "title": "SMB",
+    "description": "本機原生之 SMB：先立工作之區，須時止之或徒凍其資。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "status": {
+      "title": "本機之況",
+      "listening": "共享中",
+      "idle": "未共享",
+      "address": "址",
+      "share": "共享之名",
+      "readOnly": "唯讀",
+      "signing": "強制簽章",
+      "workspace": "工作之區"
+    },
+    "setup": {
+      "title": "工作區之設",
+      "state": "況",
+      "workspace": "工作之區",
+      "migrationInterrupted": "前遷被打斷；認之乃復起。",
+      "start": "始設",
+      "reviewTitle": "啟本機 SMB 乎？",
+      "reviewBody": "依所示之埠共享工作之區。",
+      "state_ready": "就緒",
+      "state_legacy": "待遷",
+      "state_blocked": "受阻",
+      "state_saved": "已存",
+      "state_revoked": "已廢"
+    },
+    "change": {
+      "port": "埠"
+    },
+    "retire": {
+      "title": "止與凍",
+      "body": "止之則舉共享皆廢；凍者徒停資之訪，戶與配置仍留。",
+      "freeze": "徒凍其資",
+      "go": "止共享",
+      "freezeTitle": "凍資之訪乎？",
+      "freezeBody": "至重启為止，共享之目錄暫停其訪。",
+      "goTitle": "止 SMB 共享乎？",
+      "goBody": "共享下線，至重启為止。"
+    },
+    "result": {
+      "applied": "已行。",
+      "pending": "已受理：異步而行，稍後復閱。"
+    },
+    "error": {
+      "not_enabled": "此機未啟原生 SMB。",
+      "forbidden": "SMB 之掌惟 HTTPS 下管理員有之。",
+      "conflict": "設已變；復試之。",
+      "unavailable": "SMB 暫不可得。",
+      "pause_review": "須先得暫停之復核。"
+    }
   }
 }

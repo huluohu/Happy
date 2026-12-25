@@ -174,5 +174,58 @@
       "reader_requires_stop": "先停用服務，再授權讀者。",
       "unavailable": "WebDAV 儲存暫時不可用。"
     }
+  },
+  "smb": {
+    "title": "SMB",
+    "description": "本機原生的 SMB 共享：先建工作區，需要時停用或只凍資料。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "status": {
+      "title": "本機狀態",
+      "listening": "共享中",
+      "idle": "未共享",
+      "address": "位址",
+      "share": "共享名",
+      "readOnly": "唯讀",
+      "signing": "強制簽章",
+      "workspace": "工作區"
+    },
+    "setup": {
+      "title": "工作區設置",
+      "state": "狀態",
+      "workspace": "工作區",
+      "migrationInterrupted": "上一次遷移被打斷；確認後會重新開始。",
+      "start": "開始設置",
+      "reviewTitle": "開啟本機 SMB？",
+      "reviewBody": "按所示埠開始共享工作區。",
+      "state_ready": "就緒",
+      "state_legacy": "待遷移",
+      "state_blocked": "被阻塞",
+      "state_saved": "已儲存",
+      "state_revoked": "已撤銷"
+    },
+    "change": {
+      "port": "埠"
+    },
+    "retire": {
+      "title": "停用與凍結",
+      "body": "停用會撤銷整個共享；凍結只暫停資料存取，帳戶與配置保留。",
+      "freeze": "只凍結資料",
+      "go": "停用共享",
+      "freezeTitle": "凍結資料存取？",
+      "freezeBody": "直到下次重啟為止，共享目錄的資料存取暫停。",
+      "goTitle": "停用 SMB 共享？",
+      "goBody": "共享下線，直到下次重啟為止。"
+    },
+    "result": {
+      "applied": "已應用。",
+      "pending": "已受理：非同步執行中，稍後重新整理確認。"
+    },
+    "error": {
+      "not_enabled": "這台機器沒有啟用原生 SMB。",
+      "forbidden": "SMB 管理只對 HTTPS 下的管理員開放。",
+      "conflict": "設置已變化；請重新整理後重試。",
+      "unavailable": "SMB 暫時不可用。",
+      "pause_review": "需要先取得暫停期間的複核。"
+    }
   }
 }

@@ -122,6 +122,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.webdav.title" },
       },
       {
+        path: "files/smb",
+        name: "smb",
+        component: () => import("../features/files/SmbPage.vue"),
+        meta: { title: "files.smb.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

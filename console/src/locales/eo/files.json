@@ -174,5 +174,58 @@
       "reader_requires_stop": "Haltigu la servon antaŭ ol doni leganton.",
       "unavailable": "La WebDAV-stokado nuntempe nedisponeblas."
     }
+  },
+  "smb": {
+    "title": "SMB",
+    "description": "La propra SMB-partigo de la maŝino: konstrui la laborspacon unue, tiam haltigi ĝin aŭ nur frostigi ĝiajn datumojn laŭbezone.",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "status": {
+      "title": "Ĉi tiu maŝino",
+      "listening": "Kunhavigata",
+      "idle": "Ne kunhavigata",
+      "address": "Adreso",
+      "share": "Nomo de la partigo",
+      "readOnly": "Nurlega",
+      "signing": "Subskribo deviga",
+      "workspace": "Laborspaco"
+    },
+    "setup": {
+      "title": "Agordo de la laborspaco",
+      "state": "Stato",
+      "workspace": "Laborspaco",
+      "migrationInterrupted": "La lasta migrado interrompiĝis; konfirmo rekomencas ĝin.",
+      "start": "Komenci",
+      "reviewTitle": "Enŝalti lokan SMB?",
+      "reviewBody": "La laborspaco kunhavigas sur la montrita porto.",
+      "state_ready": "Preta",
+      "state_legacy": "Atendas migradon",
+      "state_blocked": "Blokita",
+      "state_saved": "Konservita",
+      "state_revoked": "Nuligita"
+    },
+    "change": {
+      "port": "Porto"
+    },
+    "retire": {
+      "title": "Haltigo kaj frosto",
+      "body": "Haltigo retirnas la tutan partigon; frostigo nur paŭzigas datumaliron, kontoj kaj agordo restas.",
+      "freeze": "Nur frostigi datumojn",
+      "go": "Haltigi partigon",
+      "freezeTitle": "Frostigi datumaliron?",
+      "freezeBody": "Ĝis la sekva restartigo, datumaliro al la kunhavitaj dosierujoj paŭzas.",
+      "goTitle": "Haltigi la SMB-partigon?",
+      "goBody": "La partigo eksterliniiĝas ĝis la sekva restartigo."
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "pending": "Akceptita: ruliĝas asinkrone; refreŝigu poste por konfirmi."
+    },
+    "error": {
+      "not_enabled": "Nativa SMB ne estas enŝaltita sur ĉi tiu maŝino.",
+      "forbidden": "SMB-mastrumado estas por administrantoj per HTTPS.",
+      "conflict": "La agordo avancis; refreŝigu kaj reprovu.",
+      "unavailable": "SMB nuntempe nedisponeblas.",
+      "pause_review": "Revizio por la paŭza periodo unue bezonatas."
+    }
   }
 }
