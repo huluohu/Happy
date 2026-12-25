@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, executionKey, request } from "../../../app/api";
 
 /**
  * The WebDAV services: what a resource is, who reads it, and the
@@ -153,7 +153,7 @@ export function previewInitialize(input: {
 export function initializeExecute(planId: string): Promise<unknown> {
   return request("/api/webdav/initialize/execute", {
     method: "POST",
-    body: { planId, key: `${planId}-console`, confirm: true },
+    body: { planId, key: executionKey(), confirm: true },
   });
 }
 
@@ -183,7 +183,7 @@ export function readerExecute(
 ): Promise<unknown> {
   return request("/api/webdav/reader/execute", {
     method: "POST",
-    body: { planId, digest, key: `${planId}-console`, confirm: true },
+    body: { planId, digest, key: executionKey(), confirm: true },
   });
 }
 

@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, request, executionKey } from "../../../app/api";
 import { serviceProblem } from "../../services/model";
 import type { StoredSpec } from "../../services/model";
 
@@ -200,7 +200,7 @@ export function previewPrepare(
 export function executePrepare(review: PrepareReview): Promise<unknown> {
   return request("/api/cloudflared/prepare/execute", {
     method: "POST",
-    body: { planId: review.id, key: `${review.id}-console`, confirm: true },
+    body: { planId: review.id, key: executionKey(), confirm: true },
   });
 }
 

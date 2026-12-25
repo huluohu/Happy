@@ -1,4 +1,4 @@
-import { ApiError, downloadBytes, request } from "../../../app/api";
+import { ApiError, downloadBytes, executionKey, request } from "../../../app/api";
 
 /**
  * The rclone component: what it can do, and the copy jobs it runs for the
@@ -126,7 +126,7 @@ export function previewCopy(input: {
 export function executeCopy(reviewId: string): Promise<unknown> {
   return request("/api/rclone/execute", {
     method: "POST",
-    body: { reviewId, key: `${reviewId}-console`, confirm: true },
+    body: { reviewId, key: executionKey(), confirm: true },
   });
 }
 
