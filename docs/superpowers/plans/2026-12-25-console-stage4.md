@@ -18,33 +18,44 @@
 
 ## Tasks
 
+**接口梳理结论（2026-12-25，代理核对）**：
+- 鉴权两级：`/api/files`、`/api/ftp`、`/api/rclone` 只要会话戳；DAV 写/registry/catalog/sync 族与 `/api/webdav`、`/api/smb-local` 还要所有者戳——控制台的 `request()` 已统一携带双戳，全覆盖。
+- 传输全是裸 `application/octet-stream`（无 multipart）：上传的元数据走 base64url 头（`X-Happy-Folder-Upload`/`X-Happy-Folder-Resume`/`X-Happy-DAV-Create`），下载是 POST-JSON → 附件流。`api.ts` 需要补 raw 上传帮手。
+- **访客分享页不存在后端**（全库 grep 无 share/guest 端点，旧前端也无此页）——本期不做，如实记录。
+- 容量字节是十进制字符串；配额键是大写 `MaxFileBytes/MaxTotalBytes/MaxEntries`；webdav 资源键是大写 `resourceID/subjectID`；FTP config 无 json tag（Go 字段名原样上线）。
+- 文件管理 = 三块：私有文件库（`/api/files` 快照 + stage/preview/execute/download）、文件夹库（`/api/files/folders*` 含断点续传与大文件 media-intake）、WebDAV 来源浏览/写入（dav-source 族，含 registry/catalog/write/recovery/sync）。本期先做库与浏览/下载，DAV 写入与同步族按保留并标注推进。
+
 ### Task 1: 存储页
 
-`/files/storage`。文件夹库、配额、介质根、容量（`/api/storage/capacity`）；以接口梳理结论为准。
+`/files/storage`（路由名 `storage`）。`GET /api/storage/capacity`：目标、状态、总/空闲/可用字节（十进制字符串）、只读标记、不支持/不可用的原因；刷新与本地文件对照（旧页的 preflight）。
 
-### Task 2: 文件管理页
+### Task 2: 文件管理页（私有文件库）
 
-`/files/files`。浏览、上传/下载、新建目录、重命名/删除、快照与配额；访客分享页挂在其分享动作上。
+`/files/files`（路由名 `files`）。快照表（active/trash 过滤、搜索、排序）、上传（stage → body → preview publish → execute）、重命名/进纸篓/恢复/发布（通用 preview→execute→receipt）、下载（POST→附件流）、配额限制展示。
 
-### Task 3: WebDAV 页
+### Task 3: 文件夹库
 
-`/files/webdav`。初始化与读者授权流（`/api/webdav/*`）。
+`/files/files` 页内的文件夹库区：树导航（parent=root|d-…）、建目录、改名/移动、文件进/出/恢复、上传与下载、断点续传起步。
 
-### Task 4: SMB 页
+### Task 4: WebDAV 页
 
-`/files/smb`。setup/status/retire 流。
+`/files/webdav`（路由名 `webdav`）。资源清单（resources）、初始化（preview→execute）、读者授权。
 
-### Task 5: FTP 页
+### Task 5: SMB 页
 
-`/files/ftp`。服务配置与状态。
+`/files/smb`（路由名 `smb`）。status/setup（review→confirm 四形态）/retire（preview→execute→receipt，202 状态机）/revoke-data-access。
 
-### Task 6: Rclone 页
+### Task 6: FTP 页
 
-`/files/rclone`。capability/preview/execute/receipt/progress/cancel/reconcile/download。
+`/files/ftp`（路由名 `ftp`）。status、凭据/TLS 暂存、preview→execute、账户挂起族。
 
-### Task 7: 收尾
+### Task 7: Rclone 页
 
-总览与侧栏核对、文档核对、重建本地容器、按前几期的方式记录验收。
+`/files/rclone`（路由名 `rclone`）。capability 卡、复制作业（preview→execute→progress 轮询→receipt→reconcile→下载）。
+
+### Task 8: 收尾
+
+文档核对、重建本地容器、按前几期的方式记录验收。（访客分享无后端，设计文档该条以「后端未提供」如实记录；发布任务在全局收尾统一处理。）
 
 ---
 
