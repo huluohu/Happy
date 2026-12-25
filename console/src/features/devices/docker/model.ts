@@ -57,7 +57,8 @@ const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 function parseSnapshot(value: unknown): DockerSnapshot {
-  if (typeof value !== "object" || value === null) throw new Error("docker_invalid");
+  if (typeof value !== "object" || value === null)
+    throw new Error("docker_invalid");
   const v = value as Record<string, unknown>;
   return {
     target: isText(v.target) ? v.target : "",
@@ -73,7 +74,8 @@ function parseSnapshot(value: unknown): DockerSnapshot {
 }
 
 function parseReceiptEntry(value: unknown): DockerReceiptEntry {
-  if (typeof value !== "object" || value === null) throw new Error("docker_invalid");
+  if (typeof value !== "object" || value === null)
+    throw new Error("docker_invalid");
   const v = value as Record<string, unknown>;
   const job = v.job as Record<string, unknown> | undefined;
   return {
@@ -85,8 +87,14 @@ function parseReceiptEntry(value: unknown): DockerReceiptEntry {
     },
     target: isText(v.target) ? v.target : "",
     moduleVersion: isCount(v.moduleVersion) ? v.moduleVersion : 0,
-    before: typeof v.before === "object" && v.before !== null ? parseSnapshot(v.before) : undefined,
-    after: typeof v.after === "object" && v.after !== null ? parseSnapshot(v.after) : undefined,
+    before:
+      typeof v.before === "object" && v.before !== null
+        ? parseSnapshot(v.before)
+        : undefined,
+    after:
+      typeof v.after === "object" && v.after !== null
+        ? parseSnapshot(v.after)
+        : undefined,
   };
 }
 
@@ -112,7 +120,9 @@ export function parseStatus(value: unknown): DockerStatus {
             name: isText(descriptor.name) ? descriptor.name : "",
             ownerId: isText(descriptor.ownerId) ? descriptor.ownerId : "",
             binding: isText(descriptor.binding) ? descriptor.binding : "",
-            apiVersion: isText(descriptor.apiVersion) ? descriptor.apiVersion : "",
+            apiVersion: isText(descriptor.apiVersion)
+              ? descriptor.apiVersion
+              : "",
             targets: Array.isArray(descriptor.targets)
               ? (descriptor.targets as unknown[]).map((t) => {
                   const r = t as Record<string, unknown>;
@@ -121,10 +131,13 @@ export function parseStatus(value: unknown): DockerStatus {
                     ContainerID: isText(r.ContainerID) ? r.ContainerID : "",
                     ImageID: isText(r.ImageID) ? r.ImageID : "",
                     RequiredLabels:
-                      typeof r.RequiredLabels === "object" && r.RequiredLabels !== null
+                      typeof r.RequiredLabels === "object" &&
+                      r.RequiredLabels !== null
                         ? (r.RequiredLabels as Record<string, string>)
                         : {},
-                    SecuritySHA256: isText(r.SecuritySHA256) ? r.SecuritySHA256 : "",
+                    SecuritySHA256: isText(r.SecuritySHA256)
+                      ? r.SecuritySHA256
+                      : "",
                   };
                 })
               : [],
@@ -137,7 +150,10 @@ export function parseStatus(value: unknown): DockerStatus {
 }
 
 export function fetchDockerStatus(): Promise<DockerStatus> {
-  return request<unknown>("/api/docker/status", { method: "POST", body: {} }).then(parseStatus);
+  return request<unknown>("/api/docker/status", {
+    method: "POST",
+    body: {},
+  }).then(parseStatus);
 }
 
 export interface DockerSnapshotResult extends DockerSnapshot {
@@ -156,8 +172,12 @@ export function inspectDocker(target: string): Promise<DockerSnapshotResult> {
     return {
       ...snapshot,
       healthStatus: isText(v.healthStatus) ? v.healthStatus : undefined,
-      memoryUsageBytes: isCount(v.memoryUsageBytes) ? v.memoryUsageBytes : undefined,
-      cpuPercentHundredths: isCount(v.cpuPercentHundredths) ? v.cpuPercentHundredths : undefined,
+      memoryUsageBytes: isCount(v.memoryUsageBytes)
+        ? v.memoryUsageBytes
+        : undefined,
+      cpuPercentHundredths: isCount(v.cpuPercentHundredths)
+        ? v.cpuPercentHundredths
+        : undefined,
     };
   });
 }
@@ -180,8 +200,11 @@ export function previewDocker(input: {
     method: "POST",
     body: input,
   }).then((value) => {
-    if (typeof value !== "object" || value === null ||
-      !isText((value as Record<string, unknown>).id)) {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !isText((value as Record<string, unknown>).id)
+    ) {
       throw new Error("docker_invalid");
     }
     const v = value as Record<string, unknown>;

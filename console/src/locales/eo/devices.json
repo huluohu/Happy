@@ -39,5 +39,60 @@
       "recovery": "Docker bezonas reakiron; provu poste.",
       "outcome_unknown": "La rezulto estas nekonata; refre\\u015digu kaj kontrolu la realan staton."
     }
+  },
+  "wol": {
+    "title": "Retveko",
+    "description": "Sendu magian pakon tra la interfacoj de \\u0109i tiu ma\\u015dino por veki aparaton en la loka reto.",
+    "readonly": "Vi nur povas rigardi; sendado bezonas administranton.",
+    "interfaces": {
+      "title": "Disponeblaj interfacoj"
+    },
+    "column": {
+      "name": "Interfaco",
+      "address": "Adreso",
+      "caps": "Kapabloj"
+    },
+    "caps": {
+      "unicast": "Unicast",
+      "broadcast": "Broadcast"
+    },
+    "send": {
+      "title": "Sendi vekon"
+    },
+    "field": {
+      "name": "La nomo de la cela servo"
+    },
+    "hint": {
+      "name": "Agordita WOL-serva nomo."
+    },
+    "change": {
+      "name": "Cela servo"
+    },
+    "review": {
+      "title": "Sendi la vekan pakon?",
+      "body": "Konfirmita, la magia pako iras al la interfaco de la cela aparato."
+    },
+    "result": {
+      "applied": "La veka pako estis sendita.",
+      "unknownAcked": "La nekonata rezulto estis konfirmita."
+    },
+    "reason": {
+      "platform_unsupported": "\\u0108i tiu platformo ne povas sendi vekojn.",
+      "network_policy_blocked": "Retpolitiko blokas vekojn.",
+      "interface_unavailable": "Neniu interfaco disponeblas.",
+      "interface_limit": "Tro da interfacoj.",
+      "no_suitable_interface": "Neniu ta\\u016dga interfaco."
+    },
+    "error": {
+      "owner_required": "Sendado bezonas administranton.",
+      "network_blocked": "Retpolitiko blokas vekojn.",
+      "platform": "\\u0108i tiu platformo ne povas sendi vekojn.",
+      "interface_unavailable": "Neniu interfaco disponeblas.",
+      "frontier_conflict": "Nekonfirmita rezulto ekzistas; konfirmu \\u011din unue.",
+      "ack_required": "Nekonfirmita rezulto ekzistas; konfirmu \\u011din unue.",
+      "interface_changed": "La interfacoj \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu.",
+      "receipt_invalid": "La ricevilo ne validas.",
+      "name_invalid": "La nomo komenci\\u011das per litero a\\u016d cifero kaj estas maksimume 48 signoj."
+    }
   }
 }

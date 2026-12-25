@@ -39,5 +39,60 @@
       "recovery": "Docker needs recovery; try again later.",
       "outcome_unknown": "The outcome is unknown; refresh and check the real state."
     }
+  },
+  "wol": {
+    "title": "Wake-on-LAN",
+    "description": "Send a magic packet through this machine's interfaces to wake a device on the LAN.",
+    "readonly": "You can only look; sending takes an administrator.",
+    "interfaces": {
+      "title": "Available interfaces"
+    },
+    "column": {
+      "name": "Interface",
+      "address": "Address",
+      "caps": "Capabilities"
+    },
+    "caps": {
+      "unicast": "Unicast",
+      "broadcast": "Broadcast"
+    },
+    "send": {
+      "title": "Send a wake-up"
+    },
+    "field": {
+      "name": "The target service's name"
+    },
+    "hint": {
+      "name": "A configured WOL service name."
+    },
+    "change": {
+      "name": "Target service"
+    },
+    "review": {
+      "title": "Send the wake-up packet?",
+      "body": "Once confirmed the magic packet goes to the target device's interface."
+    },
+    "result": {
+      "applied": "The wake-up packet was sent.",
+      "unknownAcked": "The unknown result was acknowledged."
+    },
+    "reason": {
+      "platform_unsupported": "This platform cannot send wake-ups.",
+      "network_policy_blocked": "A network policy blocks wake-ups.",
+      "interface_unavailable": "No interface is available.",
+      "interface_limit": "Too many interfaces.",
+      "no_suitable_interface": "No suitable interface."
+    },
+    "error": {
+      "owner_required": "Sending takes an administrator.",
+      "network_blocked": "A network policy blocks wake-ups.",
+      "platform": "This platform cannot send wake-ups.",
+      "interface_unavailable": "No interface is available.",
+      "frontier_conflict": "An unacknowledged result exists; acknowledge it first.",
+      "ack_required": "An unacknowledged result exists; acknowledge it first.",
+      "interface_changed": "The interfaces changed; refresh and try again.",
+      "receipt_invalid": "The receipt is invalid.",
+      "name_invalid": "The name starts with a letter or digit and is at most 48 characters."
+    }
   }
 }

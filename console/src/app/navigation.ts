@@ -62,7 +62,7 @@ export const navigation: NavGroup[] = [
     entries: [
       { key: "docker", icon: "blocks", to: { name: "docker" } },
       { key: "terminal", icon: "terminal" },
-      { key: "wol", icon: "power" },
+      { key: "wol", icon: "power", to: { name: "wol" } },
       { key: "dlna", icon: "monitorSmartphone" },
     ],
   },

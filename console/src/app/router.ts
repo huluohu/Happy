@@ -146,6 +146,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "devices.docker.title" },
       },
       {
+        path: "devices/wol",
+        name: "wol",
+        component: () => import("../features/devices/WolPage.vue"),
+        meta: { title: "devices.wol.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

@@ -39,5 +39,60 @@
       "recovery": "Docker 需要恢复；请稍后重试。",
       "outcome_unknown": "结果未知：请刷新后确认实际状态。"
     }
+  },
+  "wol": {
+    "title": "网络唤醒",
+    "description": "通过本机网卡发送魔术包，唤醒局域网里的设备。",
+    "readonly": "你只能查看；发送需要管理员。",
+    "interfaces": {
+      "title": "可用网卡"
+    },
+    "column": {
+      "name": "网卡",
+      "address": "地址",
+      "caps": "能力"
+    },
+    "caps": {
+      "unicast": "单播",
+      "broadcast": "广播"
+    },
+    "send": {
+      "title": "发送唤醒"
+    },
+    "field": {
+      "name": "目标服务的名称"
+    },
+    "hint": {
+      "name": "已配置的 WOL 服务名。"
+    },
+    "change": {
+      "name": "目标服务"
+    },
+    "review": {
+      "title": "发送唤醒包？",
+      "body": "确认后向目标设备的网卡发送魔术包。"
+    },
+    "result": {
+      "applied": "唤醒包已发送。",
+      "unknownAcked": "结果未知已确认。"
+    },
+    "reason": {
+      "platform_unsupported": "此平台不支持网络唤醒。",
+      "network_policy_blocked": "网络策略阻止了网络唤醒。",
+      "interface_unavailable": "没有可用的网卡。",
+      "interface_limit": "网卡数量超出限制。",
+      "no_suitable_interface": "没有合适的网卡。"
+    },
+    "error": {
+      "owner_required": "发送唤醒需要管理员。",
+      "network_blocked": "网络策略阻止了网络唤醒。",
+      "platform": "此平台不支持网络唤醒。",
+      "interface_unavailable": "没有可用的网卡。",
+      "frontier_conflict": "有未确认的结果；先确认后再发。",
+      "ack_required": "有未确认的结果；先确认后再发。",
+      "interface_changed": "网卡已变化；请刷新后重试。",
+      "receipt_invalid": "回执无效。",
+      "name_invalid": "名称须以字母或数字开头，最长 48 个字符。"
+    }
   }
 }

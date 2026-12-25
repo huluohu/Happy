@@ -39,5 +39,60 @@
       "recovery": "Docker 須復；稍後試之。",
       "outcome_unknown": "果未知：復閱其況。"
     }
+  },
+  "wol": {
+    "title": "網喚",
+    "description": "以本機之網卡發魔術之包，喚區網之器。",
+    "readonly": "惟得觀之；發之須管理之員。",
+    "interfaces": {
+      "title": "可用之卡"
+    },
+    "column": {
+      "name": "卡",
+      "address": "址",
+      "caps": "能"
+    },
+    "caps": {
+      "unicast": "單播",
+      "broadcast": "廣播"
+    },
+    "send": {
+      "title": "發喚"
+    },
+    "field": {
+      "name": "標的服務之名"
+    },
+    "hint": {
+      "name": "已設之 WOL 服務名。"
+    },
+    "change": {
+      "name": "標的"
+    },
+    "review": {
+      "title": "發喚包乎？",
+      "body": "認後向標的之卡發之。"
+    },
+    "result": {
+      "applied": "喚包已發。",
+      "unknownAcked": "未知之果已認。"
+    },
+    "reason": {
+      "platform_unsupported": "此器不佐。",
+      "network_policy_blocked": "網策阻之。",
+      "interface_unavailable": "無可用之卡。",
+      "interface_limit": "卡數逾限。",
+      "no_suitable_interface": "無合適之卡。"
+    },
+    "error": {
+      "owner_required": "發之須管理之員。",
+      "network_blocked": "網策阻之。",
+      "platform": "此器不佐。",
+      "interface_unavailable": "無可用之卡。",
+      "frontier_conflict": "有未認之果；先認後發。",
+      "ack_required": "有未認之果；先認後發。",
+      "interface_changed": "卡已變；復試之。",
+      "receipt_invalid": "回執無效。",
+      "name_invalid": "名當以字母或數字為首，至長四十八字。"
+    }
   }
 }

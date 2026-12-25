@@ -39,5 +39,60 @@
       "recovery": "Docker demande une récupération ; réessayez plus tard.",
       "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
     }
+  },
+  "wol": {
+    "title": "Wake-on-LAN",
+    "description": "Envoyer un paquet magique par les interfaces de cette machine pour réveiller un appareil du réseau local.",
+    "readonly": "Vous ne pouvez que consulter ; l'envoi demande un administrateur.",
+    "interfaces": {
+      "title": "Interfaces disponibles"
+    },
+    "column": {
+      "name": "Interface",
+      "address": "Adresse",
+      "caps": "Capacités"
+    },
+    "caps": {
+      "unicast": "Unicast",
+      "broadcast": "Broadcast"
+    },
+    "send": {
+      "title": "Envoyer un réveil"
+    },
+    "field": {
+      "name": "Le nom du service cible"
+    },
+    "hint": {
+      "name": "Un nom de service WOL configuré."
+    },
+    "change": {
+      "name": "Service cible"
+    },
+    "review": {
+      "title": "Envoyer le paquet de réveil ?",
+      "body": "Confirmé, le paquet magique part vers l'interface de l'appareil cible."
+    },
+    "result": {
+      "applied": "Le paquet de réveil a été envoyé.",
+      "unknownAcked": "Le résultat inconnu a été confirmé."
+    },
+    "reason": {
+      "platform_unsupported": "Cette plateforme ne sait pas envoyer de réveils.",
+      "network_policy_blocked": "Une politique réseau bloque les réveils.",
+      "interface_unavailable": "Aucune interface disponible.",
+      "interface_limit": "Trop d'interfaces.",
+      "no_suitable_interface": "Aucune interface convenable."
+    },
+    "error": {
+      "owner_required": "L'envoi demande un administrateur.",
+      "network_blocked": "Une politique réseau bloque les réveils.",
+      "platform": "Cette plateforme ne sait pas envoyer de réveils.",
+      "interface_unavailable": "Aucune interface disponible.",
+      "frontier_conflict": "Un résultat non confirmé existe ; confirmez-le d'abord.",
+      "ack_required": "Un résultat non confirmé existe ; confirmez-le d'abord.",
+      "interface_changed": "Les interfaces ont changé ; rafraîchissez et réessayez.",
+      "receipt_invalid": "Le reçu est invalide.",
+      "name_invalid": "Le nom commence par une lettre ou un chiffre et fait au plus 48 caractères."
+    }
   }
 }

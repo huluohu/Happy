@@ -39,5 +39,60 @@
       "recovery": "Docker 需要恢復；請稍後重試。",
       "outcome_unknown": "結果未知：請重新整理後確認實際狀態。"
     }
+  },
+  "wol": {
+    "title": "網路喚醒",
+    "description": "透過本機網卡發送魔術包，喚醒區網裡的設備。",
+    "readonly": "你只能查看；發送需要管理員。",
+    "interfaces": {
+      "title": "可用網卡"
+    },
+    "column": {
+      "name": "網卡",
+      "address": "位址",
+      "caps": "能力"
+    },
+    "caps": {
+      "unicast": "單播",
+      "broadcast": "廣播"
+    },
+    "send": {
+      "title": "發送喚醒"
+    },
+    "field": {
+      "name": "目標服務的名稱"
+    },
+    "hint": {
+      "name": "已配置的 WOL 服務名。"
+    },
+    "change": {
+      "name": "目標服務"
+    },
+    "review": {
+      "title": "發送喚醒包？",
+      "body": "確認後向目標設備的網卡發送魔術包。"
+    },
+    "result": {
+      "applied": "喚醒包已發送。",
+      "unknownAcked": "結果未知已確認。"
+    },
+    "reason": {
+      "platform_unsupported": "此平台不支援網路喚醒。",
+      "network_policy_blocked": "網路策略阻止了網路喚醒。",
+      "interface_unavailable": "沒有可用的網卡。",
+      "interface_limit": "網卡數量超出限制。",
+      "no_suitable_interface": "沒有合適的網卡。"
+    },
+    "error": {
+      "owner_required": "發送喚醒需要管理員。",
+      "network_blocked": "網路策略阻止了網路喚醒。",
+      "platform": "此平台不支援網路喚醒。",
+      "interface_unavailable": "沒有可用的網卡。",
+      "frontier_conflict": "有未確認的結果；先確認後再發。",
+      "ack_required": "有未確認的結果；先確認後再發。",
+      "interface_changed": "網卡已變化；請重新整理後重試。",
+      "receipt_invalid": "回執無效。",
+      "name_invalid": "名稱須以字母或數字開頭，最長 48 個字元。"
+    }
   }
 }

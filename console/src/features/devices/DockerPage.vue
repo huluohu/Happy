@@ -36,7 +36,9 @@ const statusQuery = useQuery({
   retry: false,
   enabled: writable,
 });
-const status = computed(() => statusQuery.data.value as DockerStatus | undefined);
+const status = computed(
+  () => statusQuery.data.value as DockerStatus | undefined,
+);
 const statusError = computed(() => statusQuery.error.value);
 
 async function refresh(): Promise<void> {
@@ -46,11 +48,11 @@ async function refresh(): Promise<void> {
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
 const busy = ref(false);
 
-const targets = computed<DockerTarget[]>(() => status.value?.descriptor?.targets ?? []);
-const target = ref("");
-const targetName = computed(() =>
-  target.value || targets.value[0]?.Name || "",
+const targets = computed<DockerTarget[]>(
+  () => status.value?.descriptor?.targets ?? [],
 );
+const target = ref("");
+const targetName = computed(() => target.value || targets.value[0]?.Name || "");
 
 const running = computed(() => {
   const receipts = status.value?.receipts ?? [];
@@ -88,7 +90,11 @@ async function ask(operation: "docker.start" | "docker.stop"): Promise<void> {
       operation,
       changes: [
         { field: "target", before: "", after: plan.target },
-        { field: "action", before: "", after: operation.replace("docker.", "") },
+        {
+          field: "action",
+          before: "",
+          after: operation.replace("docker.", ""),
+        },
       ],
     };
   } catch (e) {
@@ -133,21 +139,30 @@ function dismissReview(): void {
   <AppAlert v-if="statusError && writable" tone="error">
     {{ t(dockerProblem(statusError)) }}
   </AppAlert>
-  <p v-else-if="statusQuery.isPending.value && writable" role="status" class="text-sm text-muted">
+  <p
+    v-else-if="statusQuery.isPending.value && writable"
+    role="status"
+    class="text-sm text-muted"
+  >
     {{ t("common.loading") }}
   </p>
 
   <template v-else-if="writable && status">
     <AppAlert v-if="notice" :tone="notice.tone">{{ notice.text }}</AppAlert>
 
-    <AppAlert v-if="status.blocked || status.runtime === 'restart_locked'" tone="notice">
+    <AppAlert
+      v-if="status.blocked || status.runtime === 'restart_locked'"
+      tone="notice"
+    >
       {{ t("devices.docker.blocked") }}
     </AppAlert>
 
     <AppCard :title="t('devices.docker.target.title')">
       <template v-if="targets.length" #badge>
         <AppStatus :tone="running ? 'ok' : 'muted'">
-          {{ running ? t("devices.docker.running") : t("devices.docker.stopped") }}
+          {{
+            running ? t("devices.docker.running") : t("devices.docker.stopped")
+          }}
         </AppStatus>
       </template>
       <div v-if="targets.length" class="grid gap-4 px-5 py-4">
@@ -193,7 +208,13 @@ function dismissReview(): void {
         >
           <span>{{ entry.target }}</span>
           <AppStatus
-            :tone="entry.job.status === 'succeeded' ? 'ok' : entry.job.status === 'failed' ? 'bad' : 'muted'"
+            :tone="
+              entry.job.status === 'succeeded'
+                ? 'ok'
+                : entry.job.status === 'failed'
+                  ? 'bad'
+                  : 'muted'
+            "
           >
             {{ t(`devices.docker.job.${entry.job.status}`, entry.job.status) }}
           </AppStatus>
@@ -214,5 +235,7 @@ function dismissReview(): void {
       @apply="applyReview"
     />
   </template>
-  <p v-else class="text-[13px] text-muted">{{ t("devices.docker.readonly") }}</p>
+  <p v-else class="text-[13px] text-muted">
+    {{ t("devices.docker.readonly") }}
+  </p>
 </template>
