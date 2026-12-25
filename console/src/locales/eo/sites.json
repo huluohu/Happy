@@ -5,7 +5,7 @@
     "add": "Enportigi ateston",
     "readonly": "Vi nur povas rigardi; enportigo bezonas administranton.",
     "empty": "Ankoraŭ ne publikaj atestoj.",
-    "restoreNote": "Restaŭroj okazas en la malnova konsolo",
+    "restoreNote": "La historio restaŭras ĉi tie.",
     "column": {
       "name": "Nomo",
       "sha": "Fingropremo",

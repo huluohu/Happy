@@ -5,7 +5,7 @@
     "add": "匯入憑證",
     "readonly": "你只能查看憑證；匯入需要管理員。",
     "empty": "還沒有公開憑證。",
-    "restoreNote": "恢復在舊版控制台進行",
+    "restoreNote": "歷史版本在本頁恢復。",
     "column": {
       "name": "名稱",
       "sha": "指紋",

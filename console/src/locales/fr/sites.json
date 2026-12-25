@@ -5,7 +5,7 @@
     "add": "Importer un certificat",
     "readonly": "Vous ne pouvez que consulter ; l'import demande un administrateur.",
     "empty": "Pas encore de certificat public.",
-    "restoreNote": "Les restaurations se font dans l'ancienne console",
+    "restoreNote": "L'historique se restaure ici.",
     "column": {
       "name": "Nom",
       "sha": "Empreinte",

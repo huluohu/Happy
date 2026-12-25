@@ -5,7 +5,7 @@
     "add": "Import certificate",
     "readonly": "You can only look; importing takes an administrator.",
     "empty": "No public certificates yet.",
-    "restoreNote": "Restores happen in the legacy console",
+    "restoreNote": "History restores here.",
     "column": {
       "name": "Name",
       "sha": "Fingerprint",

@@ -5,7 +5,7 @@
     "add": "納證",
     "readonly": "惟得觀之；納之須管理之員。",
     "empty": "未有公開之證。",
-    "restoreNote": "復之於舊版之臺",
+    "restoreNote": "舊本於此頁復之。",
     "column": {
       "name": "名",
       "sha": "紋",

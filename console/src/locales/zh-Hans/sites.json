@@ -5,7 +5,7 @@
     "add": "导入证书",
     "readonly": "你只能查看证书；导入需要管理员。",
     "empty": "还没有公开证书。",
-    "restoreNote": "恢复在旧版控制台进行",
+    "restoreNote": "历史版本在本页恢复。",
     "column": {
       "name": "名称",
       "sha": "指纹",

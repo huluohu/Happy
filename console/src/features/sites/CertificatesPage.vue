@@ -337,6 +337,7 @@ const reviewLabels = computed<Record<string, string>>(() => ({
   name: t("sites.certificates.review.name"),
   sha: t("sites.certificates.review.sha"),
   enabled: t("sites.certificates.review.enabled"),
+  version: t("sites.certificates.change.version"),
 }));
 const reviewValues = computed<Record<string, string>>(() => ({
   on: t("sites.certificates.change.on"),
