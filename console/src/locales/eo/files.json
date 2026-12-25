@@ -397,5 +397,45 @@
       "not_running": "La laboro ne kuras.",
       "unavailable": "rclone nuntempe nedisponeblas."
     }
+  },
+  "davsource": {
+    "title": "Ekstera fonto",
+    "notEnabled": "La instanco startis sen fonta registrado; startu ĝin per files-dav-register-ui por konekti ĉi tie.",
+    "configured": "Konektita",
+    "unconfigured": "Ne konektita",
+    "privateLan": "Nur privata LAN",
+    "ca": "Atestila fingrospuro",
+    "active": "Uzata",
+    "activate": "Transiri al tiu fonto",
+    "forget": "Forigi",
+    "add": "Konekti fonton",
+    "addTitle": "Konekti eksteran WebDAV-fonton",
+    "explain": "Alportu eksteran WebDAV-kolekton en la dosierujan bibliotekon: dosieroj povas veni de via propra nubo aŭ servilo.",
+    "field": {
+      "collection": "URL de la kolekto",
+      "ca": "CA-atestilo",
+      "privateLan": "Nur privata LAN",
+      "privateIP": "Fiksita privata adreso"
+    },
+    "hint": {
+      "collection": "La HTTPS-URL de la WebDAV-kolekto, ekz. https://dav.example.com/dav.",
+      "ca": "Algluu la PEM de la CA kiu subskribis la kolekton; la instanco fidas nur ĝin.",
+      "privateIP": "Se la kolekto atingeblas nur en la privata LAN, fiksitu ties internan adreson."
+    },
+    "reviewTitle": "Konekti tiun fonton?",
+    "reviewBody": "La instanco unue atingas ĝin kaj kontrolas la atestilon; efiko per ricevilo.",
+    "error": {
+      "not_enabled": "La instanco havas fontan registradon malŝaltita.",
+      "already_registered": "Fonto jam konektas; forigu ĝin antaŭ ol aldoni alian.",
+      "input": "La URL de la kolekto aŭ la atestilo ne akcepteblas.",
+      "ca": "Unue algluu la PEM de la CA-atestilo.",
+      "stale": "La registro malaktualiĝis aŭ ŝanĝiĝis aliloke; reprovu.",
+      "unavailable": "La ekstera fonto ne disponeblas nun.",
+      "access": "La kolekto rifuzis la aliron de la instanco.",
+      "forbidden": "Fonta administrado bezonas administranton."
+    },
+    "result": {
+      "applied": "Aplikita."
+    }
   }
 }

@@ -397,5 +397,45 @@
       "not_running": "Le travail ne tourne pas.",
       "unavailable": "rclone est indisponible pour l'instant."
     }
+  },
+  "davsource": {
+    "title": "Source externe",
+    "notEnabled": "L'instance a été lancée sans enregistrement de source ; lancez-la avec files-dav-register-ui pour connecter ici.",
+    "configured": "Connectée",
+    "unconfigured": "Non connectée",
+    "privateLan": "LAN privé uniquement",
+    "ca": "Empreinte du certificat",
+    "active": "En service",
+    "activate": "Basculer sur cette source",
+    "forget": "Retirer",
+    "add": "Connecter une source",
+    "addTitle": "Connecter une source WebDAV externe",
+    "explain": "Apportez une collection WebDAV externe dans la bibliothèque : les fichiers peuvent venir de votre propre cloud ou serveur.",
+    "field": {
+      "collection": "URL de la collection",
+      "ca": "Certificat CA",
+      "privateLan": "LAN privé uniquement",
+      "privateIP": "Adresse privée épinglée"
+    },
+    "hint": {
+      "collection": "L'URL HTTPS de la collection WebDAV, p. ex. https://dav.example.com/dav.",
+      "ca": "Collez le PEM du CA qui a signé le certificat de la collection ; l'instance ne lui fait confiance qu'à lui.",
+      "privateIP": "Si la collection n'est joignable que sur le LAN privé, épinglez son adresse interne fixe."
+    },
+    "reviewTitle": "Connecter cette source ?",
+    "reviewBody": "L'instance la rejoint d'abord et vérifie le certificat ; effet par reçu.",
+    "error": {
+      "not_enabled": "L'instance a l'enregistrement de source désactivé.",
+      "already_registered": "Une source est déjà connectée ; retirez-la avant d'en ajouter une autre.",
+      "input": "L'URL de la collection ou le certificat ne peut être accepté.",
+      "ca": "Collez d'abord le PEM du certificat CA.",
+      "stale": "L'enregistrement a expiré ou a changé ailleurs ; réessayez.",
+      "unavailable": "La source externe est indisponible pour le moment.",
+      "access": "La collection a refusé l'accès de l'instance.",
+      "forbidden": "La gestion des sources exige un administrateur."
+    },
+    "result": {
+      "applied": "Appliqué."
+    }
   }
 }

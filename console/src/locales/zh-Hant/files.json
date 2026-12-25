@@ -397,5 +397,45 @@
       "not_running": "作業沒有在跑。",
       "unavailable": "rclone 暫時不可用。"
     }
+  },
+  "davsource": {
+    "title": "外部源",
+    "notEnabled": "本機啟動時未開啟外部源註冊；用 files-dav-register-ui 啟動後可在這裡接入。",
+    "configured": "已接入",
+    "unconfigured": "未接入",
+    "privateLan": "私網可達",
+    "ca": "憑證指紋",
+    "active": "使用中",
+    "activate": "切換到此源",
+    "forget": "移除",
+    "add": "接入外部源",
+    "addTitle": "接入外部 WebDAV 源",
+    "explain": "把一個外部 WebDAV 目錄接入為資料夾庫的來源：檔案可以來你自己的雲端硬碟或伺服器。",
+    "field": {
+      "collection": "目錄位址",
+      "ca": "CA 憑證",
+      "privateLan": "僅私網存取",
+      "privateIP": "固定私網位址"
+    },
+    "hint": {
+      "collection": "HTTPS 的 WebDAV 目錄位址，例如 https://dav.example.com/dav。",
+      "ca": "貼上簽署該目錄憑證的 CA 憑證 PEM；實例只信任它。",
+      "privateIP": "目錄只在私網可達時，填它固定的內網位址。"
+    },
+    "reviewTitle": "接入這個源？",
+    "reviewBody": "實例會先存取該目錄核驗憑證；確認後按收據生效。",
+    "error": {
+      "not_enabled": "本機未開啟外部源註冊。",
+      "already_registered": "已有一個外部源；先移除再接入新的。",
+      "input": "目錄位址或憑證無法接受。",
+      "ca": "請貼上 CA 憑證 PEM。",
+      "stale": "登記已過期或已被他人改動，請重試。",
+      "unavailable": "外部源暫時不可用。",
+      "access": "該目錄拒絕了實例的存取。",
+      "forbidden": "外部源管理需要管理員。"
+    },
+    "result": {
+      "applied": "已應用。"
+    }
   }
 }

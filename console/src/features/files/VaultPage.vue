@@ -16,6 +16,7 @@ import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import FoldersSection from "./folders/FoldersSection.vue";
+import DavSourceSection from "./davsource/DavSourceSection.vue";
 import {
   cancelPlan,
   cancelStage,
@@ -550,6 +551,8 @@ async function download(item: VaultItem): Promise<void> {
 
     <!-- the enrolled folder library: real directories on disk -->
     <FoldersSection />
+
+    <DavSourceSection />
 
     <!-- upload: bytes staged before a review opens -->
     <AppDialog

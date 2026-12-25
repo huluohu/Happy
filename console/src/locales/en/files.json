@@ -397,5 +397,45 @@
       "not_running": "The job is not running.",
       "unavailable": "rclone is unavailable right now."
     }
+  },
+  "davsource": {
+    "title": "External source",
+    "notEnabled": "The instance was started without source registration; start it with files-dav-register-ui to connect here.",
+    "configured": "Connected",
+    "unconfigured": "Not connected",
+    "privateLan": "Private LAN only",
+    "ca": "Certificate fingerprint",
+    "active": "In use",
+    "activate": "Switch to this source",
+    "forget": "Remove",
+    "add": "Connect a source",
+    "addTitle": "Connect an external WebDAV source",
+    "explain": "Bring an external WebDAV collection into the folder library: files can come from your own cloud drive or server.",
+    "field": {
+      "collection": "Collection URL",
+      "ca": "CA certificate",
+      "privateLan": "Private LAN only",
+      "privateIP": "Pinned private address"
+    },
+    "hint": {
+      "collection": "The HTTPS WebDAV collection URL, e.g. https://dav.example.com/dav.",
+      "ca": "Paste the PEM of the CA that signed the collection's certificate; the instance trusts only it.",
+      "privateIP": "If the collection is reachable on the private LAN only, pin its fixed internal address."
+    },
+    "reviewTitle": "Connect this source?",
+    "reviewBody": "The instance reaches out and verifies the certificate first; it takes effect by receipt.",
+    "error": {
+      "not_enabled": "The instance has source registration off.",
+      "already_registered": "A source is already connected; remove it before adding another.",
+      "input": "The collection URL or certificate cannot be accepted.",
+      "ca": "Paste the CA certificate PEM first.",
+      "stale": "The registration went stale or changed elsewhere; try again.",
+      "unavailable": "The external source is unavailable right now.",
+      "access": "The collection denied the instance's access.",
+      "forbidden": "Source management needs an administrator."
+    },
+    "result": {
+      "applied": "Applied."
+    }
   }
 }

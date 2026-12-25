@@ -397,5 +397,45 @@
       "not_running": "作业没有在跑。",
       "unavailable": "rclone 暂时不可用。"
     }
+  },
+  "davsource": {
+    "title": "外部源",
+    "notEnabled": "本机启动时未开启外部源注册；用 files-dav-register-ui 启动后可在这里接入。",
+    "configured": "已接入",
+    "unconfigured": "未接入",
+    "privateLan": "私网可达",
+    "ca": "证书指纹",
+    "active": "使用中",
+    "activate": "切换到此源",
+    "forget": "移除",
+    "add": "接入外部源",
+    "addTitle": "接入外部 WebDAV 源",
+    "explain": "把一个外部 WebDAV 目录接入为文件夹库的来源：文件可以来自你自己的网盘或服务器。",
+    "field": {
+      "collection": "目录地址",
+      "ca": "CA 证书",
+      "privateLan": "仅私网访问",
+      "privateIP": "固定私网地址"
+    },
+    "hint": {
+      "collection": "HTTPS 的 WebDAV 目录地址，例如 https://dav.example.com/dav。",
+      "ca": "粘贴签署该目录证书的 CA 证书 PEM；实例只信任它。",
+      "privateIP": "目录只在私网可达时，填它固定的内网地址。"
+    },
+    "reviewTitle": "接入这个源？",
+    "reviewBody": "实例会先访问该目录核验证书；确认后按收据生效。",
+    "error": {
+      "not_enabled": "本机未开启外部源注册。",
+      "already_registered": "已有一个外部源；先移除再接入新的。",
+      "input": "目录地址或证书无法接受。",
+      "ca": "请粘贴 CA 证书 PEM。",
+      "stale": "登记已过期或已被他人改动，请重试。",
+      "unavailable": "外部源暂时不可用。",
+      "access": "该目录拒绝了实例的访问。",
+      "forbidden": "外部源管理需要管理员。"
+    },
+    "result": {
+      "applied": "已应用。"
+    }
   }
 }

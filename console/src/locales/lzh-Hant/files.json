@@ -397,5 +397,45 @@
       "not_running": "業未行。",
       "unavailable": "rclone 暫不可得。"
     }
+  },
+  "davsource": {
+    "title": "外源",
+    "notEnabled": "機啟時未開外源之註；以 files-dav-register-ui 啟者可於此接入。",
+    "configured": "已接",
+    "unconfigured": "未接",
+    "privateLan": "唯私網可至",
+    "ca": "證之指",
+    "active": "用中",
+    "activate": "易用此源",
+    "forget": "去之",
+    "add": "接外源",
+    "addTitle": "接外部 WebDAV 之源",
+    "explain": "接外部 WebDAV 之庫為文件夾庫之源；文件可出於自家雲盤或服。",
+    "field": {
+      "collection": "庫之址",
+      "ca": "CA 之證",
+      "privateLan": "唯私網之訪",
+      "privateIP": "定其內網之址"
+    },
+    "hint": {
+      "collection": "HTTPS 之 WebDAV 庫址，例如 https://dav.example.com/dav。",
+      "ca": "貼簽其證之 CA 證 PEM；機唯信之。",
+      "privateIP": "庫唯私網可至者，書其定於內網之址。"
+    },
+    "reviewTitle": "接此源乎？",
+    "reviewBody": "機先訪其庫驗其證；認後依收據而行。",
+    "error": {
+      "not_enabled": "機未開外源之註。",
+      "already_registered": "既有外源；先去之再接新者。",
+      "input": "庫址或證不可受。",
+      "ca": "貼 CA 證 PEM。",
+      "stale": "註已過期或已為他人改，請重試。",
+      "unavailable": "外源暫不可得。",
+      "access": "其庫拒機之訪。",
+      "forbidden": "外源之管須管理之員。"
+    },
+    "result": {
+      "applied": "已行。"
+    }
   }
 }
