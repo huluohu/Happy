@@ -170,7 +170,7 @@ func newSavedSMBWireOwner(t *testing.T) *savedSMBWireOwner {
 	}
 	var status struct {
 		Listening, DedicatedAccountTransports, SavedDedicatedLoopback, EncryptionRequired bool
-		Address                                                                       string
+		Address                                                                           string
 	}
 	if raw := w.verify(http.MethodGet, "/api/smb-local/status", "", 200); json.Unmarshal(raw, &status) != nil ||
 		!status.Listening || !status.DedicatedAccountTransports || !status.SavedDedicatedLoopback ||
