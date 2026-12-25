@@ -1,11 +1,11 @@
 {
   "schedules": {
     "title": "Rclone",
-    "description": "Copy the vault's files to a configured remote with rclone.",
+    "description": "Kontrolas la staton de servo laŭ plano; ŝaltita plano eksvalidiĝas en sep tagoj.",
     "readonly": "Vi nur povas rigardi; \\u015dan\\u011doj bezonas administranton.",
     "items": "Taskoj",
     "remove": "Forigi",
-    "legacyNote": "Kreado kaj redakto de taskoj okazas en la malnova konsolo.",
+    "legacyNote": "La plano mem ĉesas kiam ĝi eksvalidiĝas.",
     "column": {
       "name": "Nomo",
       "service": "Servo",
@@ -32,7 +32,8 @@
       "service_missing": "La servo de la tasko ne ekzistas.",
       "not_found": "La tasko malaperis.",
       "not_removable": "\\u0108i tiu tasko ne forigeblas.",
-      "blocked": "La planigilo estas blokita nuntempe."
+      "blocked": "La planigilo estas blokita nuntempe.",
+      "until": "La eksvalidiĝo devas esti estonte kaj en sep tagoj."
     },
     "create": "Nova tasko",
     "edit": "Redakti",
@@ -44,7 +45,8 @@
       "mode": "ReĝimS",
       "everySeconds": "Intervalo (sekundoj)",
       "at": "Daily time",
-      "expression": "Cron esprimo"
+      "expression": "Cron esprimo",
+      "until": "Eksvalidiĝas"
     },
     "change": {
       "name": "Nomo",
@@ -55,6 +57,9 @@
     "review": {
       "title": "Konservi la planitan taskon?",
       "body": "Konfirmita, \\u011di efektivi\\u011das per ricevilo."
+    },
+    "hint": {
+      "until": "La plano ĉesas tiam; maksimume sep tagojn poste."
     }
   },
   "mcp": {

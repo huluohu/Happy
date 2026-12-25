@@ -1,11 +1,11 @@
 {
   "schedules": {
     "title": "Tâches planifiées",
-    "description": "Vérifications de service à temps fixé : la création et l'édition se font dans l'ancienne console ; ici vous regardez et retirez.",
+    "description": "Vérifie l'état d'un service à intervalles ; un plan activé expire sous sept jours.",
     "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
     "items": "Tâches",
     "remove": "Retirer",
-    "legacyNote": "La création et l'édition des tâches se font dans l'ancienne console.",
+    "legacyNote": "Le plan s'arrête de lui-même à l'expiration.",
     "column": {
       "name": "Nom",
       "service": "Service",
@@ -32,7 +32,8 @@
       "service_missing": "Le service de la tâche n'existe pas.",
       "not_found": "La tâche a disparu.",
       "not_removable": "Cette tâche ne peut pas être retirée.",
-      "blocked": "Le planificateur est bloqué pour l'instant."
+      "blocked": "Le planificateur est bloqué pour l'instant.",
+      "until": "L'expiration doit être dans le futur et sous sept jours."
     },
     "create": "Nouvelle tâche",
     "edit": "Modifier",
@@ -44,7 +45,8 @@
       "mode": "Mode",
       "everySeconds": "Intervalle (secondes)",
       "at": "Heure quotidienne",
-      "expression": "Expression cron"
+      "expression": "Expression cron",
+      "until": "Expire le"
     },
     "change": {
       "name": "Nom",
@@ -55,6 +57,9 @@
     "review": {
       "title": "Enregistrer la tâche planifiée ?",
       "body": "Confirmé, elle prend effet par reçu."
+    },
+    "hint": {
+      "until": "Le plan s'arrête à l'expiration ; sept jours au plus."
     }
   },
   "mcp": {

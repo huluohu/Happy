@@ -1,11 +1,11 @@
 {
   "schedules": {
     "title": "計之業",
-    "description": "定時察服之況：立與纂在舊臺，此處觀之、去之。",
+    "description": "定時察服之態；啟之計須七日內滿。",
     "readonly": "惟得觀之；改之須管理之員。",
     "items": "計",
     "remove": "去",
-    "legacyNote": "立與纂在舊版之臺。",
+    "legacyNote": "計滿則自止。",
     "column": {
       "name": "名",
       "service": "服",
@@ -32,7 +32,8 @@
       "service_missing": "所指之服不在。",
       "not_found": "計不在。",
       "not_removable": "此計不可去。",
-      "blocked": "調度暫阻。"
+      "blocked": "調度暫阻。",
+      "until": "止時須在後而不过七日。"
     },
     "create": "新立計",
     "edit": "纂",
@@ -44,7 +45,8 @@
       "mode": "法",
       "everySeconds": "隔秒",
       "at": "日時",
-      "expression": "Cron 式"
+      "expression": "Cron 式",
+      "until": "止之時"
     },
     "change": {
       "name": "名",
@@ -55,6 +57,9 @@
     "review": {
       "title": "存計之業乎？",
       "body": "認後依收據而行。"
+    },
+    "hint": {
+      "until": "時至則計自止；不得逾七日。"
     }
   },
   "mcp": {

@@ -1,11 +1,11 @@
 {
   "schedules": {
     "title": "計劃任務",
-    "description": "定時檢查服務的狀態：新建與編輯在舊版控制台，這裡可以查看與移除。",
+    "description": "定時檢查服務的狀態；啟用的計劃須在七天內到期。",
     "readonly": "你只能查看；改動需要管理員。",
     "items": "計劃",
     "remove": "移除",
-    "legacyNote": "新建與編輯計劃在舊版控制台進行。",
+    "legacyNote": "計劃到期後自動停用。",
     "column": {
       "name": "名稱",
       "service": "服務",
@@ -32,7 +32,8 @@
       "service_missing": "計劃指向的服務不存在。",
       "not_found": "計劃不在了。",
       "not_removable": "這個計劃不能移除。",
-      "blocked": "調度器暫時受阻。"
+      "blocked": "調度器暫時受阻。",
+      "until": "截止時刻須在未來且不晚於七天。"
     },
     "create": "新增計劃",
     "edit": "編輯",
@@ -44,7 +45,8 @@
       "mode": "模式",
       "everySeconds": "間隔秒數",
       "at": "每日時刻",
-      "expression": "Cron 表達式"
+      "expression": "Cron 表達式",
+      "until": "截止時刻"
     },
     "change": {
       "name": "名稱",
@@ -55,6 +57,9 @@
     "review": {
       "title": "儲存計劃任務？",
       "body": "確認後按收據生效。"
+    },
+    "hint": {
+      "until": "到期後計劃自動停用；不得晚於七天。"
     }
   },
   "mcp": {

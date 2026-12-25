@@ -1,11 +1,11 @@
 {
   "schedules": {
     "title": "Schedules",
-    "description": "Timed service checks: creating and editing happen in the legacy console; here you look and remove.",
+    "description": "Checks a service's status on a schedule; an enabled plan expires within seven days.",
     "readonly": "You can only look; changes take an administrator.",
     "items": "Schedules",
     "remove": "Remove",
-    "legacyNote": "Creating and editing schedules happen in the legacy console.",
+    "legacyNote": "A plan stops on its own once it expires.",
     "column": {
       "name": "Name",
       "service": "Service",
@@ -32,7 +32,8 @@
       "service_missing": "The schedule's service does not exist.",
       "not_found": "The schedule is gone.",
       "not_removable": "This schedule cannot be removed.",
-      "blocked": "The scheduler is blocked right now."
+      "blocked": "The scheduler is blocked right now.",
+      "until": "The expiry must lie in the future and within seven days."
     },
     "create": "New schedule",
     "edit": "Edit",
@@ -44,7 +45,8 @@
       "mode": "Mode",
       "everySeconds": "Interval (seconds)",
       "at": "Daily time",
-      "expression": "Cron expression"
+      "expression": "Cron expression",
+      "until": "Expires at"
     },
     "change": {
       "name": "Name",
@@ -55,6 +57,9 @@
     "review": {
       "title": "Save the scheduled task?",
       "body": "Once confirmed it takes effect by receipt."
+    },
+    "hint": {
+      "until": "The plan stops when it expires; at most seven days out."
     }
   },
   "mcp": {

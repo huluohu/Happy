@@ -101,14 +101,30 @@ const editorProblems = computed(() => {
   }
   if (d.mode === "daily" && !/^\d{2}:\d{2}$/.test(d.at)) found.push("at");
   if (d.mode === "cron" && !d.expression) found.push("expression");
+  const until = new Date(d.until);
+  if (Number.isNaN(until.getTime())) {
+    found.push("until");
+  } else if (
+    until.getTime() <= Date.now() ||
+    until.getTime() > Date.now() + 7 * 86400000
+  ) {
+    found.push("until");
+  }
   return found;
 });
+
+const untilLocal = (value: string): string => {
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
+};
 
 function openCreate(): void {
   editor.value = {
     name: "", service: "", enabled: true, mode: "interval",
     zone: "Asia/Shanghai", everySeconds: "300", at: "09:00",
-    expression: "", until: "",
+    expression: "", until: untilLocal(new Date(Date.now() + 86400000).toISOString()),
   };
   editorOriginal.value = null;
   editorRevision.value = 0;
@@ -127,7 +143,7 @@ function openEdit(item: ScheduleItem): void {
     everySeconds: item.spec.timing.everySeconds !== undefined ? String(item.spec.timing.everySeconds) : "",
     at: item.spec.timing.at ?? "",
     expression: item.spec.timing.expression ?? "",
-    until: item.spec.until,
+    until: untilLocal(item.spec.until),
   };
   editorOriginal.value = item.spec.name;
   editorRevision.value = item.revision;
@@ -163,7 +179,7 @@ async function submitEditor(): Promise<void> {
       spec: {
         name: d.name, type: "service_status", service: d.service,
         enabled: d.enabled, timing: timing as unknown as ScheduleItem["spec"]["timing"],
-        until: d.until,
+        until: new Date(d.until).toISOString(),
       },
     });
     review.value = {
@@ -372,6 +388,21 @@ async function remove(item: ScheduleItem): Promise<void> {
         <AppField v-if="editor.mode === 'cron'" v-slot="{ id }" :label="t('automation.schedules.field.expression')">
           <AppInput :id="id" v-model="editor.expression" name="sched-cron" autocomplete="off" spellcheck="false" class="font-mono" />
         </AppField>
+        <AppField
+          v-slot="{ id }"
+          :label="t('automation.schedules.field.until')"
+          :hint="t('automation.schedules.hint.until')"
+        >
+          <AppInput
+            :id="id"
+            v-model="editor.until"
+            name="sched-until"
+            type="datetime-local"
+            autocomplete="off"
+            class="font-mono"
+          />
+        </AppField>
+        <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
         <AppAlert v-if="editorProblems.length" tone="error">
           {{ editorProblems.map((k) => t('automation.schedules.error.' + k, k)).join(' ') }}
         </AppAlert>
