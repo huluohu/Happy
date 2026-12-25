@@ -123,7 +123,8 @@
       "not_found": "文件夹不在库里。",
       "conflict": "同名项已存在，或版本已变化。",
       "tls_required": "文件夹库只在 HTTPS 下开放。",
-      "name_invalid": "名称不能包含这些字符，最长 128 个字符。"
+      "name_invalid": "名称不能包含这些字符，最长 128 个字符。",
+      "unavailable": "文件夹库的挂载只在 Linux 上实现；本机（macOS）看不到登记的文件夹。"
     }
   },
   "webdav": {

@@ -123,7 +123,8 @@
       "not_found": "The folder is not in the library.",
       "conflict": "An entry by that name exists, or the version moved on.",
       "tls_required": "The folder library opens only over HTTPS.",
-      "name_invalid": "The name carries none of the forbidden characters and is at most 128 characters."
+      "name_invalid": "The name carries none of the forbidden characters and is at most 128 characters.",
+      "unavailable": "The folder library's mount is implemented on Linux only; enrolled folders are not visible on this machine (macOS)."
     }
   },
   "webdav": {

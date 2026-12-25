@@ -237,7 +237,7 @@ export function foldersProblem(error: unknown): string {
     case "files_storage_unavailable":
     case "files_storage_read_only":
     case "files_storage_uncertain":
-      return "files.vault.error.unavailable";
+      return "files.folders.error.unavailable";
     case "tls_required":
       return "files.folders.error.tls_required";
   }

@@ -123,7 +123,8 @@
       "not_found": "La dosierujo ne estas en la biblioteko.",
       "conflict": "Eniro kun tiu nomo ekzistas, aŭ la versio avancis.",
       "tls_required": "La biblioteko malfermiĝas nur per HTTPS.",
-      "name_invalid": "La nomo portas neniun el la malpermesataj signoj kaj estas maksimume 128 signoj."
+      "name_invalid": "La nomo portas neniun el la malpermesataj signoj kaj estas maksimume 128 signoj.",
+      "unavailable": "La monto de la dosieruja biblioteko ekzistas nur sur Linukso; enlistigitaj dosierujoj ne videblas sur ĉi tiu maŝino (macOS)."
     }
   },
   "webdav": {

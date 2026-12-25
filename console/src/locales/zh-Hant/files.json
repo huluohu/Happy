@@ -123,7 +123,8 @@
       "not_found": "資料夾不在庫裡。",
       "conflict": "同名項已存在，或版本已變化。",
       "tls_required": "資料夾庫只在 HTTPS 下開放。",
-      "name_invalid": "名稱不能包含這些字元，最長 128 個字元。"
+      "name_invalid": "名稱不能包含這些字元，最長 128 個字元。",
+      "unavailable": "資料夾庫的掛載只在 Linux 上實現；本機（macOS）看不到登記的資料夾。"
     }
   },
   "webdav": {

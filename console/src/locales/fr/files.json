@@ -123,7 +123,8 @@
       "not_found": "Le dossier n'est pas dans la bibliothèque.",
       "conflict": "Une entrée de ce nom existe, ou la version a avancé.",
       "tls_required": "La bibliothèque s'ouvre uniquement en HTTPS.",
-      "name_invalid": "Le nom ne porte aucun des caractères interdits et fait au plus 128 caractères."
+      "name_invalid": "Le nom ne porte aucun des caractères interdits et fait au plus 128 caractères.",
+      "unavailable": "Le montage de la bibliothèque de dossiers n'existe que sur Linux ; les dossiers inscrits sont invisibles sur cette machine (macOS)."
     }
   },
   "webdav": {

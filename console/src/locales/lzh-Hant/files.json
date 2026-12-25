@@ -123,7 +123,8 @@
       "not_found": "夾不在庫。",
       "conflict": "同名已在，或版已變。",
       "tls_required": "夾庫惟 HTTPS 開之。",
-      "name_invalid": "名內不得有礙之符，至長百二十八字。"
+      "name_invalid": "名內不得有礙之符，至長百二十八字。",
+      "unavailable": "文件夾庫之掛唯 Linux 有之；本機（macOS）不見所登之庫。"
     }
   },
   "webdav": {
