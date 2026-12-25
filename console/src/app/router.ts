@@ -170,6 +170,18 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "automation.schedules.title" },
       },
       {
+        path: "automation/mcp",
+        name: "mcp",
+        component: () => import("../features/automation/McpPage.vue"),
+        meta: { title: "automation.mcp.title" },
+      },
+      {
+        path: "automation/ai",
+        name: "ai",
+        component: () => import("../features/automation/AiPage.vue"),
+        meta: { title: "automation.ai.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

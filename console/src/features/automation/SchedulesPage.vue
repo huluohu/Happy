@@ -40,9 +40,22 @@ const busy = ref(false);
 
 const columns = computed<Column[]>(() => [
   { key: "name", label: t("automation.schedules.column.name"), truncate: true },
-  { key: "service", label: t("automation.schedules.column.service"), width: "150px", phone: false },
-  { key: "condition", label: t("automation.schedules.column.state"), width: "120px" },
-  { key: "actions", label: t("automation.schedules.column.actions"), width: "100px" },
+  {
+    key: "service",
+    label: t("automation.schedules.column.service"),
+    width: "150px",
+    phone: false,
+  },
+  {
+    key: "condition",
+    label: t("automation.schedules.column.state"),
+    width: "120px",
+  },
+  {
+    key: "actions",
+    label: t("automation.schedules.column.actions"),
+    width: "100px",
+  },
 ]);
 
 const editProblem = ref("");
@@ -52,9 +65,7 @@ async function remove(item: ScheduleItem): Promise<void> {
   busy.value = true;
   editProblem.value = "";
   try {
-    const { removePreview, executeRemoval } = await import(
-      "./schedules/model"
-    );
+    const { removePreview, executeRemoval } = await import("./schedules/model");
     const plan = await removePreview({
       version: state.value?.version ?? 0,
       name: item.spec.name,
@@ -62,7 +73,10 @@ async function remove(item: ScheduleItem): Promise<void> {
       instanceId: item.instanceId ?? null,
     });
     await executeRemoval(plan.id);
-    notice.value = { tone: "notice", text: t("automation.schedules.result.removed") };
+    notice.value = {
+      tone: "notice",
+      text: t("automation.schedules.result.removed"),
+    };
     await refresh();
   } catch (e) {
     notice.value = { tone: "error", text: t(scheduleProblem(e)) };
@@ -70,19 +84,24 @@ async function remove(item: ScheduleItem): Promise<void> {
     busy.value = false;
   }
 }
-
 </script>
 
 <template>
   <PageHeader>
     <template #title>{{ t("automation.schedules.title") }}</template>
-    <template #description>{{ t("automation.schedules.description") }}</template>
+    <template #description>{{
+      t("automation.schedules.description")
+    }}</template>
   </PageHeader>
 
   <AppAlert v-if="stateError && writable" tone="error">
     {{ t(scheduleProblem(stateError)) }}
   </AppAlert>
-  <p v-else-if="schedulesQuery.isPending.value && writable" role="status" class="text-sm text-muted">
+  <p
+    v-else-if="schedulesQuery.isPending.value && writable"
+    role="status"
+    class="text-sm text-muted"
+  >
     {{ t("common.loading") }}
   </p>
 
@@ -107,7 +126,12 @@ async function remove(item: ScheduleItem): Promise<void> {
             row.spec.name
           }}</span>
           <span class="block text-xs text-muted">
-            {{ t(`automation.schedules.mode.${row.spec.timing.mode}`, row.spec.timing.mode) }}
+            {{
+              t(
+                `automation.schedules.mode.${row.spec.timing.mode}`,
+                row.spec.timing.mode,
+              )
+            }}
           </span>
         </template>
         <template #cell-service="{ row }">
@@ -116,7 +140,11 @@ async function remove(item: ScheduleItem): Promise<void> {
         <template #cell-condition="{ row }">
           <AppStatus
             :tone="
-              row.condition === 'scheduled' ? 'ok' : row.condition === 'running' ? 'warn' : 'muted'
+              row.condition === 'scheduled'
+                ? 'ok'
+                : row.condition === 'running'
+                  ? 'warn'
+                  : 'muted'
             "
           >
             {{
@@ -138,13 +166,17 @@ async function remove(item: ScheduleItem): Promise<void> {
           </AppButton>
         </template>
       </AppTable>
-      <AppEmptyState v-else>{{ t("automation.schedules.empty") }}</AppEmptyState>
+      <AppEmptyState v-else>{{
+        t("automation.schedules.empty")
+      }}</AppEmptyState>
       <p class="border-t border-hair px-5 py-3 text-xs text-muted">
         {{ t("automation.schedules.legacyNote") }}
       </p>
     </AppCard>
   </template>
-  <p v-else class="text-[13px] text-muted">{{ t("automation.schedules.readonly") }}</p>
+  <p v-else class="text-[13px] text-muted">
+    {{ t("automation.schedules.readonly") }}
+  </p>
 </template>
 
 <style scoped>
