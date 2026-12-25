@@ -286,7 +286,9 @@ async function submitInitForm(): Promise<void> {
     {{ t("common.loading") }}
   </p>
 
-  <template v-else-if="writable">
+  <!-- A fresh instance answers the resource list with a conflict until it is
+       initialized, so the management stays reachable alongside the message. -->
+  <template v-if="writable">
     <AppAlert v-if="notice" :tone="notice.tone">{{ notice.text }}</AppAlert>
 
     <AppCard :title="t('files.webdav.resources')">
