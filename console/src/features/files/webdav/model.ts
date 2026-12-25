@@ -84,15 +84,16 @@ function parseResource(value: unknown): WebDAVResource {
 }
 
 export function parseResources(value: unknown): WebDAVResources {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !Array.isArray((value as Record<string, unknown>).resources)
-  ) {
-    throw new Error("webdav_invalid");
-  }
-  const v = value as Record<string, unknown>;
-  return { resources: (v.resources as unknown[]).map(parseResource) };
+  // The instance answers with the bare list; a wrapper is tolerated.
+  const list = Array.isArray(value)
+    ? value
+    : typeof value === "object" &&
+        value !== null &&
+        Array.isArray((value as Record<string, unknown>).resources)
+      ? ((value as Record<string, unknown>).resources as unknown[])
+      : null;
+  if (!list) throw new Error("webdav_invalid");
+  return { resources: list.map(parseResource) };
 }
 
 export function fetchResources(): Promise<WebDAVResources> {
