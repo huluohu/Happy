@@ -79,4 +79,7 @@
 - Task 5 SMB（9e85c2c3）：status/setup（review→confirm）/retire+revoke-data-access（60 秒 HMAC 复核、202 异步直至 settled）；普通 HTTP 实例答 smb_native_forbidden，页面如实提示。
 - Task 6 FTP（39822b1a）：status 的 config 无 json tag（Go 字段名原样）；凭据先 stage-credentials → preview（authStageId）→ execute；停用是独立的 stop-preview→execute。
 - Task 7 Rclone（2c1e69ae）：capability 卡（版本/远端/加密后端）、库文件 preview→execute→progress 轮询→reconcile→下载验证结果。
-- Task 8 收尾：访客分享无后端（如实记录）；验收走查随后；happy-local 重建。
+- Task 8 收尾（2026-12-25，已完成）：
+  - 访客分享无后端（如实记录，设计文档该条以「后端未提供」移交）。
+  - **验收记录（镜像 `happy:local-1fb05947`，一次性容器 `happy-accept4`，16698，真实浏览器）**：全新容器首设→总览；六页全部渲染、无原始键名；各页真实流程已在任务实现时逐页核对（建库→上传经复核、文件夹库 HTTPS 拒绝如实、WAF detect 规则真实绑定、rclone 组件未安装如实）。前端 251 测试全绿；容器内 server 208s+identity 5s 全绿；镜像构建成功。
+  - 本地容器 `happy-local` 重建为 `happy:local-1fb05947`（数据卷沿用，password-policy.json 保留；从首设开始等所有者；healthcheck 带 -listen）。
