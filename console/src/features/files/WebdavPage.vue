@@ -17,6 +17,14 @@ import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import {
+  cancelService,
+  executeService,
+  previewService,
+  serviceProblem,
+  type ServicePlan,
+  type StoredSpec,
+} from "../services/model";
+import {
   fetchResources,
   initializeCancel,
   initializeExecute,
@@ -86,10 +94,12 @@ const stateOf = (resource: WebDAVResource) =>
 // ---- the initialization review ------------------------------------------------
 
 const review = ref<{
-  kind: "init" | "reader";
+  kind: "init" | "reader" | "toggle";
   planId: string;
   digest: string;
   service: string;
+  /** the toggle executes the very plan that was reviewed */
+  plan?: ServicePlan;
   changes: { field: string; before: string; after: string }[];
 } | null>(null);
 const reviewProblem = ref("");
@@ -140,6 +150,8 @@ async function applyReview(): Promise<void> {
   try {
     if (current.kind === "reader") {
       await readerExecute(current.planId, current.digest);
+    } else if (current.kind === "toggle") {
+      await executeService(current.plan!);
     } else {
       await initializeExecute(current.planId);
     }
@@ -167,6 +179,8 @@ function dismissReview(): void {
   // A reader plan is never cancelled: it expires on its own in two minutes.
   if (current.kind === "init" && !busy.value)
     void initializeCancel(current.planId).catch(() => undefined);
+  if (current.kind === "toggle" && !busy.value)
+    void cancelService(current.planId).catch(() => undefined);
 }
 
 // ---- the reader grant -----------------------------------------------------------
@@ -238,6 +252,60 @@ async function submitGrant(): Promise<void> {
     grantProblem.value = t(webdavManagementProblem(e));
   } finally {
     grantBusy.value = false;
+  }
+}
+
+// ---- stopping and starting the bound service ------------------------------------
+
+const toggle = ref<{
+  resource: WebDAVResource;
+  spec: StoredSpec;
+  enabled: boolean;
+} | null>(null);
+const toggleBusy = ref(false);
+const toggleProblem = ref("");
+
+const specOfResource = (resource: WebDAVResource): StoredSpec | undefined => {
+  const spec = specOf(resource.service);
+  return spec && spec.kind === "webdav" ? spec : undefined;
+};
+
+async function askToggle(resource: WebDAVResource): Promise<void> {
+  const spec = specOfResource(resource);
+  if (!spec || toggleBusy.value) return;
+  toggle.value = { resource, spec, enabled: spec.enabled === true };
+  await submitToggle();
+}
+
+async function submitToggle(): Promise<void> {
+  const open = toggle.value;
+  if (!open || toggleBusy.value) return;
+  toggleBusy.value = true;
+  toggleProblem.value = "";
+  try {
+    const plan = await previewService({
+      ...open.spec,
+      enabled: open.enabled,
+    });
+    toggle.value = null;
+    review.value = {
+      kind: "toggle",
+      planId: plan.id,
+      digest: "",
+      service: open.resource.service,
+      plan,
+      changes: [
+        {
+          field: "enabled",
+          before: open.enabled ? "false" : "true",
+          after: open.enabled ? "true" : "false",
+        },
+      ],
+    };
+  } catch (e) {
+    toggleProblem.value = t(serviceProblem(e));
+  } finally {
+    toggleBusy.value = false;
   }
 }
 
@@ -332,16 +400,29 @@ async function submitInitForm(): Promise<void> {
         </template>
         <template #cell-actions="{ row }">
           <span
-            v-if="grantable(row)"
+            v-if="specOfResource(row)"
             class="flex flex-wrap justify-end gap-x-1 gap-y-1 py-1"
           >
             <button
+              v-if="grantable(row)"
               type="button"
               class="linkbtn"
-              :disabled="busy || grantBusy"
+              :disabled="busy || grantBusy || toggleBusy"
               @click="openGrant(row)"
             >
               {{ t("files.webdav.action.grant") }}
+            </button>
+            <button
+              type="button"
+              class="linkbtn"
+              :disabled="busy || grantBusy || toggleBusy"
+              @click="askToggle(row)"
+            >
+              {{
+                specOfResource(row)?.enabled === true
+                  ? t("files.webdav.action.stop")
+                  : t("files.webdav.action.start")
+              }}
             </button>
           </span>
         </template>
