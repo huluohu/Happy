@@ -157,7 +157,7 @@ async function stageTLS(): Promise<void> {
   }
 }
 
-const accountDialog = ref<string | null>(null);
+const accountDialog = ref<{ name: string; username: string } | null>(null);
 const accountProblem = ref("");
 
 async function applyAccount(): Promise<void> {
@@ -166,8 +166,11 @@ async function applyAccount(): Promise<void> {
   busy.value = true;
   accountProblem.value = "";
   try {
-    const service = status.value.services[0];
+    const service = status.value.services.find(
+      (s) => s.name === account.name,
+    );
     if (!service) throw new Error("ftp_invalid");
+    const subject = service.subjects.find((s) => s.username === account.username);
     const result = await request<unknown>("/api/ftp/account-state", {
       method: "POST",
       body: {
@@ -175,8 +178,8 @@ async function applyAccount(): Promise<void> {
         revision: service.revision,
         recordDigest: service.digest ?? "",
         resourceId: service.resourceId,
-        username: account,
-        subjectId: service.subjects.find((s) => s.username === account)?.subjectId ?? "",
+        username: account.username,
+        subjectId: subject?.subjectId ?? "",
       },
     });
     const runId = (result as Record<string, unknown>).runId as string;
@@ -187,8 +190,8 @@ async function applyAccount(): Promise<void> {
         revision: service.revision,
         recordDigest: service.digest ?? "",
         resourceId: service.resourceId,
-        username: account,
-        subjectId: service.subjects.find((s) => s.username === account)?.subjectId ?? "",
+        username: account.username,
+        subjectId: subject?.subjectId ?? "",
         runId,
         reviewId: (result as Record<string, unknown>).reviewId ?? "",
         confirm: true,
@@ -461,7 +464,12 @@ async function stop(service: FTPServiceState): Promise<void> {
               :key="subject.username"
               variant="danger"
               :loading="busy"
-              @click="accountDialog = subject.username"
+              @click="
+                accountDialog = {
+                  name: row.name,
+                  username: subject.username,
+                }
+              "
             >
               {{ t("files.ftp.suspend") }} {{ subject.username }}
             </AppButton>
@@ -635,7 +643,7 @@ async function stop(service: FTPServiceState): Promise<void> {
       :busy="busy"
       @update:open="!$event && (accountDialog = null)"
     >
-      <p class="text-sm">{{ t('files.ftp.account.body', { account: accountDialog }) }}</p>
+      <p class="text-sm">{{ t('files.ftp.account.body', { account: accountDialog.username }) }}</p>
       <AppAlert v-if="accountProblem" tone="error" class="mt-4">{{ accountProblem }}</AppAlert>
       <div class="mt-5 flex justify-end gap-2">
         <AppButton :disabled="busy" @click="accountDialog = null">{{ t('common.cancel') }}</AppButton>
