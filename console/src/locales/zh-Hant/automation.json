@@ -124,6 +124,27 @@
       "title": "雲端 AI",
       "available": "可用",
       "unavailable": "不可用"
-    }
+    },
+    "field": {
+      "question": "問題",
+      "evidence": "證據"
+    },
+    "hint": {
+      "question": "用一句話描述你想了解的服務狀態或建議。",
+      "services": "限定助手能讀取的服務，最多 32 個。"
+    },
+    "error": {
+      "empty": "先寫下你的問題。",
+      "noAnswer": "沒有產出回答，請稍後再試。",
+      "budget": "提問次數已達上限，請稍後再試。",
+      "unavailable": "本機助手暫不可用。"
+    },
+    "ask": "提問",
+    "cancel": "取消作答",
+    "again": "再問一次",
+    "running": "本機模型正在作答……",
+    "reviewTitle": "就此提問？",
+    "reviewBody": "唯讀共用所選服務的狀態作證據；不會改動任何設定。",
+    "unavailableBody": "本機還沒有可用的模型，或功能未開啟。"
   }
 }

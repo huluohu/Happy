@@ -124,6 +124,27 @@
       "title": "Cloud AI",
       "available": "Available",
       "unavailable": "Unavailable"
-    }
+    },
+    "field": {
+      "question": "Question",
+      "evidence": "Evidence"
+    },
+    "hint": {
+      "question": "Describe in one sentence the service status or advice you want.",
+      "services": "Limit what the assistant may read, at most 32 services."
+    },
+    "error": {
+      "empty": "Write your question first.",
+      "noAnswer": "No answer was produced; try again shortly.",
+      "budget": "The question budget is spent; try again later.",
+      "unavailable": "The local assistant is unavailable."
+    },
+    "ask": "Ask",
+    "cancel": "Stop answering",
+    "again": "Ask again",
+    "running": "The local model is answering……",
+    "reviewTitle": "Ask this?",
+    "reviewBody": "The answer reads only the chosen services' status as evidence; nothing is changed.",
+    "unavailableBody": "No usable local model yet, or the feature is off."
   }
 }

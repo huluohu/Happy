@@ -124,6 +124,27 @@
       "title": "Nuba AI",
       "available": "Disponebla",
       "unavailable": "Nedisponebla"
-    }
+    },
+    "field": {
+      "question": "Demando",
+      "evidence": "Pruvoj"
+    },
+    "hint": {
+      "question": "Priskribu en unu frazo la staton aŭ konsilon, kiun vi volas.",
+      "services": "Limas kion la asistanto rajtas legi, maksimume 32 servoj."
+    },
+    "error": {
+      "empty": "Unue skribu vian demandon.",
+      "noAnswer": "Neniu respondo estis produktita; reprovu baldaŭ.",
+      "budget": "La demanda kvanto eluziĝis; reprovu poste.",
+      "unavailable": "La loka asistanto ne disponeblas."
+    },
+    "ask": "Demandi",
+    "cancel": "Ĉesi respondon",
+    "again": "Redemandi",
+    "running": "La loka modelo respondas……",
+    "reviewTitle": "Ĉi tiun demandon?",
+    "reviewBody": "La respondo legas nur la staton de la elektitaj servoj; nenio ŝanĝiĝas.",
+    "unavailableBody": "Ankoraŭ ne uzebla loka modelo, aŭ la funkcio estas malŝaltita."
   }
 }

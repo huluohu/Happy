@@ -124,6 +124,27 @@
       "title": "云端 AI",
       "available": "可用",
       "unavailable": "不可用"
-    }
+    },
+    "field": {
+      "question": "问题",
+      "evidence": "证据"
+    },
+    "hint": {
+      "question": "用一句话描述你想了解的服务状态或建议。",
+      "services": "限定助手能读取的服务，最多 32 个。"
+    },
+    "error": {
+      "empty": "先写下你的问题。",
+      "noAnswer": "没有产出回答，请稍后再试。",
+      "budget": "提问次数已达上限，请稍后再试。",
+      "unavailable": "本机助手暂不可用。"
+    },
+    "ask": "提问",
+    "cancel": "取消作答",
+    "again": "再问一次",
+    "running": "本机模型正在作答……",
+    "reviewTitle": "就此提问？",
+    "reviewBody": "只读共享所选服务的状态作证据；不会改动任何配置。",
+    "unavailableBody": "本机还没有可用的模型，或功能未开启。"
   }
 }

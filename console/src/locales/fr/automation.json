@@ -124,6 +124,27 @@
       "title": "IA cloud",
       "available": "Disponible",
       "unavailable": "Indisponible"
-    }
+    },
+    "field": {
+      "question": "Question",
+      "evidence": "Preuves"
+    },
+    "hint": {
+      "question": "Décrivez en une phrase l'état ou le conseil souhaité.",
+      "services": "Limite ce que l'assistant peut lire, 32 services au plus."
+    },
+    "error": {
+      "empty": "Écrivez d'abord votre question.",
+      "noAnswer": "Aucune réponse produite ; réessayez bientôt.",
+      "budget": "Le quota de questions est atteint ; réessayez plus tard.",
+      "unavailable": "L'assistant local est indisponible."
+    },
+    "ask": "Demander",
+    "cancel": "Arrêter la réponse",
+    "again": "Redemander",
+    "running": "Le modèle local répond……",
+    "reviewTitle": "Poser cette question ?",
+    "reviewBody": "La réponse ne lit que l'état des services choisis ; rien n'est modifié.",
+    "unavailableBody": "Pas encore de modèle local utilisable, ou fonction désactivée."
   }
 }

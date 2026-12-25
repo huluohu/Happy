@@ -124,6 +124,27 @@
       "title": "雲端 AI",
       "available": "可用",
       "unavailable": "不可用"
-    }
+    },
+    "field": {
+      "question": "所問",
+      "evidence": "證"
+    },
+    "hint": {
+      "question": "一句述所問之態或所求。",
+      "services": "限其可讀之服，至多三十二。"
+    },
+    "error": {
+      "empty": "先書所問。",
+      "noAnswer": "未有答，請再試。",
+      "budget": "問數已盡，請後再試。",
+      "unavailable": "機內助手暫不可得。"
+    },
+    "ask": "問",
+    "cancel": "罷其答",
+    "again": "再問",
+    "running": "機內模型方答……",
+    "reviewTitle": "以此相問乎？",
+    "reviewBody": "唯讀所擇服之態為證；不改其設。",
+    "unavailableBody": "機內尚無可用之模型，或其功未啟。"
   }
 }
