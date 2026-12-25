@@ -1,4 +1,5 @@
 import type { StoredSpec } from "../../services/model";
+import type { AdvancedDraft } from "./advanced/model";
 
 /**
  * The Web services: HTTP kinds that answer business hosts — a proxy to an
@@ -385,7 +386,11 @@ const endpoint = (host: string, port: string) =>
  * The service to send for review: what the form sets, the fields that must
  * be absent per shape taken away, and everything else carried untouched.
  */
-export function payload(draft: SiteDraft, original?: WebService): StoredSpec {
+export function payload(
+  draft: SiteDraft,
+  original?: WebService,
+  advanced?: AdvancedDraft,
+): StoredSpec {
   const spec: Record<string, unknown> = { ...(original?.spec ?? {}) };
   const proxy = draft.kind === "http" && draft.action === "proxy";
   const redirect = draft.kind === "http" && draft.action === "redirect";
@@ -482,7 +487,78 @@ export function payload(draft: SiteDraft, original?: WebService): StoredSpec {
       "tlsRootPEM",
       "tlsServerName",
     );
+  // Advanced fields the page edited override what the shape stripping left.
+  if (advanced) {
+    for (const [key, value] of Object.entries(advancedPayload(advanced))) {
+      const forbidden =
+        (!proxy && ["httpCORS", "httpTransfer", "backendPool", "backendDNS"].includes(key)) ||
+        (redirect && key === "httpAuth");
+      if (!forbidden) spec[key] = value;
+    }
+  }
   return Object.assign(spec, next) as StoredSpec;
+}
+
+/** Builds the spec's advanced fields from a filled advanced draft. */
+export function advancedPayload(advanced: AdvancedDraft): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const split = (raw: string) =>
+    raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  if (advanced.cors.enabled) {
+    out.httpCORS = {
+      origins: split(advanced.cors.origins),
+      methods: advanced.cors.methods,
+      ...(advanced.cors.requestHeaders
+        ? { requestHeaders: split(advanced.cors.requestHeaders) }
+        : {}),
+      ...(advanced.cors.exposeHeaders
+        ? { exposeHeaders: split(advanced.cors.exposeHeaders) }
+        : {}),
+    };
+  }
+  if (advanced.transfer.totalSeconds) {
+    out.httpTransfer = {
+      version: "bounded-v1",
+      totalSeconds: Number(advanced.transfer.totalSeconds),
+      uploadSeconds: Number(advanced.transfer.uploadSeconds),
+      responseHeaderSeconds: Number(advanced.transfer.responseHeaderSeconds),
+    };
+  }
+  if (advanced.pool.enabled) {
+    const targets = advanced.pool.targets
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((target) => ({ target }));
+    out.backendPool = {
+      mode: advanced.pool.mode,
+      healthPath: advanced.pool.healthPath,
+      intervalSeconds: Number(advanced.pool.intervalSeconds),
+      timeoutMillis: Number(advanced.pool.timeoutMillis),
+      targets,
+    };
+  }
+  if (advanced.dns.resolver) {
+    out.backendDNS = {
+      ...(advanced.dns.family ? { family: advanced.dns.family } : {}),
+      ...(advanced.dns.family === "dual"
+        ? { preferIPv6: advanced.dns.preferIPv6 }
+        : {}),
+      resolver: advanced.dns.resolver,
+      addresses: [],
+    };
+  }
+  if (advanced.auth.enabled) {
+    out.httpAuth = {
+      version: "rebuild-v1",
+      mode: advanced.auth.mode,
+      excludedPaths: advanced.auth.excludedPaths
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+  }
+  return out;
 }
 
 /** The fields a change alters, in the order the form shows them. */
