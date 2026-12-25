@@ -121,7 +121,8 @@
       "requires_stop": "Unue haltigu la servon anta\\u016d ol \\u015dan\\u011di \\u011din.",
       "device_in_use": "La aparato estas uzata.",
       "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu."
-    }
+    },
+    "empty": "Ankoraý ne DLNA-servoj."
   },
   "terminal": {
     "title": "Web-terminalo",

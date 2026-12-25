@@ -121,7 +121,8 @@
       "requires_stop": "先停用服務，再改配置。",
       "device_in_use": "設備被佔用。",
       "conflict": "資料夾已變化；請重新整理後重試。"
-    }
+    },
+    "empty": "還沒有 DLNA 服務。"
   },
   "terminal": {
     "title": "Web 終端",

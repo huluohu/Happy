@@ -34,5 +34,50 @@
       "not_removable": "这个计划不能移除。",
       "blocked": "调度器暂时受阻。"
     }
+  },
+  "mcp": {
+    "title": "MCP 授权",
+    "description": "本机发给 MCP 客户端的授权：查看、撤销与退役。",
+    "readonly": "你只能查看；改动需要管理员。",
+    "grants": "授权",
+    "revoke": "撤销",
+    "empty": "还没有授权。",
+    "status": {
+      "active": "生效中"
+    },
+    "column": {
+      "names": "服务名",
+      "status": "状态",
+      "actions": "操作"
+    },
+    "result": {
+      "revoked": "已撤销。"
+    },
+    "reason": {
+      "mcp_native_local_required": "需要原生本地安装。",
+      "mcp_disabled_by_owner": "所有者已停用 MCP。",
+      "mcp_owner_off_unknown": "所有者关闭状态未知。"
+    },
+    "error": {
+      "scope_denied": "MCP 的授权范围不够。",
+      "not_found": "授权不在了。",
+      "capacity": "授权数量已达上限。",
+      "invalidated": "授权已失效。"
+    }
+  },
+  "ai": {
+    "title": "AI 助手",
+    "description": "本地 AI 助手与云端 AI：入口在旧版控制台，这里说明可用性。",
+    "readonly": "AI 助手的管理需要管理员。",
+    "local": {
+      "title": "本地 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    },
+    "cloud": {
+      "title": "云端 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    }
   }
 }

@@ -121,7 +121,8 @@
       "requires_stop": "Stop the service before changing its configuration.",
       "device_in_use": "The device is in use.",
       "conflict": "The folder moved on; refresh and try again."
-    }
+    },
+    "empty": "No DLNA services yet."
   },
   "terminal": {
     "title": "Web terminal",

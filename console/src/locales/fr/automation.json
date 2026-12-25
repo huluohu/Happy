@@ -34,5 +34,50 @@
       "not_removable": "Cette tâche ne peut pas être retirée.",
       "blocked": "Le planificateur est bloqué pour l'instant."
     }
+  },
+  "mcp": {
+    "title": "Autorisations MCP",
+    "description": "Ce que cette instance accorde aux clients MCP : voir, révoquer et retirer.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "grants": "Autorisations",
+    "revoke": "Révoquer",
+    "empty": "Pas encore d'autorisations.",
+    "status": {
+      "active": "Actif"
+    },
+    "column": {
+      "names": "Noms de service",
+      "status": "État",
+      "actions": "Actions"
+    },
+    "result": {
+      "revoked": "Révoquée."
+    },
+    "reason": {
+      "mcp_native_local_required": "Une installation locale native est requise.",
+      "mcp_disabled_by_owner": "Le propriétaire a désactivé MCP.",
+      "mcp_owner_off_unknown": "L'état d'arrêt du propriétaire est inconnu."
+    },
+    "error": {
+      "scope_denied": "La portée MCP n'est pas suffisante.",
+      "not_found": "L'autorisation a disparu.",
+      "capacity": "La limite d'autorisations est atteinte.",
+      "invalidated": "L'autorisation est invalidée."
+    }
+  },
+  "ai": {
+    "title": "Assistant IA",
+    "description": "Les assistants IA locaux et cloud : leurs points d'entrée sont dans l'ancienne console ; cette page indique ce qui est disponible.",
+    "readonly": "La gestion de l'assistant IA demande un administrateur.",
+    "local": {
+      "title": "IA locale",
+      "available": "Disponible",
+      "unavailable": "Indisponible"
+    },
+    "cloud": {
+      "title": "IA cloud",
+      "available": "Disponible",
+      "unavailable": "Indisponible"
+    }
   }
 }

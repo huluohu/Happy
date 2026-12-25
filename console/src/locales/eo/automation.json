@@ -34,5 +34,50 @@
       "not_removable": "\\u0108i tiu tasko ne forigeblas.",
       "blocked": "La planigilo estas blokita nuntempe."
     }
+  },
+  "mcp": {
+    "title": "MCP-permesoj",
+    "description": "Kion ĉi tiu instalaĽo donas al MCP-klientoj: rigardi, nuligi kaj emeritiĝi.",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "grants": "Permesoj",
+    "revoke": "Nuligi",
+    "empty": "Ankoraŭ ne permesoj.",
+    "status": {
+      "active": "Aktiva"
+    },
+    "column": {
+      "names": "Servaj nomoj",
+      "status": "Stato",
+      "actions": "Agoj"
+    },
+    "result": {
+      "revoked": "Nuligita."
+    },
+    "reason": {
+      "mcp_native_local_required": "Nativa loka instaligo bezonatas.",
+      "mcp_disabled_by_owner": "La posedanto malŝaltis MCP.",
+      "mcp_owner_off_unknown": "La malŝalta stato de la posedanto nekonatas."
+    },
+    "error": {
+      "scope_denied": "La MCP-kampo ne sufiĉas.",
+      "not_found": "La permeso malaperis.",
+      "capacity": "La permesa limo atingiĝis.",
+      "invalidated": "La permeso malvalidiĝis."
+    }
+  },
+  "ai": {
+    "title": "AI-asistanto",
+    "description": "La lokaj kaj nubaj AI-asistantoj: iliaj enirpunktoj estas en la malnova konsolo; ĉi tiu paĝo diras kio disponeblas.",
+    "readonly": "AI-asistanta mastrumado bezonas administranton.",
+    "local": {
+      "title": "Loka AI",
+      "available": "Disponebla",
+      "unavailable": "Nedisponebla"
+    },
+    "cloud": {
+      "title": "Nuba AI",
+      "available": "Disponebla",
+      "unavailable": "Nedisponebla"
+    }
   }
 }

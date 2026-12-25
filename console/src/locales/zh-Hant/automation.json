@@ -34,5 +34,50 @@
       "not_removable": "這個計劃不能移除。",
       "blocked": "調度器暫時受阻。"
     }
+  },
+  "mcp": {
+    "title": "MCP 授權",
+    "description": "本機發給 MCP 客戶端的授權：查看、撤銷與退役。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "grants": "授權",
+    "revoke": "撤銷",
+    "empty": "還沒有授權。",
+    "status": {
+      "active": "生效中"
+    },
+    "column": {
+      "names": "服務名",
+      "status": "狀態",
+      "actions": "操作"
+    },
+    "result": {
+      "revoked": "已撤銷。"
+    },
+    "reason": {
+      "mcp_native_local_required": "需要原生本地安裝。",
+      "mcp_disabled_by_owner": "所有者已停用 MCP。",
+      "mcp_owner_off_unknown": "所有者關閉狀態未知。"
+    },
+    "error": {
+      "scope_denied": "MCP 的授權範圍不夠。",
+      "not_found": "授權不在了。",
+      "capacity": "授權數量已達上限。",
+      "invalidated": "授權已失效。"
+    }
+  },
+  "ai": {
+    "title": "AI 助手",
+    "description": "本地 AI 助手與雲端 AI：入口在舊版控制台，這裡說明可用性。",
+    "readonly": "AI 助手的管理需要管理員。",
+    "local": {
+      "title": "本地 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    },
+    "cloud": {
+      "title": "雲端 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    }
   }
 }

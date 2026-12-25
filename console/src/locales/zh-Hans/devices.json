@@ -121,7 +121,8 @@
       "requires_stop": "先停用服务，再改配置。",
       "device_in_use": "设备被占用。",
       "conflict": "文件夹已变化；请刷新后重试。"
-    }
+    },
+    "empty": "还没有 DLNA 服务。"
   },
   "terminal": {
     "title": "Web 终端",

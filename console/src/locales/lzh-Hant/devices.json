@@ -121,7 +121,8 @@
       "requires_stop": "先止其服，後改其設。",
       "device_in_use": "器為他用。",
       "conflict": "夾已變；復試之。"
-    }
+    },
+    "empty": "未有 DLNA 之服。"
   },
   "terminal": {
     "title": "Web 之端",

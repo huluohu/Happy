@@ -34,5 +34,50 @@
       "not_removable": "此計不可去。",
       "blocked": "調度暫阻。"
     }
+  },
+  "mcp": {
+    "title": "MCP 之權",
+    "description": "本機予 MCP 之客的權：觀、廢、退役。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "grants": "所授之權",
+    "revoke": "廢",
+    "empty": "未有授權。",
+    "status": {
+      "active": "行中"
+    },
+    "column": {
+      "names": "服務名",
+      "status": "況",
+      "actions": "行"
+    },
+    "result": {
+      "revoked": "已廢。"
+    },
+    "reason": {
+      "mcp_native_local_required": "須原生本地之安。",
+      "mcp_disabled_by_owner": "主已止 MCP。",
+      "mcp_owner_off_unknown": "主之止未知。"
+    },
+    "error": {
+      "scope_denied": "MCP 之權不足。",
+      "not_found": "權不在。",
+      "capacity": "權數已滿。",
+      "invalidated": "權已廢。"
+    }
+  },
+  "ai": {
+    "title": "AI 之佐",
+    "description": "本地與雲之 AI 佐：其入在舊臺，此處言其可否。",
+    "readonly": "AI 佐之掌須管理之員。",
+    "local": {
+      "title": "本地 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    },
+    "cloud": {
+      "title": "雲端 AI",
+      "available": "可用",
+      "unavailable": "不可用"
+    }
   }
 }

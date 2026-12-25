@@ -121,7 +121,8 @@
       "requires_stop": "Arrêtez le service avant de changer sa configuration.",
       "device_in_use": "L'appareil est occupé.",
       "conflict": "Le dossier a changé ; rafraîchissez et réessayez."
-    }
+    },
+    "empty": "Pas encore de service DLNA."
   },
   "terminal": {
     "title": "Terminal Web",

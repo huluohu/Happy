@@ -34,5 +34,50 @@
       "not_removable": "This schedule cannot be removed.",
       "blocked": "The scheduler is blocked right now."
     }
+  },
+  "mcp": {
+    "title": "MCP grants",
+    "description": "What this instance issues to MCP clients: look, revoke and retire.",
+    "readonly": "You can only look; changes take an administrator.",
+    "grants": "Grants",
+    "revoke": "Revoke",
+    "empty": "No grants yet.",
+    "status": {
+      "active": "Active"
+    },
+    "column": {
+      "names": "Service names",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "result": {
+      "revoked": "Revoked."
+    },
+    "reason": {
+      "mcp_native_local_required": "A native local install is required.",
+      "mcp_disabled_by_owner": "The owner disabled MCP.",
+      "mcp_owner_off_unknown": "The owner's off state is unknown."
+    },
+    "error": {
+      "scope_denied": "The MCP scope is not sufficient.",
+      "not_found": "The grant is gone.",
+      "capacity": "The grant limit is reached.",
+      "invalidated": "The grant is invalidated."
+    }
+  },
+  "ai": {
+    "title": "AI assistant",
+    "description": "The local and cloud AI assistants: their entry points are in the legacy console; this page says what is available.",
+    "readonly": "AI assistant management takes an administrator.",
+    "local": {
+      "title": "Local AI",
+      "available": "Available",
+      "unavailable": "Unavailable"
+    },
+    "cloud": {
+      "title": "Cloud AI",
+      "available": "Available",
+      "unavailable": "Unavailable"
+    }
   }
 }
