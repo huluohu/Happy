@@ -29,6 +29,7 @@ const state = {
   canConfigurePrivateNetwork: true,
   services: [relay],
   runtime: { relay: "stopped" },
+  httpDiagnostics: { site: { code: "upstream_timeout", failures: 2 } },
 };
 
 afterEach(() => vi.unstubAllGlobals());
