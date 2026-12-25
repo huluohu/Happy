@@ -132,7 +132,11 @@ function encodeData(data: ArrayBuffer): Record<string, string> {
 export function executeIPDatabase(planId: string): Promise<unknown> {
   return request<unknown>("/api/ipdb/execute", {
     method: "POST",
-    body: { planId, key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`, confirm: true },
+    body: {
+      planId,
+      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
+      confirm: true,
+    },
   });
 }
 

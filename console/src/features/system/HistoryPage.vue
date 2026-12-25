@@ -64,7 +64,10 @@ const queryProblem = ref("");
 const entries = computed(() => pages.value.flat());
 const canGoNext = computed(() => cursors.value.at(-1) !== undefined);
 
-async function loadPage(cursor: string | undefined, append: boolean): Promise<void> {
+async function loadPage(
+  cursor: string | undefined,
+  append: boolean,
+): Promise<void> {
   if (queryBusy.value) return;
   queryBusy.value = true;
   queryProblem.value = "";
@@ -115,7 +118,11 @@ const columns = computed<Column[]>(() => [
 ]);
 
 const statusTone = (status: number) =>
-  status < 400 ? ("ok" as const) : status < 500 ? ("warn" as const) : ("bad" as const);
+  status < 400
+    ? ("ok" as const)
+    : status < 500
+      ? ("warn" as const)
+      : ("bad" as const);
 
 // ---- the retention policy -------------------------------------------------------
 
@@ -125,7 +132,10 @@ const editing = ref<{
   maxEntries: string;
 } | null>(null);
 const editProblem = ref("");
-const review = ref<{ planId: string; changes: { field: string; before: string; after: string }[] } | null>(null);
+const review = ref<{
+  planId: string;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
 const reviewProblem = ref("");
 
 function openPolicy(): void {
@@ -170,8 +180,16 @@ async function submitPolicy(): Promise<void> {
           before: state?.policy.enabled ? "on" : "off",
           after: d.enabled ? "on" : "off",
         },
-        { field: "retention", before: String(state?.policy.retentionHours ?? ""), after: d.retentionHours },
-        { field: "max", before: String(state?.policy.maxEntries ?? ""), after: d.maxEntries },
+        {
+          field: "retention",
+          before: String(state?.policy.retentionHours ?? ""),
+          after: d.retentionHours,
+        },
+        {
+          field: "max",
+          before: String(state?.policy.maxEntries ?? ""),
+          after: d.maxEntries,
+        },
       ],
     };
     editing.value = null;
@@ -251,7 +269,12 @@ function dismissReview(): void {
           </span>
         </div>
         <p class="text-muted">
-          {{ t("system.history.retention", { hours: state.policy.retentionHours, max: state.policy.maxEntries }) }}
+          {{
+            t("system.history.retention", {
+              hours: state.policy.retentionHours,
+              max: state.policy.maxEntries,
+            })
+          }}
         </p>
       </div>
     </AppCard>
@@ -332,11 +355,7 @@ function dismissReview(): void {
         v-if="canGoNext || pages.length > 1"
         class="flex justify-end border-t border-hair px-5 py-3"
       >
-        <AppButton
-          v-if="canGoNext"
-          :loading="queryBusy"
-          @click="nextPage"
-        >
+        <AppButton v-if="canGoNext" :loading="queryBusy" @click="nextPage">
           {{ t("system.history.next") }}
         </AppButton>
       </div>
@@ -354,10 +373,16 @@ function dismissReview(): void {
     >
       <form class="grid gap-4" novalidate @submit.prevent="submitPolicy">
         <div class="flex items-center gap-3">
-          <AppSwitch v-model="editing.enabled" :label="t('system.history.enabled')" />
+          <AppSwitch
+            v-model="editing.enabled"
+            :label="t('system.history.enabled')"
+          />
           <span class="text-[13px]">{{ t("system.history.enabled") }}</span>
         </div>
-        <AppField v-slot="{ id }" :label="t('system.history.field.retentionHours')">
+        <AppField
+          v-slot="{ id }"
+          :label="t('system.history.field.retentionHours')"
+        >
           <AppInput
             :id="id"
             v-model="editing.retentionHours"
@@ -397,7 +422,10 @@ function dismissReview(): void {
         retention: t('system.history.field.retentionHours'),
         max: t('system.history.field.maxEntries'),
       }"
-      :values="{ on: t('system.history.on'), off: t('system.history.disabled') }"
+      :values="{
+        on: t('system.history.on'),
+        off: t('system.history.disabled'),
+      }"
       :busy="busy"
       :problem="reviewProblem"
       @update:open="!$event && dismissReview()"

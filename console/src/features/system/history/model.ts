@@ -114,7 +114,11 @@ export function previewPolicy(
 export function executePolicy(planId: string): Promise<unknown> {
   return request<unknown>("/api/access-log/execute", {
     method: "POST",
-    body: { planId, key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`, confirm: true },
+    body: {
+      planId,
+      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
+      confirm: true,
+    },
   });
 }
 

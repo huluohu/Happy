@@ -48,7 +48,9 @@ const notEnabled = computed(
     statusQuery.error.value instanceof ApiError &&
     statusQuery.error.value.code === "dav_registry_not_enabled",
 );
-const status = computed(() => statusQuery.data.value as SourceStatus | undefined);
+const status = computed(
+  () => statusQuery.data.value as SourceStatus | undefined,
+);
 
 const catalogQuery = useQuery({
   queryKey: ["dav-catalog"],
@@ -105,7 +107,7 @@ async function submitDraft(): Promise<void> {
   busy.value = true;
   draftProblem.value = "";
   try {
-    const live = status.value?.configured ? catalog.value ?? null : null;
+    const live = status.value?.configured ? (catalog.value ?? null) : null;
     const plan = await previewSource(
       {
         collection: d.collection,
@@ -133,7 +135,10 @@ async function applyReview(): Promise<void> {
   try {
     await commitSource(current.id, reviewCatalog.value);
     review.value = null;
-    notice.value = { tone: "notice", text: t("files.davsource.result.applied") };
+    notice.value = {
+      tone: "notice",
+      text: t("files.davsource.result.applied"),
+    };
     await refresh();
   } catch (e) {
     reviewProblem.value = t(davSourceProblem(e));
@@ -158,7 +163,10 @@ async function activate(id: string): Promise<void> {
   if (busySource.value) return;
   busySource.value = id;
   try {
-    await activateSource({ sourceId: id, revision: catalog.value?.revision ?? 0 });
+    await activateSource({
+      sourceId: id,
+      revision: catalog.value?.revision ?? 0,
+    });
     await refresh();
   } catch (e) {
     notice.value = { tone: "error", text: t(davSourceProblem(e)) };
@@ -171,7 +179,10 @@ async function forget(id: string): Promise<void> {
   if (busySource.value) return;
   busySource.value = id;
   try {
-    await forgetSource({ sourceId: id, revision: catalog.value?.revision ?? 0 });
+    await forgetSource({
+      sourceId: id,
+      revision: catalog.value?.revision ?? 0,
+    });
     await refresh();
   } catch (e) {
     notice.value = { tone: "error", text: t(davSourceProblem(e)) };
@@ -215,11 +226,7 @@ async function forget(id: string): Promise<void> {
               {{ t("files.davsource.privateLan") }}
             </span>
             <span class="flex-1" />
-            <AppButton
-              variant="primary"
-              :loading="busy"
-              @click="openAdd"
-            >
+            <AppButton variant="primary" :loading="busy" @click="openAdd">
               {{ t("files.davsource.add") }}
             </AppButton>
           </div>
@@ -236,19 +243,13 @@ async function forget(id: string): Promise<void> {
         </div>
 
         <!-- the catalog: every source on file, one of them in use -->
-        <ul
-          v-if="catalog?.sources.length"
-          class="grid border-t border-hair"
-        >
+        <ul v-if="catalog?.sources.length" class="grid border-t border-hair">
           <li
             v-for="source in catalog.sources"
             :key="source.id"
             class="flex flex-wrap items-center gap-2 border-b border-hair px-5 py-3 text-[13px] last:border-b-0"
           >
-            <AppStatus
-              v-if="source.id === catalog.active"
-              tone="ok"
-            >
+            <AppStatus v-if="source.id === catalog.active" tone="ok">
               {{ t("files.davsource.active") }}
             </AppStatus>
             <span class="font-mono">{{ source.collection }}</span>
@@ -324,8 +325,13 @@ async function forget(id: string): Promise<void> {
         />
       </AppField>
       <div class="flex items-center gap-3">
-        <AppSwitch v-model="draft.privateLan" :label="t('files.davsource.field.privateLan')" />
-        <span class="text-[13px]">{{ t("files.davsource.field.privateLan") }}</span>
+        <AppSwitch
+          v-model="draft.privateLan"
+          :label="t('files.davsource.field.privateLan')"
+        />
+        <span class="text-[13px]">{{
+          t("files.davsource.field.privateLan")
+        }}</span>
       </div>
       <AppField
         v-if="draft.privateLan"

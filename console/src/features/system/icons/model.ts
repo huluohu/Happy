@@ -84,8 +84,7 @@ export function previewIcon(
     body,
   }).then((value) => {
     const v = (value ?? {}) as Record<string, unknown>;
-    if (!isText(v.id) || !isCount(v.version))
-      throw new Error("icons_invalid");
+    if (!isText(v.id) || !isCount(v.version)) throw new Error("icons_invalid");
     return { id: v.id, version: v.version };
   });
 }
@@ -93,7 +92,11 @@ export function previewIcon(
 export function executeIcon(planId: string): Promise<unknown> {
   return request<unknown>("/api/icons/execute", {
     method: "POST",
-    body: { planId, key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`, confirm: true },
+    body: {
+      planId,
+      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
+      confirm: true,
+    },
   });
 }
 

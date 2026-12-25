@@ -21,7 +21,8 @@ export function fetchCloudDescriptor(): Promise<CloudAICapability> {
       available: v.available === true,
       provider: isText(v.provider) ? v.provider : undefined,
       model: isText(v.model) ? v.model : undefined,
-      maxInputBytes: typeof v.maxInputBytes === "number" ? v.maxInputBytes : undefined,
+      maxInputBytes:
+        typeof v.maxInputBytes === "number" ? v.maxInputBytes : undefined,
     };
   });
 }
@@ -42,11 +43,7 @@ export function previewCloud(prompt: string): Promise<CloudAIReview> {
     body: { prompt },
   }).then((value) => {
     const v = (value ?? {}) as Record<string, unknown>;
-    if (
-      !isText(v.id) ||
-      !isText(v.consent) ||
-      v.prompt !== prompt
-    )
+    if (!isText(v.id) || !isText(v.consent) || v.prompt !== prompt)
       throw new Error("cloudai_invalid");
     return {
       id: v.id,

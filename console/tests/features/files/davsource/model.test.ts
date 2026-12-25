@@ -33,7 +33,10 @@ function jsonResponse(body: unknown): Response {
 
 describe("the source status", () => {
   it("reads a configured source with its fingerprint", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(status)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(status)),
+    );
     const got = await fetchSourceStatus();
     expect(got.configured).toBe(true);
     expect(got.collection).toBe("https://dav.example.com/dav");
@@ -53,9 +56,7 @@ describe("the source status", () => {
   it("refuses a configured answer without its collection", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        jsonResponse({ configured: true, privateLan: false }),
-      ),
+      vi.fn(async () => jsonResponse({ configured: true, privateLan: false })),
     );
     await expect(fetchSourceStatus()).rejects.toThrow("dav_source_input");
   });
@@ -66,7 +67,11 @@ describe("the registration", () => {
     const fetchMock = vi.fn(async () => jsonResponse(plan));
     vi.stubGlobal("fetch", fetchMock);
     const got = await previewSource(
-      { collection: "https://dav.example.com/dav", caPEM: "pem", privateLan: false },
+      {
+        collection: "https://dav.example.com/dav",
+        caPEM: "pem",
+        privateLan: false,
+      },
       null,
     );
     expect(got.id).toBe(plan.id);
@@ -111,7 +116,11 @@ describe("the registration", () => {
     );
     await expect(
       previewSource(
-        { collection: "https://dav.example.com/dav", caPEM: "pem", privateLan: false },
+        {
+          collection: "https://dav.example.com/dav",
+          caPEM: "pem",
+          privateLan: false,
+        },
         null,
       ),
     ).rejects.toThrow("dav_source_input");
@@ -182,7 +191,10 @@ describe("what a refused step says", () => {
   it("names the disabled registry, the taken source and the stale plan", () => {
     const cases: [string, string][] = [
       ["dav_registry_not_enabled", "files.davsource.error.not_enabled"],
-      ["dav_source_already_registered", "files.davsource.error.already_registered"],
+      [
+        "dav_source_already_registered",
+        "files.davsource.error.already_registered",
+      ],
       ["dav_source_input", "files.davsource.error.input"],
       ["dav_catalog_changed", "files.davsource.error.stale"],
       ["dav_registry_unconfirmed", "files.davsource.error.unavailable"],

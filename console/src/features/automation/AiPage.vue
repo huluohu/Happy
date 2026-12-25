@@ -351,15 +351,17 @@ function reset(): void {
               })
             }}
           </p>
-          <p v-if="cloudAnswer" class="whitespace-pre-wrap">{{
-            cloudAnswer
-          }}</p>
+          <p v-if="cloudAnswer" class="whitespace-pre-wrap">
+            {{ cloudAnswer }}
+          </p>
           <div class="flex justify-end">
             <AppButton variant="primary" :loading="cloudBusy" @click="askCloud">
               {{ t("automation.ai.ask") }}
             </AppButton>
           </div>
-          <AppAlert v-if="cloudProblem" tone="error">{{ cloudProblem }}</AppAlert>
+          <AppAlert v-if="cloudProblem" tone="error">{{
+            cloudProblem
+          }}</AppAlert>
         </div>
       </template>
       <p v-else class="px-5 py-4 text-[13px] text-muted">
@@ -411,8 +413,9 @@ function reset(): void {
         {
           field: 'model',
           before: '',
-          after:
-            cloudReview ? `${cloudReview.provider} · ${cloudReview.model}` : '',
+          after: cloudReview
+            ? `${cloudReview.provider} · ${cloudReview.model}`
+            : '',
         },
       ]"
       :labels="{

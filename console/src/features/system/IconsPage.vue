@@ -40,7 +40,9 @@ const iconsQuery = useQuery({
   enabled: writable,
 });
 const icons = computed(() => iconsQuery.data.value);
-const live = computed(() => (icons.value?.items ?? []).filter((i) => !i.deleted));
+const live = computed(() =>
+  (icons.value?.items ?? []).filter((i) => !i.deleted),
+);
 
 async function refresh(): Promise<void> {
   await queryClient.invalidateQueries({ queryKey: ["icons"] });
@@ -59,7 +61,10 @@ const editor = ref<{
   file: File | null;
 } | null>(null);
 const editProblem = ref("");
-const review = ref<{ planId: string; changes: { field: string; before: string; after: string }[] } | null>(null);
+const review = ref<{
+  planId: string;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
 const reviewProblem = ref("");
 
 function openAdd(): void {
@@ -186,10 +191,7 @@ function dismissReview(): void {
     {{ t("common.loading") }}
   </p>
 
-  <AppCard
-    v-else-if="writable && icons"
-    :title="t('system.icons.library')"
-  >
+  <AppCard v-else-if="writable && icons" :title="t('system.icons.library')">
     <template v-if="live.length" #badge>
       <span class="count">{{ live.length }}</span>
     </template>
@@ -288,7 +290,9 @@ function dismissReview(): void {
           <input :id="id" type="file" class="text-[13px]" @change="pickFile" />
         </AppField>
       </template>
-      <p v-else class="text-sm">{{ t("system.icons.deleteBody", { name: editor.name }) }}</p>
+      <p v-else class="text-sm">
+        {{ t("system.icons.deleteBody", { name: editor.name }) }}
+      </p>
       <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
       <div class="flex justify-end gap-2">
         <AppButton :disabled="busy" @click="editor = null">{{

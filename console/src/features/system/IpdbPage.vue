@@ -27,8 +27,28 @@ const writable = computed(
   () => !!services.value?.canWrite && !services.value.writeBlocked,
 );
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+// The rows are shaped here so the template never needs a type cast: a cast
+// with type arguments reads as a tag to an HTML parser, and the template is
+// parsed as HTML.
 const databases = computed(() =>
-  (services.value?.services ?? []).filter((spec) => spec.kind === "ipdb"),
+  (services.value?.services ?? [])
+    .filter((spec) => spec.kind === "ipdb")
+    .map((spec) => {
+      const meta = isRecord(spec.ipdb) ? spec.ipdb : {};
+      const format = typeof meta.format === "string" ? meta.format : "";
+      const bytes =
+        typeof meta.bytes === "number" && Number.isFinite(meta.bytes)
+          ? `${meta.bytes} ${t("system.ipdb.bytes")}`
+          : "";
+      return {
+        name: String(spec.name),
+        enabled: spec.enabled === true,
+        detail: [format, bytes].filter(Boolean).join(" · "),
+      };
+    }),
 );
 
 const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
@@ -64,7 +84,10 @@ const editor = ref<{
   file: File | null;
 } | null>(null);
 const editProblem = ref("");
-const review = ref<{ planId: string; changes: { field: string; before: string; after: string }[] } | null>(null);
+const review = ref<{
+  planId: string;
+  changes: { field: string; before: string; after: string }[];
+} | null>(null);
 const reviewProblem = ref("");
 
 function openUpload(): void {
@@ -157,7 +180,11 @@ function dismissReview(): void {
   <AppAlert v-if="notice" :tone="notice.tone">{{ notice.text }}</AppAlert>
 
   <AppCard :title="t('system.ipdb.resolve')">
-    <form class="grid gap-4 px-5 py-4" novalidate @submit.prevent="submitResolve">
+    <form
+      class="grid gap-4 px-5 py-4"
+      novalidate
+      @submit.prevent="submitResolve"
+    >
       <AppField
         v-slot="{ id }"
         :label="t('system.ipdb.field.address')"
@@ -172,17 +199,16 @@ function dismissReview(): void {
           class="font-mono"
         />
       </AppField>
-      <AppAlert v-if="resolveProblem" tone="error">{{ resolveProblem }}</AppAlert>
+      <AppAlert v-if="resolveProblem" tone="error">{{
+        resolveProblem
+      }}</AppAlert>
       <div class="flex justify-end">
         <AppButton type="submit" variant="primary" :loading="resolveBusy">
           {{ t("system.ipdb.resolveAction") }}
         </AppButton>
       </div>
     </form>
-    <div
-      v-if="resolution"
-      class="border-t border-hair px-5 py-4 text-[13px]"
-    >
+    <div v-if="resolution" class="border-t border-hair px-5 py-4 text-[13px]">
       <p>
         <span class="text-muted">{{ t("system.ipdb.matched") }}:</span>
         <AppStatus :tone="resolution.matched ? 'ok' : 'muted'">
@@ -209,25 +235,16 @@ function dismissReview(): void {
     <ul v-if="databases.length" class="grid">
       <li
         v-for="spec in databases"
-        :key="String(spec.name)"
+        :key="spec.name"
         class="flex flex-wrap items-center gap-2 border-b border-hair px-5 py-3 text-[13px] last:border-b-0"
       >
-        <span class="font-medium font-mono">{{ String(spec.name) }}</span>
+        <span class="font-medium font-mono">{{ spec.name }}</span>
         <AppStatus :tone="spec.enabled ? 'ok' : 'muted'">
           {{
-            spec.enabled
-              ? t("system.ipdb.deployed")
-              : t("system.ipdb.stopped")
+            spec.enabled ? t("system.ipdb.deployed") : t("system.ipdb.stopped")
           }}
         </AppStatus>
-        <span
-          v-if="typeof spec.ipdb === 'object' && spec.ipdb"
-          class="text-muted"
-        >
-          {{ String((spec.ipdb as Record<string, unknown>).format) }} ·
-          {{ String((spec.ipdb as Record<string, unknown>).bytes) }}
-          {{ t("system.ipdb.bytes") }}
-        </span>
+        <span v-if="spec.detail" class="text-muted">{{ spec.detail }}</span>
         <span class="flex-1" />
       </li>
     </ul>
@@ -285,12 +302,7 @@ function dismissReview(): void {
         :label="t('system.ipdb.field.file')"
         :hint="t('system.ipdb.hint.file')"
       >
-        <input
-          :id="id"
-          type="file"
-          class="text-[13px]"
-          @change="pickFile"
-        />
+        <input :id="id" type="file" class="text-[13px]" @change="pickFile" />
       </AppField>
       <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
       <div class="flex justify-end gap-2">
