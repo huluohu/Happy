@@ -208,6 +208,8 @@ export function dlnaProblem(error: unknown): string {
       return "files.folders.error.conflict";
     case "recovery_required":
       return "services.error.unavailable";
+    case "tls_required":
+      return "devices.dlna.error.tls_required";
     case "plan_missing":
     case "approval_binding":
     case "approval_expired":

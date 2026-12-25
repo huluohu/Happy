@@ -37,7 +37,8 @@
       "invalid": "Docker 之應不可讀。",
       "conflict": "況已變；復試之。",
       "recovery": "Docker 須復；稍後試之。",
-      "outcome_unknown": "果未知：復閱其況。"
+      "outcome_unknown": "果未知：復閱其況。",
+      "tls_required": "Docker 之管唯於 HTTPS 開。"
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "先止其服，後改其設。",
       "device_in_use": "器為他用。",
       "conflict": "夾已變；復試之。",
-      "picked": "擇一媒方可。"
+      "picked": "擇一媒方可。",
+      "tls_required": "DLNA 之管唯於 HTTPS 開。"
     },
     "empty": "未有 DLNA 之服。",
     "start": "立 DLNA 之服",
@@ -160,6 +162,9 @@
       "closed": "已閉"
     },
     "empty": "無活動之會。",
-    "httpsRequired": "Web 之端惟 HTTPS 可用。"
+    "httpsRequired": "Web 之端惟 HTTPS 可用。",
+    "error": {
+      "tls_required": "Web 終端之管唯於 HTTPS 開。"
+    }
   }
 }

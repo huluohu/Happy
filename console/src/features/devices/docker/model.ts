@@ -250,6 +250,8 @@ export function dockerProblem(error: unknown): string {
       return "devices.docker.error.recovery";
     case "outcome_unknown":
       return "devices.docker.error.outcome_unknown";
+    case "docker_transport_denied":
+      return "devices.docker.error.tls_required";
     case "plan_missing":
       return "services.error.plan_expired";
   }

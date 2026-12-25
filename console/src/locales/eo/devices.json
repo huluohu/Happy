@@ -37,7 +37,8 @@
       "invalid": "La Docker-respondo ne legeblas.",
       "conflict": "La stato avancis; refre\\u015digu kaj reprovu.",
       "recovery": "Docker bezonas reakiron; provu poste.",
-      "outcome_unknown": "La rezulto estas nekonata; refre\\u015digu kaj kontrolu la realan staton."
+      "outcome_unknown": "La rezulto estas nekonata; refre\\u015digu kaj kontrolu la realan staton.",
+      "tls_required": "Docker-administro disponeblas nur per HTTPS."
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "Unue haltigu la servon anta\\u016d ol \\u015dan\\u011di \\u011din.",
       "device_in_use": "La aparato estas uzata.",
       "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu.",
-      "picked": "Elektu almenaŭ unu dosieron."
+      "picked": "Elektu almenaŭ unu dosieron.",
+      "tls_required": "DLNA-administro disponeblas nur per HTTPS."
     },
     "empty": "Ankoraý ne DLNA-servoj.",
     "start": "Nova DLNA-servo",
@@ -160,6 +162,9 @@
       "closed": "Fermita"
     },
     "empty": "Neniuj aktivaj sesioj.",
-    "httpsRequired": "La web-terminalo funkcias nur per HTTPS."
+    "httpsRequired": "La web-terminalo funkcias nur per HTTPS.",
+    "error": {
+      "tls_required": "La termino disponeblas nur per HTTPS."
+    }
   }
 }

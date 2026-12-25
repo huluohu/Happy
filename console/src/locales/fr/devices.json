@@ -37,7 +37,8 @@
       "invalid": "La réponse Docker ne se laisse pas lire.",
       "conflict": "L'état a avancé ; rafraîchissez et réessayez.",
       "recovery": "Docker demande une récupération ; réessayez plus tard.",
-      "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
+      "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel.",
+      "tls_required": "La gestion Docker est disponible en HTTPS uniquement."
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "Arrêtez le service avant de changer sa configuration.",
       "device_in_use": "L'appareil est occupé.",
       "conflict": "Le dossier a changé ; rafraîchissez et réessayez.",
-      "picked": "Choisissez au moins un fichier média."
+      "picked": "Choisissez au moins un fichier média.",
+      "tls_required": "La gestion DLNA est disponible en HTTPS uniquement."
     },
     "empty": "Pas encore de service DLNA.",
     "start": "Nouveau service DLNA",
@@ -160,6 +162,9 @@
       "closed": "Fermée"
     },
     "empty": "Aucune session active.",
-    "httpsRequired": "Le terminal Web ne fonctionne qu'en HTTPS."
+    "httpsRequired": "Le terminal Web ne fonctionne qu'en HTTPS.",
+    "error": {
+      "tls_required": "Le terminal web est disponible en HTTPS uniquement."
+    }
   }
 }

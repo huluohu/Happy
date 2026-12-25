@@ -78,6 +78,14 @@ const status = computed(
 );
 const statusError = computed(() => statusQuery.error.value);
 
+function terminalProblem(error: unknown): string {
+  if (error instanceof ApiError && error.code === "terminal_transport_denied")
+    return "devices.terminal.error.tls_required";
+  if (error instanceof ApiError && error.code === "network_error")
+    return "common.error.network";
+  return "common.error.generic";
+}
+
 const tlsOrigin = computed(() => window.location.protocol === "https:");
 
 const columns = computed<Column[]>(() => [
@@ -103,7 +111,7 @@ const columns = computed<Column[]>(() => [
   </PageHeader>
 
   <AppAlert v-if="statusError && writable" tone="error">
-    {{ t("common.error.generic") }}
+    {{ t(terminalProblem(statusError)) }}
   </AppAlert>
   <p
     v-else-if="statusQuery.isPending.value && writable"

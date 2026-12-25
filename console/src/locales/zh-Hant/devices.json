@@ -37,7 +37,8 @@
       "invalid": "Docker 的應答無法解讀。",
       "conflict": "狀態已變化；請重新整理後重試。",
       "recovery": "Docker 需要恢復；請稍後重試。",
-      "outcome_unknown": "結果未知：請重新整理後確認實際狀態。"
+      "outcome_unknown": "結果未知：請重新整理後確認實際狀態。",
+      "tls_required": "Docker 管理只在 HTTPS 下開放。"
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "先停用服務，再改配置。",
       "device_in_use": "設備被佔用。",
       "conflict": "資料夾已變化；請重新整理後重試。",
-      "picked": "至少選擇一個媒體檔案。"
+      "picked": "至少選擇一個媒體檔案。",
+      "tls_required": "DLNA 管理只在 HTTPS 下開放。"
     },
     "empty": "還沒有 DLNA 服務。",
     "start": "新增 DLNA 服務",
@@ -160,6 +162,9 @@
       "closed": "已關閉"
     },
     "empty": "沒有活動的會話。",
-    "httpsRequired": "Web 終端只在 HTTPS 下可用。"
+    "httpsRequired": "Web 終端只在 HTTPS 下可用。",
+    "error": {
+      "tls_required": "Web 終端只在 HTTPS 下開放。"
+    }
   }
 }

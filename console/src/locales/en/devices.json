@@ -37,7 +37,8 @@
       "invalid": "The Docker answer cannot be read.",
       "conflict": "The state moved on; refresh and try again.",
       "recovery": "Docker needs recovery; try again later.",
-      "outcome_unknown": "The outcome is unknown; refresh and check the real state."
+      "outcome_unknown": "The outcome is unknown; refresh and check the real state.",
+      "tls_required": "Docker management is available over HTTPS only."
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "Stop the service before changing its configuration.",
       "device_in_use": "The device is in use.",
       "conflict": "The folder moved on; refresh and try again.",
-      "picked": "Pick at least one media file."
+      "picked": "Pick at least one media file.",
+      "tls_required": "DLNA management is available over HTTPS only."
     },
     "empty": "No DLNA services yet.",
     "start": "New DLNA service",
@@ -160,6 +162,9 @@
       "closed": "Closed"
     },
     "empty": "No active sessions.",
-    "httpsRequired": "The web terminal works only over HTTPS."
+    "httpsRequired": "The web terminal works only over HTTPS.",
+    "error": {
+      "tls_required": "The web terminal is available over HTTPS only."
+    }
   }
 }

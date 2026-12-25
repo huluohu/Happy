@@ -37,7 +37,8 @@
       "invalid": "Docker 的应答无法解读。",
       "conflict": "状态已变化；请刷新后重试。",
       "recovery": "Docker 需要恢复；请稍后重试。",
-      "outcome_unknown": "结果未知：请刷新后确认实际状态。"
+      "outcome_unknown": "结果未知：请刷新后确认实际状态。",
+      "tls_required": "Docker 管理只在 HTTPS 下开放。"
     }
   },
   "wol": {
@@ -122,7 +123,8 @@
       "requires_stop": "先停用服务，再改配置。",
       "device_in_use": "设备被占用。",
       "conflict": "文件夹已变化；请刷新后重试。",
-      "picked": "至少选择一个媒体文件。"
+      "picked": "至少选择一个媒体文件。",
+      "tls_required": "DLNA 管理只在 HTTPS 下开放。"
     },
     "empty": "还没有 DLNA 服务。",
     "start": "新建 DLNA 服务",
@@ -160,6 +162,9 @@
       "closed": "已关闭"
     },
     "empty": "没有活动的会话。",
-    "httpsRequired": "Web 终端只在 HTTPS 下可用。"
+    "httpsRequired": "Web 终端只在 HTTPS 下可用。",
+    "error": {
+      "tls_required": "Web 终端只在 HTTPS 下开放。"
+    }
   }
 }
