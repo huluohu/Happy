@@ -300,6 +300,11 @@
       "subject_binding": "用戶與服之繫不成。",
       "stage_unavailable": "憑之暫不可得。",
       "forbidden": "FTP 之掌惟 HTTPS 下管理員有之。"
+    },
+    "suspend": "暫",
+    "account": {
+      "title": "暫其戶",
+      "body": "戶 {account} 將暫其訪。"
     }
   },
   "rclone": {

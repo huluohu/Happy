@@ -300,6 +300,11 @@
       "subject_binding": "用户与服务的绑定不成立。",
       "stage_unavailable": "凭据暂存不可用。",
       "forbidden": "FTP 管理只对 HTTPS 下的管理员开放。"
+    },
+    "suspend": "挂起",
+    "account": {
+      "title": "挂起账户",
+      "body": "账户 {account} 将暂停 FTP 访问。"
     }
   },
   "rclone": {

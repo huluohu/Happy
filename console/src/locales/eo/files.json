@@ -300,6 +300,11 @@
       "subject_binding": "La ligado de la uzanto al la servo ne tenas.",
       "stage_unavailable": "Akreditaĵa enatendigo nedisponeblas.",
       "forbidden": "FTP-mastrumado estas por administrantoj per HTTPS."
+    },
+    "suspend": "Suspendi",
+    "account": {
+      "title": "Suspendi konto",
+      "body": "Konto {account} perdos FTP-aliron."
     }
   },
   "rclone": {

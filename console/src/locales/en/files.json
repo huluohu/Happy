@@ -300,6 +300,11 @@
       "subject_binding": "The user's binding to the service does not hold.",
       "stage_unavailable": "Credential staging is unavailable.",
       "forbidden": "FTP management is for administrators over HTTPS."
+    },
+    "suspend": "Suspend",
+    "account": {
+      "title": "Suspend account",
+      "body": "Account {account} will lose FTP access."
     }
   },
   "rclone": {

@@ -300,6 +300,11 @@
       "subject_binding": "La liaison de l'utilisateur au service ne tient pas.",
       "stage_unavailable": "La mise en attente des identifiants est indisponible.",
       "forbidden": "La gestion FTP est pour les administrateurs en HTTPS."
+    },
+    "suspend": "Suspendre",
+    "account": {
+      "title": "Suspendre le compte",
+      "body": "Le compte {account} perdra l'accès FTP."
     }
   },
   "rclone": {

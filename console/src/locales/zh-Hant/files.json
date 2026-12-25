@@ -300,6 +300,11 @@
       "subject_binding": "用戶與服務的綁定不成立。",
       "stage_unavailable": "憑據暫存不可用。",
       "forbidden": "FTP 管理只對 HTTPS 下的管理員開放。"
+    },
+    "suspend": "暫停",
+    "account": {
+      "title": "暫停帳戶",
+      "body": "帳戶 {account} 將暫停 FTP 存取。"
     }
   },
   "rclone": {
