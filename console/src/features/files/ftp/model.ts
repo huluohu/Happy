@@ -248,6 +248,9 @@ export function ftpProblem(error: unknown): string {
     case "business_auth_invalid":
     case "invalid_key":
       return "files.ftp.error.invalid";
+    case "password_invalid":
+    case "password_blocked":
+      return "files.ftp.error.password";
     case "ftp_conflict":
       return "files.ftp.error.conflict";
     case "ftp_credentials_required":

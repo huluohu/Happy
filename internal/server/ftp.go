@@ -26,7 +26,8 @@ func ftpError(w http.ResponseWriter, e error) {
 		status = 404
 	case "capacity", "ftp_busy", "business_auth_capacity", "password_busy":
 		status = 429
-	case "ftp_invalid", "business_auth_invalid", "invalid_key":
+	case "ftp_invalid", "business_auth_invalid", "invalid_key",
+		"password_invalid", "password_blocked":
 		status = 400
 	case "approval_binding", "approval_expired", "config_conflict", "idempotency_conflict", "ftp_conflict", "ftp_credentials_required", "ftp_tls_required", "ftp_initialization_unknown", "ftp_subject_binding", "business_auth_stage_unavailable":
 		status = 409
