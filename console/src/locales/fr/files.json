@@ -269,7 +269,8 @@
       "name": "Nom",
       "listen": "Écoute",
       "sessions": "Plafond de sessions",
-      "state": "État"
+      "state": "État",
+      "actions": "Actions"
     },
     "mode": {
       "explicit": "TLS explicite",

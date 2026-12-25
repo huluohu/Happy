@@ -71,6 +71,12 @@ const columns = computed<Column[]>(() => [
     phone: false,
   },
   { key: "state", label: t("files.ftp.column.state"), width: "120px" },
+  {
+    key: "actions",
+    label: t("files.ftp.column.actions"),
+    width: "220px",
+    phone: false,
+  },
 ]);
 
 const stateOf = (service: FTPServiceState) =>

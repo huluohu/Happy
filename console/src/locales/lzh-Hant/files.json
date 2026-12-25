@@ -269,7 +269,8 @@
       "name": "名",
       "listen": "聽",
       "sessions": "會之限",
-      "state": "況"
+      "state": "況",
+      "actions": "操作"
     },
     "mode": {
       "explicit": "顯 TLS",

@@ -269,7 +269,8 @@
       "name": "名称",
       "listen": "监听",
       "sessions": "会话上限",
-      "state": "状态"
+      "state": "状态",
+      "actions": "操作"
     },
     "mode": {
       "explicit": "显式 TLS",

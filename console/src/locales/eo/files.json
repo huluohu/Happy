@@ -269,7 +269,8 @@
       "name": "Nomo",
       "listen": "Aŭskulto",
       "sessions": "Limo de sesioj",
-      "state": "Stato"
+      "state": "Stato",
+      "actions": "Agoj"
     },
     "mode": {
       "explicit": "Eksplika TLS",

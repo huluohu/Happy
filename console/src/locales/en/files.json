@@ -269,7 +269,8 @@
       "name": "Name",
       "listen": "Listen",
       "sessions": "Session cap",
-      "state": "State"
+      "state": "State",
+      "actions": "Actions"
     },
     "mode": {
       "explicit": "Explicit TLS",
