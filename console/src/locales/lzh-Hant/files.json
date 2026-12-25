@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "容之報，惟管理之員得閱。"
     }
+  },
+  "vault": {
+    "title": "檔之治",
+    "description": "己之私庫：納之、取之、易其名、投紙簍，皆經復核。",
+    "upload": "納檔",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "empty": "庫猶空。",
+    "emptySearch": "無合者。",
+    "search": "索檔名",
+    "download": "取",
+    "rename": "易名",
+    "trash": "投簍",
+    "restore": "復",
+    "limits": "至多 {files} 檔，單檔至多 {size}。",
+    "filter": {
+      "label": "以處擇之",
+      "active": "在庫",
+      "trash": "紙簍"
+    },
+    "column": {
+      "name": "名",
+      "size": "大小",
+      "sha": "紋",
+      "actions": "行"
+    },
+    "uploadTitle": "納檔",
+    "uploadDescription": "字節先暫，復認乃入。",
+    "renameTitle": "易檔之名",
+    "field": {
+      "file": "檔",
+      "name": "名"
+    },
+    "change": {
+      "name": "名",
+      "trash": "處"
+    },
+    "review": {
+      "title": "{name} 之改",
+      "body": "認後依收據而行。"
+    },
+    "trash2": "紙簍",
+    "keep": "在庫",
+    "result": {
+      "applied": "已行。",
+      "unknown": "果未知：復閱其況。"
+    },
+    "error": {
+      "invalid": "庫之應答不可讀。",
+      "forbidden": "庫卻此訪。",
+      "not_found": "檔不在庫。",
+      "conflict": "同名已在，或版已變。",
+      "size": "檔逾其限。",
+      "media": "傳之編碼不合。",
+      "capacity": "庫滿。",
+      "unavailable": "檔之儲暫不可得。",
+      "file_missing": "先擇檔。"
+    }
   }
 }

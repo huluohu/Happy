@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "容量报告只对管理员开放。"
     }
+  },
+  "vault": {
+    "title": "文件管理",
+    "description": "你自己的私有文件库：上传、下载、改名与纸篓，改动都经复核。",
+    "upload": "上传文件",
+    "readonly": "你只能查看；改动需要管理员。",
+    "empty": "文件库还是空的。",
+    "emptySearch": "没有匹配的文件。",
+    "search": "搜索文件名",
+    "download": "下载",
+    "rename": "改名",
+    "trash": "进纸篓",
+    "restore": "恢复",
+    "limits": "最多 {files} 个文件，单个至多 {size}。",
+    "filter": {
+      "label": "按位置筛选",
+      "active": "在库",
+      "trash": "纸篓"
+    },
+    "column": {
+      "name": "名称",
+      "size": "大小",
+      "sha": "指纹",
+      "actions": "操作"
+    },
+    "uploadTitle": "上传文件",
+    "uploadDescription": "字节先暂存，复核确认才会入库。",
+    "renameTitle": "给文件改名",
+    "field": {
+      "file": "文件",
+      "name": "名称"
+    },
+    "change": {
+      "name": "名称",
+      "trash": "位置"
+    },
+    "review": {
+      "title": "对 {name} 的改动",
+      "body": "确认后按收据生效。"
+    },
+    "trash2": "纸篓",
+    "keep": "在库",
+    "result": {
+      "applied": "已应用。",
+      "unknown": "结果未知：请刷新后确认实际状态。"
+    },
+    "error": {
+      "invalid": "文件库的应答无法解读。",
+      "forbidden": "文件库拒绝这次访问。",
+      "not_found": "文件不在库里。",
+      "conflict": "同名文件已在库中，或版本已变化。",
+      "size": "文件超出允许的大小。",
+      "media": "传输的编码不对。",
+      "capacity": "文件库满了。",
+      "unavailable": "文件存储暂时不可用。",
+      "file_missing": "请先选择文件。"
+    }
   }
 }

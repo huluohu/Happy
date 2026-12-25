@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "容量報告只對管理員開放。"
     }
+  },
+  "vault": {
+    "title": "檔案管理",
+    "description": "你自己的私有檔案庫：上傳、下載、改名與紙簍，改動都經複核。",
+    "upload": "上傳檔案",
+    "readonly": "你只能查看；改動需要管理員。",
+    "empty": "檔案庫還是空的。",
+    "emptySearch": "沒有匹配的檔案。",
+    "search": "搜尋檔名",
+    "download": "下載",
+    "rename": "改名",
+    "trash": "進紙簍",
+    "restore": "恢復",
+    "limits": "最多 {files} 個檔案，單個至多 {size}。",
+    "filter": {
+      "label": "按位置篩選",
+      "active": "在庫",
+      "trash": "紙簍"
+    },
+    "column": {
+      "name": "名稱",
+      "size": "大小",
+      "sha": "指紋",
+      "actions": "操作"
+    },
+    "uploadTitle": "上傳檔案",
+    "uploadDescription": "位元組先暫存，複核確認才會入庫。",
+    "renameTitle": "給檔案改名",
+    "field": {
+      "file": "檔案",
+      "name": "名稱"
+    },
+    "change": {
+      "name": "名稱",
+      "trash": "位置"
+    },
+    "review": {
+      "title": "對 {name} 的改動",
+      "body": "確認後按收據生效。"
+    },
+    "trash2": "紙簍",
+    "keep": "在庫",
+    "result": {
+      "applied": "已應用。",
+      "unknown": "結果未知：請重新整理後確認實際狀態。"
+    },
+    "error": {
+      "invalid": "檔案庫的應答無法解讀。",
+      "forbidden": "檔案庫拒絕這次存取。",
+      "not_found": "檔案不在庫裡。",
+      "conflict": "同名檔案已在庫中，或版本已變化。",
+      "size": "檔案超出允許的大小。",
+      "media": "傳輸的編碼不對。",
+      "capacity": "檔案庫滿了。",
+      "unavailable": "檔案儲存暫時不可用。",
+      "file_missing": "請先選擇檔案。"
+    }
   }
 }

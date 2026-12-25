@@ -110,6 +110,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.storage.title" },
       },
       {
+        path: "files/files",
+        name: "files",
+        component: () => import("../features/files/VaultPage.vue"),
+        meta: { title: "files.vault.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

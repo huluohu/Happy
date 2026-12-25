@@ -138,3 +138,83 @@ export async function download(
     )?.[1] ?? "";
   return { filename, content: await response.text() };
 }
+
+/**
+ * Sends raw bytes with an extra header, the way the file vault moves its
+ * payloads: metadata rides in headers, the body is the file itself.
+ */
+export async function rawPost(
+  path: string,
+  body: Blob | ArrayBuffer | string,
+  headers: Record<string, string>,
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        ...(stamps === null
+          ? undefined
+          : {
+              "X-Happy-Session": stamps.session,
+              "X-Happy-Owner": stamps.owner,
+            }),
+        ...headers,
+      },
+      body,
+    });
+  } catch (error) {
+    throw error instanceof DOMException && error.name === "AbortError"
+      ? error
+      : new ApiError(0, "network_error");
+  }
+  if (response.status === 401) {
+    sessionEnded?.();
+    throw new ApiError(401, "unauthorized");
+  }
+  if (!response.ok)
+    throw new ApiError(response.status, await errorCode(response));
+  return response;
+}
+
+/** Reads a non-JSON answer as bytes with the server's filename. */
+export async function downloadBytes(
+  path: string,
+  body: unknown,
+): Promise<{ filename: string; bytes: ArrayBuffer }> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        ...(stamps === null
+          ? undefined
+          : {
+              "X-Happy-Session": stamps.session,
+              "X-Happy-Owner": stamps.owner,
+            }),
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    throw error instanceof DOMException && error.name === "AbortError"
+      ? error
+      : new ApiError(0, "network_error");
+  }
+  if (response.status === 401) {
+    sessionEnded?.();
+    throw new ApiError(401, "unauthorized");
+  }
+  if (!response.ok)
+    throw new ApiError(response.status, await errorCode(response));
+  const filename =
+    /filename\*?=(?:UTF-8'')?"?([^";]+)"?/.exec(
+      response.headers.get("Content-Disposition") ?? "",
+    )?.[1] ?? "";
+  return { filename, bytes: await response.arrayBuffer() };
+}

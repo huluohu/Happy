@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "Le rapport de capacité est réservé aux administrateurs."
     }
+  },
+  "vault": {
+    "title": "Fichiers",
+    "description": "Votre coffre privé : téléverser, télécharger, renommer et mettre à la corbeille, chaque changement passe en revue.",
+    "upload": "Téléverser un fichier",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "empty": "Le coffre est vide.",
+    "emptySearch": "Aucun fichier correspondant.",
+    "search": "Rechercher des noms",
+    "download": "Télécharger",
+    "rename": "Renommer",
+    "trash": "Mettre à la corbeille",
+    "restore": "Restaurer",
+    "limits": "Au plus {files} fichiers, {size} chacun.",
+    "filter": {
+      "label": "Filtrer par place",
+      "active": "Conservés",
+      "trash": "Corbeille"
+    },
+    "column": {
+      "name": "Nom",
+      "size": "Taille",
+      "sha": "Empreinte",
+      "actions": "Actions"
+    },
+    "uploadTitle": "Téléverser un fichier",
+    "uploadDescription": "Les octets passent d'abord en attente ; seule une revue confirmée les stocke.",
+    "renameTitle": "Renommer un fichier",
+    "field": {
+      "file": "Fichier",
+      "name": "Nom"
+    },
+    "change": {
+      "name": "Nom",
+      "trash": "Place"
+    },
+    "review": {
+      "title": "Un changement sur {name}",
+      "body": "Confirmé, il prend effet par reçu."
+    },
+    "trash2": "Corbeille",
+    "keep": "Conservé",
+    "result": {
+      "applied": "Appliqué.",
+      "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
+    },
+    "error": {
+      "invalid": "La réponse du coffre ne se laisse pas lire.",
+      "forbidden": "Le coffre a refusé cet accès.",
+      "not_found": "Le fichier n'est pas dans le coffre.",
+      "conflict": "Un fichier de ce nom existe déjà, ou la version a avancé.",
+      "size": "Le fichier dépasse la taille permise.",
+      "media": "L'encodage du transfert est faux.",
+      "capacity": "Le coffre est plein.",
+      "unavailable": "Le stockage est indisponible pour l'instant.",
+      "file_missing": "Choisissez d'abord un fichier."
+    }
   }
 }

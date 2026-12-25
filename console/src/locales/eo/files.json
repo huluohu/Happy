@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "La kapacita raporto estas nur por administrantoj."
     }
+  },
+  "vault": {
+    "title": "Dosieroj",
+    "description": "Via propra privata fonto: enigi, eligi, renomi kaj forigi en rubujon, ĉiu ŝanĝo tra revizio.",
+    "upload": "Enigi dosieron",
+    "readonly": "Vi nur povas rigardi; ŝanĝoj bezonas administranton.",
+    "empty": "La fonto estas malplena.",
+    "emptySearch": "Neniuj kongruaj dosieroj.",
+    "search": "Serĉi dosiernomojn",
+    "download": "Eligi",
+    "rename": "Renomi",
+    "trash": "Rubujen",
+    "restore": "Restaŭri",
+    "limits": "Maksimume {files} dosieroj, {size} ĉiu.",
+    "filter": {
+      "label": "Filtri laŭ loko",
+      "active": "Konservitaj",
+      "trash": "Rubujo"
+    },
+    "column": {
+      "name": "Nomo",
+      "size": "Grandeco",
+      "sha": "Fingropremo",
+      "actions": "Agoj"
+    },
+    "uploadTitle": "Enigi dosieron",
+    "uploadDescription": "La bajtoj unue enatendiĝas; nur konfirmita revizio ilin konservas.",
+    "renameTitle": "Renomi dosieron",
+    "field": {
+      "file": "Dosiero",
+      "name": "Nomo"
+    },
+    "change": {
+      "name": "Nomo",
+      "trash": "Loko"
+    },
+    "review": {
+      "title": "Ŝanĝo al {name}",
+      "body": "Konfirmita, ĝi efektiviĝas per ricevilo."
+    },
+    "trash2": "Rubujo",
+    "keep": "Konservita",
+    "result": {
+      "applied": "Aplikita.",
+      "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton."
+    },
+    "error": {
+      "invalid": "La respondo de la fonto ne legeblas.",
+      "forbidden": "La fonto rifuzis ĉi tiun aliron.",
+      "not_found": "La dosiero ne estas en la fonto.",
+      "conflict": "Dosiero kun tiu nomo jam konserviĝas, aŭ la versio avancis.",
+      "size": "La dosiero superas la permesatan grandecon.",
+      "media": "La transkodo de la transigo malĝustas.",
+      "capacity": "La fonto estas plena.",
+      "unavailable": "La dosierstokado nuntempe nedisponeblas.",
+      "file_missing": "Unue elektu dosieron."
+    }
   }
 }

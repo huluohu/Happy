@@ -27,5 +27,62 @@
     "error": {
       "forbidden": "The capacity report is for administrators only."
     }
+  },
+  "vault": {
+    "title": "Files",
+    "description": "Your own private vault: upload, download, rename and trash, every change through review.",
+    "upload": "Upload a file",
+    "readonly": "You can only look; changes take an administrator.",
+    "empty": "The vault is empty.",
+    "emptySearch": "No matching files.",
+    "search": "Search file names",
+    "download": "Download",
+    "rename": "Rename",
+    "trash": "Trash",
+    "restore": "Restore",
+    "limits": "At most {files} files, {size} each.",
+    "filter": {
+      "label": "Filter by place",
+      "active": "Kept",
+      "trash": "Trash"
+    },
+    "column": {
+      "name": "Name",
+      "size": "Size",
+      "sha": "Fingerprint",
+      "actions": "Actions"
+    },
+    "uploadTitle": "Upload a file",
+    "uploadDescription": "The bytes stage first; only a confirmed review stores them.",
+    "renameTitle": "Rename a file",
+    "field": {
+      "file": "File",
+      "name": "Name"
+    },
+    "change": {
+      "name": "Name",
+      "trash": "Place"
+    },
+    "review": {
+      "title": "A change to {name}",
+      "body": "Once confirmed it takes effect by receipt."
+    },
+    "trash2": "Trash",
+    "keep": "Kept",
+    "result": {
+      "applied": "Applied.",
+      "unknown": "The outcome is unknown; refresh and check the real state."
+    },
+    "error": {
+      "invalid": "The vault's answer cannot be read.",
+      "forbidden": "The vault refused this access.",
+      "not_found": "The file is not in the vault.",
+      "conflict": "A file by that name is already stored, or the version moved on.",
+      "size": "The file is larger than allowed.",
+      "media": "The transfer's encoding is wrong.",
+      "capacity": "The vault is full.",
+      "unavailable": "The file storage is unavailable right now.",
+      "file_missing": "Choose a file first."
+    }
   }
 }
