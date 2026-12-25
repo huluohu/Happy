@@ -54,7 +54,7 @@ const catalogQuery = useQuery({
   queryKey: ["dav-catalog"],
   queryFn: fetchCatalog,
   retry: false,
-  enabled: writable.value && status.value?.configured === true,
+  enabled: computed(() => writable.value && status.value?.configured === true),
 });
 const catalog = computed(
   () => catalogQuery.data.value as SourceCatalog | undefined,
