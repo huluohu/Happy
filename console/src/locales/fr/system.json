@@ -1,0 +1,43 @@
+{
+  "history": {
+    "title": "Tâches & audit",
+    "description": "Ce que chaque service a servi, et combien de temps l'enregistrement survit.",
+    "policy": "Politique de rétention",
+    "policyTitle": "Politique de rétention",
+    "enabled": "Enregistrement",
+    "disabled": "Arrêté",
+    "retained": "Conservées",
+    "dropped": "Abandonnées",
+    "retention": "Les enregistrements durent {hours} heures, au plus {max} entrées.",
+    "query": "Requête",
+    "search": "Rechercher",
+    "next": "Page suivante",
+    "empty": "Aucun enregistrement correspondant.",
+    "reviewTitle": "Modifier la politique de rétention ?",
+    "reviewBody": "Confirmé, cela prend effet par reçu.",
+    "on": "On",
+    "off": "Off",
+    "field": {
+      "service": "Service",
+      "status": "Classe d'état",
+      "retentionHours": "Heures de rétention",
+      "maxEntries": "Entrées max"
+    },
+    "column": {
+      "at": "Heure",
+      "service": "Service",
+      "method": "Méthode",
+      "status": "État",
+      "duration": "Durée"
+    },
+    "error": {
+      "blocked": "Le journal d'audit est temporairement bloqué.",
+      "unknown": "Le résultat du journal d'audit est inconnu.",
+      "invalid": "La requête d'audit ne peut être acceptée.",
+      "numbers": "Heures et entrées doivent être des entiers positifs."
+    },
+    "result": {
+      "applied": "Appliqué."
+    }
+  }
+}

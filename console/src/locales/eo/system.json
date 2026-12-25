@@ -1,0 +1,43 @@
+{
+  "history": {
+    "title": "Taskoj & analizo",
+    "description": "Kion ĉiu servo servegis, kaj kiom longa la registro pluvivas.",
+    "policy": "Konserva politiko",
+    "policyTitle": "Konserva politiko",
+    "enabled": "Registrante",
+    "disabled": "Haltigita",
+    "retained": "Konservitaj",
+    "dropped": "Forĵetitaj",
+    "retention": "Registroj pluvivas {hours} horojn, maksimume {max} enirojn.",
+    "query": "Demando",
+    "search": "Serĉi",
+    "next": "Sekva paĝo",
+    "empty": "Neniuj kongruaj registroj.",
+    "reviewTitle": "Ŝanĝi la konservan politikon?",
+    "reviewBody": "Konfirmita, ĝi efektiviĝas per ricevilo.",
+    "on": "On",
+    "off": "Off",
+    "field": {
+      "service": "Servo",
+      "status": "Stata klaso",
+      "retentionHours": "Konservaj horoj",
+      "maxEntries": "Maks eniroj"
+    },
+    "column": {
+      "at": "Tempo",
+      "service": "Servo",
+      "method": "Metodo",
+      "status": "Stato",
+      "duration": "Daŭro"
+    },
+    "error": {
+      "blocked": "La analiza registro estas provizore blokita.",
+      "unknown": "La rezulto de la analiza registro estas nekonata.",
+      "invalid": "La analiza demando ne akcepteblas.",
+      "numbers": "Horoj kaj eniroj devas esti pozitivaj entjeroj."
+    },
+    "result": {
+      "applied": "Aplikita."
+    }
+  }
+}

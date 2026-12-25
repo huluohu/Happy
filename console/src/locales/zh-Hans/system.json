@@ -1,0 +1,43 @@
+{
+  "history": {
+    "title": "作业与审计",
+    "description": "各服务处理过的请求记录，以及记录保留多久。",
+    "policy": "保留策略",
+    "policyTitle": "保留策略",
+    "enabled": "记录中",
+    "disabled": "已停用",
+    "retained": "留存条数",
+    "dropped": "已丢弃",
+    "retention": "记录保留 {hours} 小时，至多 {max} 条。",
+    "query": "查询",
+    "search": "查询",
+    "next": "下一页",
+    "empty": "没有匹配的记录。",
+    "reviewTitle": "修改保留策略？",
+    "reviewBody": "确认后按收据生效。",
+    "on": "开",
+    "off": "关",
+    "field": {
+      "service": "服务名",
+      "status": "状态类",
+      "retentionHours": "保留小时数",
+      "maxEntries": "最大条数"
+    },
+    "column": {
+      "at": "时间",
+      "service": "服务",
+      "method": "方法",
+      "status": "状态",
+      "duration": "耗时"
+    },
+    "error": {
+      "blocked": "审计记录暂被阻塞。",
+      "unknown": "审计记录结果未知。",
+      "invalid": "审计查询无法接受。",
+      "numbers": "小时数与条数须为正整数。"
+    },
+    "result": {
+      "applied": "已应用。"
+    }
+  }
+}

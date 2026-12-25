@@ -110,6 +110,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.tls.title" },
       },
       {
+        path: "system/history",
+        name: "history",
+        component: () => import("../features/system/HistoryPage.vue"),
+        meta: { title: "system.history.title" },
+      },
+      {
         path: "files/storage",
         name: "storage",
         component: () => import("../features/files/StoragePage.vue"),

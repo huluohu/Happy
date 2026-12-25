@@ -1,0 +1,43 @@
+{
+  "history": {
+    "title": "業與察",
+    "description": "各服所受之請求，及所存之久暫。",
+    "policy": "存之策",
+    "policyTitle": "存之策",
+    "enabled": "錄中",
+    "disabled": "已止",
+    "retained": "存之數",
+    "dropped": "已棄",
+    "retention": "錄存 {hours} 時，至多 {max} 條。",
+    "query": "查",
+    "search": "查",
+    "next": "次頁",
+    "empty": "無合之錄。",
+    "reviewTitle": "改存之策乎？",
+    "reviewBody": "認後依收據而行。",
+    "on": "啟",
+    "off": "止",
+    "field": {
+      "service": "服名",
+      "status": "態類",
+      "retentionHours": "存之時數",
+      "maxEntries": "至多條數"
+    },
+    "column": {
+      "at": "時",
+      "service": "服",
+      "method": "法",
+      "status": "態",
+      "duration": "耗"
+    },
+    "error": {
+      "blocked": "察錄暫塞。",
+      "unknown": "察錄之果未卜。",
+      "invalid": "察之問不可受。",
+      "numbers": "時數與條數須正整。"
+    },
+    "result": {
+      "applied": "已行。"
+    }
+  }
+}

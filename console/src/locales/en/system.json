@@ -1,0 +1,43 @@
+{
+  "history": {
+    "title": "Jobs & audit",
+    "description": "What each service served, and how long the record survives.",
+    "policy": "Retention policy",
+    "policyTitle": "Retention policy",
+    "enabled": "Recording",
+    "disabled": "Stopped",
+    "retained": "Retained",
+    "dropped": "Dropped",
+    "retention": "Records survive {hours} hours, at most {max} entries.",
+    "query": "Query",
+    "search": "Search",
+    "next": "Next page",
+    "empty": "No matching records.",
+    "reviewTitle": "Change the retention policy?",
+    "reviewBody": "Once confirmed it takes effect by receipt.",
+    "on": "On",
+    "off": "Off",
+    "field": {
+      "service": "Service",
+      "status": "Status class",
+      "retentionHours": "Retention hours",
+      "maxEntries": "Max entries"
+    },
+    "column": {
+      "at": "Time",
+      "service": "Service",
+      "method": "Method",
+      "status": "Status",
+      "duration": "Duration"
+    },
+    "error": {
+      "blocked": "The audit log is temporarily blocked.",
+      "unknown": "The audit log outcome is unknown.",
+      "invalid": "The audit query cannot be accepted.",
+      "numbers": "Hours and entries must be positive integers."
+    },
+    "result": {
+      "applied": "Applied."
+    }
+  }
+}
