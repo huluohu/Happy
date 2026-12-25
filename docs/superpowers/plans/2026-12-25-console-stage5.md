@@ -18,7 +18,9 @@
 
 ### Task 1: Docker 页
 
-`/devices/docker`。容器清单与操作，以接口梳理结论为准。
+`/devices/docker`（路由名 `docker`）。容器清单与操作。
+
+**实现说明（2026-12-25，已完成）**：status 七端点模型（六语言）；启停经 review；blocked/restart_locked 如实禁用；历史列 receipts。
 
 ### Task 2: Web 终端页
 
@@ -26,7 +28,9 @@
 
 ### Task 3: WOL 页
 
-`/devices/wol`。接口列表、发送预览→执行→结果。
+`/devices/wol`（路由名 `wol`）。接口列表、发送预览→执行→结果。
+
+**实现说明（2026-12-25，已完成）**：interfaces 五种不可用原因如实显示；send preview→review→execute→result→unknown-acknowledge（未知结果先确认才能再发）。WOL 配置（Spec kind wol）的编辑仍走旧控制台的通用合同，本页只做发送。
 
 ### Task 4: DLNA 页
 
