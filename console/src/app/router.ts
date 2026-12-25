@@ -128,6 +128,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "system.icons.title" },
       },
       {
+        path: "system/passkey",
+        name: "passkey",
+        component: () => import("../features/system/PasskeyPage.vue"),
+        meta: { title: "system.passkey.title" },
+      },
+      {
         path: "files/storage",
         name: "storage",
         component: () => import("../features/files/StoragePage.vue"),

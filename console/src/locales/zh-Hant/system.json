@@ -120,5 +120,65 @@
     "result": {
       "applied": "已應用。"
     }
+  },
+  "passkey": {
+    "title": "Passkey",
+    "description": "以指紋、面孔或裝置代替密碼登入。",
+    "yours": "你的 Passkey",
+    "explainer": "Passkey 保存在建立它的瀏覽器或裝置上。在每一台用來登入的裝置上各建立一個。",
+    "empty": "還沒有 Passkey。",
+    "addFirst": "建立第一個 Passkey",
+    "add": "新增 Passkey",
+    "addTitle": "新增 Passkey",
+    "continue": "繼續",
+    "waiting": "請依照瀏覽器的提示建立 Passkey。",
+    "remove": "移除",
+    "removeTitle": "移除 Passkey",
+    "removeBody": "移除「{name}」？之後將無法再用它登入。",
+    "limit": "此帳戶的 Passkey 已達上限（{max} 個）。請先移除一個再新增。",
+    "synced": "已同步至帳戶",
+    "onDevice": "僅在此裝置上",
+    "never": "從未",
+    "column": {
+      "label": "名稱",
+      "kept": "保存方式",
+      "created": "建立於",
+      "lastUsed": "上次使用",
+      "actions": "操作"
+    },
+    "field": {
+      "label": "名稱",
+      "password": "目前的密碼",
+      "operation": "變更",
+      "rpId": "可用於"
+    },
+    "hint": {
+      "label": "用來分辨是哪台裝置，例如「工作筆電」。",
+      "password": "新增 Passkey 前需確認是你本人。"
+    },
+    "operation": {
+      "add": "新增",
+      "remove": "移除",
+      "removed": "已移除"
+    },
+    "reviewTitle": "確認 Passkey 變更",
+    "reviewBody": "套用前不會有任何變動。",
+    "result": {
+      "added": "Passkey 已新增。",
+      "removed": "Passkey 已移除。"
+    },
+    "error": {
+      "label": "為 Passkey 取個名稱，最多 64 個字元。",
+      "password": "請輸入目前的密碼。",
+      "reauth": "目前的密碼不正確。",
+      "limit": "此帳戶已有 8 個 Passkey。",
+      "transport": "使用 Passkey 需透過 HTTPS 開啟頁面，或就在本機上開啟。",
+      "notFound": "這個 Passkey 已不存在。",
+      "unavailable": "此處無法使用 Passkey：此實例不以本機帳戶登入。",
+      "changed": "你操作期間 Passkey 有所變動，請重新開始。",
+      "invalid": "瀏覽器沒有回傳可用的 Passkey，請再試一次。",
+      "cancelled": "提示已關閉，沒有任何變動。"
+    },
+    "removeNote": "以其登入的工作階段都會失效。若你正是以它登入的，目前的工作階段也會結束。"
   }
 }

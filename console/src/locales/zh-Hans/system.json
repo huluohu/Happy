@@ -120,5 +120,65 @@
     "result": {
       "applied": "已应用。"
     }
+  },
+  "passkey": {
+    "title": "Passkey",
+    "description": "用指纹、面容或设备代替密码登录。",
+    "yours": "你的 Passkey",
+    "explainer": "Passkey 保存在创建它的浏览器或设备上。在每一台用来登录的设备上各创建一个。",
+    "empty": "还没有 Passkey。",
+    "addFirst": "创建第一个 Passkey",
+    "add": "添加 Passkey",
+    "addTitle": "添加 Passkey",
+    "continue": "继续",
+    "waiting": "请按浏览器的提示创建 Passkey。",
+    "remove": "移除",
+    "removeTitle": "移除 Passkey",
+    "removeBody": "移除“{name}”？之后将无法再用它登录。",
+    "limit": "此账户的 Passkey 已达上限（{max} 个）。请先移除一个再添加。",
+    "synced": "已同步到账户",
+    "onDevice": "仅在此设备上",
+    "never": "从未",
+    "column": {
+      "label": "名称",
+      "kept": "保存方式",
+      "created": "创建于",
+      "lastUsed": "上次使用",
+      "actions": "操作"
+    },
+    "field": {
+      "label": "名称",
+      "password": "当前密码",
+      "operation": "改动",
+      "rpId": "可用于"
+    },
+    "hint": {
+      "label": "用来分辨是哪台设备，例如“工作笔记本”。",
+      "password": "添加 Passkey 前需要确认是你本人。"
+    },
+    "operation": {
+      "add": "添加",
+      "remove": "移除",
+      "removed": "已移除"
+    },
+    "reviewTitle": "确认 Passkey 改动",
+    "reviewBody": "应用之前不会有任何变化。",
+    "result": {
+      "added": "Passkey 已添加。",
+      "removed": "Passkey 已移除。"
+    },
+    "error": {
+      "label": "给 Passkey 起个名字，最多 64 个字符。",
+      "password": "请输入当前密码。",
+      "reauth": "当前密码不对。",
+      "limit": "此账户已有 8 个 Passkey。",
+      "transport": "使用 Passkey 需要通过 HTTPS 打开页面，或就在本机上打开。",
+      "notFound": "这个 Passkey 已不存在。",
+      "unavailable": "这里无法使用 Passkey：此实例不使用本地账户登录。",
+      "changed": "你操作期间 Passkey 发生了变化，请重新开始。",
+      "invalid": "浏览器没有返回可用的 Passkey，请重试。",
+      "cancelled": "提示已被关闭，没有任何变化。"
+    },
+    "removeNote": "用它登录的会话都会失效。如果你正是用它登录的，当前会话也会结束。"
   }
 }

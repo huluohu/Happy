@@ -120,5 +120,65 @@
     "result": {
       "applied": "Appliqué."
     }
+  },
+  "passkey": {
+    "title": "Passkeys",
+    "description": "Connectez-vous avec votre empreinte, votre visage ou un appareil plutôt qu’un mot de passe.",
+    "yours": "Vos passkeys",
+    "explainer": "Un passkey est conservé par le navigateur ou l’appareil sur lequel vous le créez. Créez-en un sur chaque appareil depuis lequel vous vous connectez.",
+    "empty": "Aucun passkey pour l’instant.",
+    "addFirst": "Créer votre premier passkey",
+    "add": "Ajouter un passkey",
+    "addTitle": "Ajouter un passkey",
+    "continue": "Continuer",
+    "waiting": "Suivez l’invite de votre navigateur pour créer le passkey.",
+    "remove": "Retirer",
+    "removeTitle": "Retirer le passkey",
+    "removeBody": "Retirer « {name} » ? Vous ne pourrez plus vous connecter avec.",
+    "limit": "Ce compte détient déjà tous ses passkeys ({max}). Retirez-en un avant d’en ajouter un autre.",
+    "synced": "Synchronisé avec votre compte",
+    "onDevice": "Uniquement sur cet appareil",
+    "never": "Jamais",
+    "column": {
+      "label": "Nom",
+      "kept": "Conservation",
+      "created": "Créé",
+      "lastUsed": "Dernière utilisation",
+      "actions": "Actions"
+    },
+    "field": {
+      "label": "Nom",
+      "password": "Mot de passe actuel",
+      "operation": "Modification",
+      "rpId": "Valable pour"
+    },
+    "hint": {
+      "label": "Pour reconnaître l’appareil, par exemple « Ordinateur pro ».",
+      "password": "Confirmez que c’est bien vous avant d’ajouter un passkey."
+    },
+    "operation": {
+      "add": "Ajouter",
+      "remove": "Retirer",
+      "removed": "Retiré"
+    },
+    "reviewTitle": "Vérifiez la modification des passkeys",
+    "reviewBody": "Rien ne change tant que vous ne l’appliquez pas.",
+    "result": {
+      "added": "Le passkey a été ajouté.",
+      "removed": "Le passkey a été retiré."
+    },
+    "error": {
+      "label": "Donnez un nom au passkey, de 64 caractères au plus.",
+      "password": "Saisissez votre mot de passe actuel.",
+      "reauth": "Le mot de passe actuel est incorrect.",
+      "limit": "Ce compte détient déjà 8 passkeys.",
+      "transport": "Les passkeys exigent que la page soit ouverte en HTTPS, ou sur cette même machine.",
+      "notFound": "Ce passkey n’existe plus.",
+      "unavailable": "Les passkeys ne sont pas proposés ici : cette instance ne se connecte pas avec des comptes locaux.",
+      "changed": "Les passkeys ont changé pendant votre opération. Recommencez.",
+      "invalid": "Le navigateur n’a pas renvoyé de passkey utilisable. Réessayez.",
+      "cancelled": "L’invite a été fermée. Rien n’a été modifié."
+    },
+    "removeNote": "Les sessions ouvertes avec ce passkey prennent fin. Si vous vous êtes connecté avec, celle-ci aussi."
   }
 }

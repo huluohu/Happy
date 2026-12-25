@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { request } from "../../app/api";
@@ -21,6 +21,11 @@ import {
   type LoginForm,
   type Message,
 } from "./model";
+import {
+  passkeySignInOffered,
+  passkeySignInProblem,
+  signInWithPasskey,
+} from "./passkey";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -47,6 +52,40 @@ const notice = computed(() => {
 });
 
 const message = (m: Message) => t(m.key);
+
+// Sign-in with a passkey is offered only where it can work: the instance
+// signs in with local accounts, and this browser can hold a passkey.
+const passkeyOffered = ref(false);
+const passkeyBusy = ref(false);
+onMounted(() => {
+  void passkeySignInOffered()
+    .then((offered) => {
+      passkeyOffered.value = offered;
+    })
+    .catch(() => undefined);
+});
+
+async function signInPasskey(): Promise<void> {
+  if (passkeyBusy.value) return;
+  formProblem.value = null;
+  problems.value = {};
+  if (!form.value.username) {
+    problems.value = { username: { key: "auth.login.passkey.username" } };
+    await focusFirstInvalid(formElement.value);
+    return;
+  }
+  passkeyBusy.value = true;
+  try {
+    await session.ensureIntent();
+    await signInWithPasskey(form.value.username.trim());
+    await session.opened();
+    await router.replace(afterSignIn(route.query.redirect));
+  } catch (error) {
+    formProblem.value = passkeySignInProblem(error);
+  } finally {
+    passkeyBusy.value = false;
+  }
+}
 
 async function submit(): Promise<void> {
   if (submitting.value) return;
@@ -174,11 +213,40 @@ async function submit(): Promise<void> {
       >
         {{ t("auth.login.submit") }}
       </AppButton>
+      <template v-if="passkeyOffered">
+        <div class="divider" role="separator" :aria-label="t('auth.login.or')">
+          <span>{{ t("auth.login.or") }}</span>
+        </div>
+        <AppButton
+          size="lg"
+          block
+          :loading="passkeyBusy"
+          :disabled="submitting"
+          @click="signInPasskey"
+        >
+          <AppIcon name="fingerprint" class="text-muted" />
+          {{ t("auth.login.passkey.submit") }}
+        </AppButton>
+      </template>
     </form>
   </AuthLayout>
 </template>
 
 <style scoped>
+/* The line between the password and the passkey: a rule on each side of one word. */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--hair);
+}
 /*
  * The reveal of the reset commands: no native marker, the chevron turns.
  * Open, it takes the whole row below the checkbox instead of squeezing it or

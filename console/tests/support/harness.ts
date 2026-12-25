@@ -38,6 +38,7 @@ export async function routesAt(path: string): Promise<Router> {
       { path: "/system/history", name: "history", component: stub },
       { path: "/system/ipdb", name: "ipdb", component: stub },
       { path: "/system/icons", name: "icons", component: stub },
+      { path: "/system/passkey", name: "passkey", component: stub },
       { path: "/files/storage", name: "storage", component: stub },
       { path: "/files/files", name: "files", component: stub },
       { path: "/files/webdav", name: "webdav", component: stub },

@@ -120,5 +120,65 @@
     "result": {
       "applied": "Applied."
     }
+  },
+  "passkey": {
+    "title": "Passkeys",
+    "description": "Sign in with your fingerprint, face or a device instead of a password.",
+    "yours": "Your passkeys",
+    "explainer": "A passkey is kept by the browser or device you create it on. Create one on every device you sign in from.",
+    "empty": "No passkeys yet.",
+    "addFirst": "Create your first passkey",
+    "add": "Add a passkey",
+    "addTitle": "Add a passkey",
+    "continue": "Continue",
+    "waiting": "Follow your browser's prompt to create the passkey.",
+    "remove": "Remove",
+    "removeTitle": "Remove the passkey",
+    "removeBody": "Remove “{name}”? You will not be able to sign in with it again.",
+    "limit": "This account holds all {max} passkeys it can. Remove one before adding another.",
+    "synced": "Synced to your account",
+    "onDevice": "Only on this device",
+    "never": "Never",
+    "column": {
+      "label": "Name",
+      "kept": "Kept",
+      "created": "Created",
+      "lastUsed": "Last used",
+      "actions": "Actions"
+    },
+    "field": {
+      "label": "Name",
+      "password": "Current password",
+      "operation": "Change",
+      "rpId": "Works on"
+    },
+    "hint": {
+      "label": "So you know which device it is, for example “Work laptop”.",
+      "password": "Confirm it is you before a passkey is added."
+    },
+    "operation": {
+      "add": "Add",
+      "remove": "Remove",
+      "removed": "Removed"
+    },
+    "reviewTitle": "Check the passkey change",
+    "reviewBody": "Nothing changes until you apply it.",
+    "result": {
+      "added": "The passkey was added.",
+      "removed": "The passkey was removed."
+    },
+    "error": {
+      "label": "Give the passkey a name of at most 64 characters.",
+      "password": "Enter your current password.",
+      "reauth": "The current password is wrong.",
+      "limit": "This account already holds 8 passkeys.",
+      "transport": "Passkeys need the page to be opened over HTTPS, or on this same machine.",
+      "notFound": "That passkey no longer exists.",
+      "unavailable": "Passkeys are not on offer here: this instance does not sign in with local accounts.",
+      "changed": "The passkeys changed while you worked. Start again.",
+      "invalid": "The browser did not return a usable passkey. Try again.",
+      "cancelled": "The prompt was dismissed. Nothing was changed."
+    },
+    "removeNote": "Sessions opened with this passkey end. If you signed in with it, this one ends too."
   }
 }

@@ -120,5 +120,65 @@
     "result": {
       "applied": "已行。"
     }
+  },
+  "passkey": {
+    "title": "Passkey",
+    "description": "以指紋、面容或器代密語而登入。",
+    "yours": "爾之 Passkey",
+    "explainer": "Passkey 存乎所建之瀏覽器或器。凡登入之器，各建其一。",
+    "empty": "尚無 Passkey。",
+    "addFirst": "建首枚 Passkey",
+    "add": "增 Passkey",
+    "addTitle": "增 Passkey",
+    "continue": "續",
+    "waiting": "依瀏覽器之示，建此 Passkey。",
+    "remove": "去之",
+    "removeTitle": "去此 Passkey",
+    "removeBody": "去「{name}」乎？去後不得復以登入。",
+    "limit": "此帳戶 Passkey 已足 {max} 枚。先去其一，而後可增。",
+    "synced": "已同步於帳戶",
+    "onDevice": "唯在此器",
+    "never": "未嘗",
+    "column": {
+      "label": "名",
+      "kept": "所存",
+      "created": "建於",
+      "lastUsed": "前所用",
+      "actions": "操作"
+    },
+    "field": {
+      "label": "名",
+      "password": "今之密語",
+      "operation": "所改",
+      "rpId": "可用於"
+    },
+    "hint": {
+      "label": "以別何器，如「公之筆電」。",
+      "password": "增 Passkey 前，先驗其身。"
+    },
+    "operation": {
+      "add": "增",
+      "remove": "去",
+      "removed": "已去"
+    },
+    "reviewTitle": "察 Passkey 之改",
+    "reviewBody": "未施則無所變。",
+    "result": {
+      "added": "Passkey 已增。",
+      "removed": "Passkey 已去。"
+    },
+    "error": {
+      "label": "予 Passkey 一名，至多六十四字。",
+      "password": "請書今之密語。",
+      "reauth": "今之密語有誤。",
+      "limit": "此帳戶已有八枚 Passkey。",
+      "transport": "用 Passkey，須以 HTTPS 開此頁，或即於本機開之。",
+      "notFound": "此 Passkey 已不存。",
+      "unavailable": "此處不得用 Passkey：此例不以本機帳戶登入。",
+      "changed": "爾操作之際，Passkey 已變，請重為之。",
+      "invalid": "瀏覽器未返可用之 Passkey，請再試。",
+      "cancelled": "示已闔，無所變。"
+    },
+    "removeNote": "以此登入之會話皆廢。若爾方以此登入，此會話亦終。"
   }
 }

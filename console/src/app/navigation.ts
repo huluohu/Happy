@@ -80,7 +80,7 @@ export const navigation: NavGroup[] = [
     key: "system",
     icon: "settings",
     entries: [
-      { key: "passkey", icon: "fingerprint" },
+      { key: "passkey", icon: "fingerprint", to: { name: "passkey" } },
       { key: "thirdParty", icon: "scanFace" },
       { key: "deviceIdentity", icon: "monitorSmartphone" },
       { key: "history", icon: "history", to: { name: "history" } },

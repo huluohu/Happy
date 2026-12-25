@@ -120,5 +120,65 @@
     "result": {
       "applied": "Aplikita."
     }
+  },
+  "passkey": {
+    "title": "Passkey",
+    "description": "Ensalutu per fingropremaĵo, vizaĝo aŭ aparato anstataŭ pasvorto.",
+    "yours": "Viaj passkey-oj",
+    "explainer": "Passkey estas konservata de la retumilo aŭ aparato, sur kiu vi kreis ĝin. Kreu unu sur ĉiu aparato, el kiu vi ensalutas.",
+    "empty": "Ankoraŭ neniu passkey.",
+    "addFirst": "Krei vian unuan passkey",
+    "add": "Aldoni passkey",
+    "addTitle": "Aldoni passkey",
+    "continue": "Daŭrigi",
+    "waiting": "Sekvu la inviton de via retumilo por krei la passkey.",
+    "remove": "Forigi",
+    "removeTitle": "Forigi la passkey",
+    "removeBody": "Ĉu forigi “{name}”? Vi ne povos plu ensaluti per ĝi.",
+    "limit": "Ĉi tiu konto jam havas la maksimumon da passkey-oj ({max}). Forigu unu antaŭ ol aldoni alian.",
+    "synced": "Sinkronigita kun via konto",
+    "onDevice": "Nur sur ĉi tiu aparato",
+    "never": "Neniam",
+    "column": {
+      "label": "Nomo",
+      "kept": "Konservata",
+      "created": "Kreita",
+      "lastUsed": "Laste uzita",
+      "actions": "Agoj"
+    },
+    "field": {
+      "label": "Nomo",
+      "password": "Nuna pasvorto",
+      "operation": "Ŝanĝo",
+      "rpId": "Funkcias por"
+    },
+    "hint": {
+      "label": "Por ke vi rekonu la aparaton, ekzemple “Laborkomputilo”.",
+      "password": "Konfirmu, ke temas pri vi, antaŭ ol aldoni passkey."
+    },
+    "operation": {
+      "add": "Aldoni",
+      "remove": "Forigi",
+      "removed": "Forigita"
+    },
+    "reviewTitle": "Kontrolu la passkey-ŝanĝon",
+    "reviewBody": "Nenio ŝanĝiĝas ĝis vi aplikas ĝin.",
+    "result": {
+      "added": "La passkey estas aldonita.",
+      "removed": "La passkey estas forigita."
+    },
+    "error": {
+      "label": "Donu al la passkey nomon de maksimume 64 signoj.",
+      "password": "Enigu vian nunan pasvorton.",
+      "reauth": "La nuna pasvorto estas malĝusta.",
+      "limit": "Ĉi tiu konto jam havas 8 passkey-ojn.",
+      "transport": "Passkey-oj bezonas, ke la paĝo malfermiĝu per HTTPS aŭ sur ĉi tiu sama maŝino.",
+      "notFound": "Tiu passkey ne plu ekzistas.",
+      "unavailable": "Passkey-oj ne disponeblas ĉi tie: ĉi tiu instanco ne ensalutas per lokaj kontoj.",
+      "changed": "La passkey-oj ŝanĝiĝis dum vi laboris. Komencu denove.",
+      "invalid": "La retumilo ne redonis uzeblan passkey. Reprovu.",
+      "cancelled": "La invito estis fermita. Nenio ŝanĝiĝis."
+    },
+    "removeNote": "Seancoj malfermitaj per ĉi tiu passkey finiĝos. Se vi ensalutis per ĝi, ankaŭ ĉi tiu seanco finiĝos."
   }
 }
