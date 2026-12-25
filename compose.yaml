@@ -9,7 +9,7 @@
 # docker-compose.yml is reserved for the reviewed-digest installers under docker/.
 services:
   happy-init:
-    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.4}
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
     pull_policy: ${HAPPY_PULL_POLICY:-missing}
     user: "0:0"
     init: true
