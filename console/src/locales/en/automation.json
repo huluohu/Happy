@@ -1,0 +1,38 @@
+{
+  "schedules": {
+    "title": "Schedules",
+    "description": "Timed service checks: creating and editing happen in the legacy console; here you look and remove.",
+    "readonly": "You can only look; changes take an administrator.",
+    "items": "Schedules",
+    "remove": "Remove",
+    "legacyNote": "Creating and editing schedules happen in the legacy console.",
+    "column": {
+      "name": "Name",
+      "service": "Service",
+      "state": "State",
+      "actions": "Actions"
+    },
+    "mode": {
+      "interval": "Interval",
+      "daily": "Daily",
+      "cron": "Cron"
+    },
+    "condition": {
+      "disabled": "Disabled",
+      "scheduled": "Scheduled",
+      "running": "Running",
+      "blocked": "Blocked"
+    },
+    "empty": "No schedules yet.",
+    "result": {
+      "removed": "Removed."
+    },
+    "error": {
+      "invalid": "The schedule is not valid.",
+      "service_missing": "The schedule's service does not exist.",
+      "not_found": "The schedule is gone.",
+      "not_removable": "This schedule cannot be removed.",
+      "blocked": "The scheduler is blocked right now."
+    }
+  }
+}

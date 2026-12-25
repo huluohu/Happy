@@ -70,7 +70,7 @@ export const navigation: NavGroup[] = [
     key: "automation",
     icon: "zap",
     entries: [
-      { key: "schedule", icon: "calendarClock" },
+      { key: "schedule", icon: "calendarClock", to: { name: "schedules" } },
       { key: "ai", icon: "sprout" },
       { key: "mcp", icon: "keyRound" },
     ],

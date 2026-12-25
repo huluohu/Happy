@@ -1,0 +1,38 @@
+{
+  "schedules": {
+    "title": "Tâches planifiées",
+    "description": "Vérifications de service à temps fixé : la création et l'édition se font dans l'ancienne console ; ici vous regardez et retirez.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "items": "Tâches",
+    "remove": "Retirer",
+    "legacyNote": "La création et l'édition des tâches se font dans l'ancienne console.",
+    "column": {
+      "name": "Nom",
+      "service": "Service",
+      "state": "État",
+      "actions": "Actions"
+    },
+    "mode": {
+      "interval": "Intervalle",
+      "daily": "Quotidien",
+      "cron": "Cron"
+    },
+    "condition": {
+      "disabled": "Désactivée",
+      "scheduled": "Planifiée",
+      "running": "En cours",
+      "blocked": "Bloquée"
+    },
+    "empty": "Pas encore de tâches planifiées.",
+    "result": {
+      "removed": "Retirée."
+    },
+    "error": {
+      "invalid": "La tâche n'est pas valide.",
+      "service_missing": "Le service de la tâche n'existe pas.",
+      "not_found": "La tâche a disparu.",
+      "not_removable": "Cette tâche ne peut pas être retirée.",
+      "blocked": "Le planificateur est bloqué pour l'instant."
+    }
+  }
+}

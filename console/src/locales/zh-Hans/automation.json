@@ -1,0 +1,38 @@
+{
+  "schedules": {
+    "title": "计划任务",
+    "description": "定时检查服务的状态：新建与编辑在旧版控制台，这里可以查看与移除。",
+    "readonly": "你只能查看；改动需要管理员。",
+    "items": "计划",
+    "remove": "移除",
+    "legacyNote": "新建与编辑计划在旧版控制台进行。",
+    "column": {
+      "name": "名称",
+      "service": "服务",
+      "state": "状态",
+      "actions": "操作"
+    },
+    "mode": {
+      "interval": "间隔",
+      "daily": "每天",
+      "cron": "Cron"
+    },
+    "condition": {
+      "disabled": "已停用",
+      "scheduled": "已排程",
+      "running": "执行中",
+      "blocked": "受阻"
+    },
+    "empty": "还没有计划任务。",
+    "result": {
+      "removed": "已移除。"
+    },
+    "error": {
+      "invalid": "计划不合法。",
+      "service_missing": "计划指向的服务不存在。",
+      "not_found": "计划不在了。",
+      "not_removable": "这个计划不能移除。",
+      "blocked": "调度器暂时受阻。"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "schedules": {
+    "title": "Planitaj taskoj",
+    "description": "Servostataj kontroloj je fiksita tempo: kreado kaj redakto en la malnova konsolo; \\u0109i tie vi rigardas kaj forigas.",
+    "readonly": "Vi nur povas rigardi; \\u015dan\\u011doj bezonas administranton.",
+    "items": "Taskoj",
+    "remove": "Forigi",
+    "legacyNote": "Kreado kaj redakto de taskoj okazas en la malnova konsolo.",
+    "column": {
+      "name": "Nomo",
+      "service": "Servo",
+      "state": "Stato",
+      "actions": "Agoj"
+    },
+    "mode": {
+      "interval": "Intervalo",
+      "daily": "Dai\\u016de",
+      "cron": "Cron"
+    },
+    "condition": {
+      "disabled": "Mal\\u015daltita",
+      "scheduled": "Planita",
+      "running": "Kuranta",
+      "blocked": "Blokita"
+    },
+    "empty": "Ankora\\u016d ne planitaj taskoj.",
+    "result": {
+      "removed": "Forigita."
+    },
+    "error": {
+      "invalid": "La tasko ne validas.",
+      "service_missing": "La servo de la tasko ne ekzistas.",
+      "not_found": "La tasko malaperis.",
+      "not_removable": "\\u0108i tiu tasko ne forigeblas.",
+      "blocked": "La planigilo estas blokita nuntempe."
+    }
+  }
+}
