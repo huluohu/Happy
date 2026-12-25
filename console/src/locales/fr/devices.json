@@ -122,5 +122,24 @@
       "device_in_use": "L'appareil est occupé.",
       "conflict": "Le dossier a changé ; rafraîchissez et réessayez."
     }
+  },
+  "terminal": {
+    "title": "Terminal Web",
+    "description": "Les sessions terminales de la machine : voir les actuelles et la capacité restante. Le démarrage et l'interaction se font dans le panneau terminal de l'ancienne console.",
+    "readonly": "Vous ne pouvez que consulter ; la gestion des sessions demande un administrateur.",
+    "sessions": "Sessions actuelles",
+    "remaining": "{count} emplacements de session restants.",
+    "column": {
+      "profile": "Profil",
+      "id": "ID de session",
+      "state": "État"
+    },
+    "phase": {
+      "starting": "Démarre",
+      "ready": "Prête",
+      "closed": "Fermée"
+    },
+    "empty": "Aucune session active.",
+    "httpsRequired": "Le terminal Web ne fonctionne qu'en HTTPS."
   }
 }

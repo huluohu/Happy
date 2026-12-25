@@ -122,5 +122,24 @@
       "device_in_use": "设备被占用。",
       "conflict": "文件夹已变化；请刷新后重试。"
     }
+  },
+  "terminal": {
+    "title": "Web 终端",
+    "description": "本机的终端会话：查看当前会话与剩余容量。会话的启动与交互在旧版控制台的终端面板里。",
+    "readonly": "你只能查看；会话管理需要管理员。",
+    "sessions": "当前会话",
+    "remaining": "剩余 {count} 个会话槽位。",
+    "column": {
+      "profile": "配置",
+      "id": "会话 ID",
+      "state": "状态"
+    },
+    "phase": {
+      "starting": "启动中",
+      "ready": "就绪",
+      "closed": "已关闭"
+    },
+    "empty": "没有活动的会话。",
+    "httpsRequired": "Web 终端只在 HTTPS 下可用。"
   }
 }

@@ -122,5 +122,24 @@
       "device_in_use": "La aparato estas uzata.",
       "conflict": "La dosierujo \\u015dan\\u011di\\u011dis; refre\\u015digu kaj reprovu."
     }
+  },
+  "terminal": {
+    "title": "Web-terminalo",
+    "description": "La terminaj sesioj de \\u0109i tiu ma\\u015dino: vidu la aktualajn kaj la restantan kapaciton. Sesioj startas kaj interagas en la malnova konsola terminala panelo.",
+    "readonly": "Vi nur povas rigardi; sesia mastrumado bezonas administranton.",
+    "sessions": "Aktualaj sesioj",
+    "remaining": "{count} sesiaj lokoj restas.",
+    "column": {
+      "profile": "Profilo",
+      "id": "Sesia ID",
+      "state": "Stato"
+    },
+    "phase": {
+      "starting": "Startanta",
+      "ready": "Preta",
+      "closed": "Fermita"
+    },
+    "empty": "Neniuj aktivaj sesioj.",
+    "httpsRequired": "La web-terminalo funkcias nur per HTTPS."
   }
 }

@@ -122,5 +122,24 @@
       "device_in_use": "設備被佔用。",
       "conflict": "資料夾已變化；請重新整理後重試。"
     }
+  },
+  "terminal": {
+    "title": "Web 終端",
+    "description": "本機的終端會話：查看當前會話與剩餘容量。會話的啟動與互動在舊版控制台的終端面板裡。",
+    "readonly": "你只能查看；會話管理需要管理員。",
+    "sessions": "當前會話",
+    "remaining": "剩餘 {count} 個會話槽位。",
+    "column": {
+      "profile": "配置",
+      "id": "會話 ID",
+      "state": "狀態"
+    },
+    "phase": {
+      "starting": "啟動中",
+      "ready": "就緒",
+      "closed": "已關閉"
+    },
+    "empty": "沒有活動的會話。",
+    "httpsRequired": "Web 終端只在 HTTPS 下可用。"
   }
 }

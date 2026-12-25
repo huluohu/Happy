@@ -158,6 +158,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "devices.dlna.title" },
       },
       {
+        path: "devices/terminal",
+        name: "terminal",
+        component: () => import("../features/devices/TerminalPage.vue"),
+        meta: { title: "devices.terminal.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

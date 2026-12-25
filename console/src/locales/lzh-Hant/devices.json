@@ -122,5 +122,24 @@
       "device_in_use": "器為他用。",
       "conflict": "夾已變；復試之。"
     }
+  },
+  "terminal": {
+    "title": "Web 之端",
+    "description": "本機終端之會：觀其當前與餘量。其啟與互，在舊版之臺。",
+    "readonly": "惟得觀之；掌之須管理之員。",
+    "sessions": "當前之會",
+    "remaining": "餘 {count} 會之位。",
+    "column": {
+      "profile": "設",
+      "id": "會之號",
+      "state": "況"
+    },
+    "phase": {
+      "starting": "啟中",
+      "ready": "就緒",
+      "closed": "已閉"
+    },
+    "empty": "無活動之會。",
+    "httpsRequired": "Web 之端惟 HTTPS 可用。"
   }
 }

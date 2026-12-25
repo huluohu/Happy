@@ -122,5 +122,24 @@
       "device_in_use": "The device is in use.",
       "conflict": "The folder moved on; refresh and try again."
     }
+  },
+  "terminal": {
+    "title": "Web terminal",
+    "description": "The machine's terminal sessions: see the current ones and the remaining capacity. Sessions start and interact in the legacy console's terminal panel.",
+    "readonly": "You can only look; session management takes an administrator.",
+    "sessions": "Current sessions",
+    "remaining": "{count} session slots remaining.",
+    "column": {
+      "profile": "Profile",
+      "id": "Session ID",
+      "state": "State"
+    },
+    "phase": {
+      "starting": "Starting",
+      "ready": "Ready",
+      "closed": "Closed"
+    },
+    "empty": "No active sessions.",
+    "httpsRequired": "The web terminal works only over HTTPS."
   }
 }
