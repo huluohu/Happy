@@ -88,10 +88,8 @@ describe("the sidebar", () => {
     await system.trigger("click");
     expect(system.attributes("aria-expanded")).toBe("true");
     const history = namedLink(wrapper, "作业与审计");
-    expect(history.attributes("href")).toBe("/legacy/");
+    expect(history.attributes("href")).toBe("/system/history");
     expect(history.isVisible()).toBe(true);
-    // A reader who cannot see the link is told where it leads.
-    expect(history.text()).toContain("在旧版控制台中打开");
     const network = groupButton(wrapper, "网络");
     expect(network.attributes("aria-expanded")).toBe("false");
     expect(namedLink(wrapper, "端口转发").isVisible()).toBe(false);
