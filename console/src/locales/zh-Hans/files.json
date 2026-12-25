@@ -137,7 +137,8 @@
       "service": "服务",
       "id": "资源 ID",
       "subjects": "用户",
-      "state": "状态"
+      "state": "状态",
+      "actions": "操作"
     },
     "state": {
       "unconfigured": "未配置",
@@ -149,7 +150,9 @@
     "initDescription": "命名服务并给出可读写的用户；复核确认才会创建。",
     "field": {
       "service": "服务名",
-      "users": "可读写用户"
+      "users": "可读写用户",
+      "writer": "写账户",
+      "reader": "读者账户名"
     },
     "hint": {
       "users": "用空格或顿号分隔，1–8 个。"
@@ -157,14 +160,17 @@
     "change": {
       "service": "服务",
       "id": "资源 ID",
-      "users": "用户"
+      "users": "用户",
+      "writer": "写账户",
+      "reader": "读者"
     },
     "review": {
       "title": "创建 {service}？",
       "body": "确认后按收据生效。"
     },
     "result": {
-      "applied": "已应用。"
+      "applied": "已应用。",
+      "granted": "已授权读者。"
     },
     "error": {
       "invalid": "WebDAV 的应答无法解读。",
@@ -173,7 +179,12 @@
       "conflict": "同名服务已存在，或版本已变化。",
       "reader_requires_stop": "先停用服务，再授权读者。",
       "unavailable": "WebDAV 存储暂时不可用。"
-    }
+    },
+    "action": {
+      "grant": "授权读者"
+    },
+    "grantTitle": "授权只读读者",
+    "grantDescription": "为已注册的写账户绑定一个只读账户；服务须先停用。"
   },
   "smb": {
     "title": "SMB",

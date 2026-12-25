@@ -10,6 +10,7 @@ import AppIcon from "../../components/ui/AppIcon.vue";
 import AppEmptyState from "../../components/ui/AppEmptyState.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
+import AppSelect from "../../components/ui/AppSelect.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
@@ -20,6 +21,8 @@ import {
   initializeCancel,
   initializeExecute,
   previewInitialize,
+  previewReader,
+  readerExecute,
   webdavManagementProblem,
   type WebDAVResource,
 } from "./webdav/model";
@@ -65,6 +68,12 @@ const columns = computed<Column[]>(() => [
     phone: false,
   },
   { key: "state", label: t("files.webdav.column.state"), width: "130px" },
+  {
+    key: "actions",
+    label: t("files.webdav.column.actions"),
+    width: "150px",
+    phone: false,
+  },
 ]);
 
 const stateOf = (resource: WebDAVResource) =>
@@ -77,6 +86,7 @@ const stateOf = (resource: WebDAVResource) =>
 // ---- the initialization review ------------------------------------------------
 
 const review = ref<{
+  kind: "init" | "reader";
   planId: string;
   digest: string;
   service: string;
@@ -87,6 +97,8 @@ const reviewLabels = computed<Record<string, string>>(() => ({
   service: t("files.webdav.change.service"),
   id: t("files.webdav.column.id"),
   users: t("files.webdav.change.users"),
+  writer: t("files.webdav.change.writer"),
+  reader: t("files.webdav.change.reader"),
 }));
 const reviewValues = computed<Record<string, string>>(() => ({}));
 
@@ -102,6 +114,7 @@ async function submitInit(): Promise<void> {
       users: open.users,
     });
     review.value = {
+      kind: "init",
       planId: plan.id,
       digest: plan.digest,
       service: plan.service,
@@ -125,9 +138,20 @@ async function applyReview(): Promise<void> {
   busy.value = true;
   reviewProblem.value = "";
   try {
-    await initializeExecute(current.planId);
+    if (current.kind === "reader") {
+      await readerExecute(current.planId, current.digest);
+    } else {
+      await initializeExecute(current.planId);
+    }
     review.value = null;
-    notice.value = { tone: "notice", text: t("files.webdav.result.applied") };
+    notice.value = {
+      tone: "notice",
+      text: t(
+        current.kind === "reader"
+          ? "files.webdav.result.granted"
+          : "files.webdav.result.applied",
+      ),
+    };
     await refresh();
   } catch (e) {
     reviewProblem.value = t(webdavManagementProblem(e));
@@ -140,7 +164,81 @@ function dismissReview(): void {
   const current = review.value;
   if (!current) return;
   review.value = null;
-  if (!busy.value) void initializeCancel(current.planId).catch(() => undefined);
+  // A reader plan is never cancelled: it expires on its own in two minutes.
+  if (current.kind === "init" && !busy.value)
+    void initializeCancel(current.planId).catch(() => undefined);
+}
+
+// ---- the reader grant -----------------------------------------------------------
+
+const grant = ref<{
+  resource: WebDAVResource;
+  writer: string;
+  reader: string;
+} | null>(null);
+const grantBusy = ref(false);
+const grantProblem = ref("");
+
+const specOf = (service: string) =>
+  (services.value?.services ?? []).find(
+    (spec) => spec.kind === "webdav" && spec.name === service,
+  );
+
+const activeWriters = (resource: WebDAVResource): string[] =>
+  resource.subjects
+    .filter((subject) => !subject.retired && !subject.readOnlyFor)
+    .map((subject) => subject.username);
+
+// A reader binds to a writer only while the service is stopped, the owner
+// owns the guard, and the guard still has room for one more subject.
+const grantable = (resource: WebDAVResource): boolean => {
+  const spec = specOf(resource.service);
+  if (!spec || spec.enabled !== false) return false;
+  if (resource.subjects.length >= 8) return false;
+  return activeWriters(resource).length > 0;
+};
+
+function openGrant(resource: WebDAVResource): void {
+  grant.value = {
+    resource,
+    writer: activeWriters(resource)[0] ?? "",
+    reader: "",
+  };
+  grantProblem.value = "";
+}
+
+async function submitGrant(): Promise<void> {
+  const open = grant.value;
+  if (!open || grantBusy.value) return;
+  if (!open.writer || !open.reader.trim()) {
+    grantProblem.value = t("files.webdav.error.invalid");
+    return;
+  }
+  grantBusy.value = true;
+  grantProblem.value = "";
+  try {
+    const plan = await previewReader({
+      version: configVersion.value,
+      service: open.resource.service,
+      resourceId: open.resource.resourceID,
+      reader: { username: open.reader.trim(), owner: open.writer },
+    });
+    grant.value = null;
+    review.value = {
+      kind: "reader",
+      planId: plan.id,
+      digest: plan.digest,
+      service: plan.service,
+      changes: [
+        { field: "writer", before: "", after: open.writer },
+        { field: "reader", before: "", after: open.reader.trim() },
+      ],
+    };
+  } catch (e) {
+    grantProblem.value = t(webdavManagementProblem(e));
+  } finally {
+    grantBusy.value = false;
+  }
 }
 
 // ---- the initialize form --------------------------------------------------------
@@ -230,6 +328,21 @@ async function submitInitForm(): Promise<void> {
             {{ t(`files.webdav.state.${row.status}`, row.status) }}
           </AppStatus>
         </template>
+        <template #cell-actions="{ row }">
+          <span
+            v-if="grantable(row)"
+            class="flex flex-wrap justify-end gap-x-1 gap-y-1 py-1"
+          >
+            <button
+              type="button"
+              class="linkbtn"
+              :disabled="busy || grantBusy"
+              @click="openGrant(row)"
+            >
+              {{ t("files.webdav.action.grant") }}
+            </button>
+          </span>
+        </template>
       </AppTable>
       <AppEmptyState v-else>{{ t("files.webdav.empty") }}</AppEmptyState>
     </AppCard>
@@ -288,12 +401,61 @@ async function submitInitForm(): Promise<void> {
       </form>
     </AppDialog>
 
+    <!-- the reader grant: bind a read-only account to a registered writer -->
+    <AppDialog
+      v-if="grant"
+      :open="true"
+      :title="t('files.webdav.grantTitle')"
+      :description="t('files.webdav.grantDescription')"
+      :close="t('common.cancel')"
+      size="md"
+      :busy="grantBusy"
+      @update:open="!$event && (grant = null)"
+    >
+      <form class="grid gap-4" novalidate @submit.prevent="submitGrant">
+        <AppField v-slot="{ id }" :label="t('files.webdav.field.writer')">
+          <AppSelect
+            :id="id"
+            v-model="grant.writer"
+            name="webdav-writer"
+            :label="t('files.webdav.field.writer')"
+            fill
+          >
+            <option v-for="name in activeWriters(grant.resource)" :key="name" :value="name">
+              {{ name }}
+            </option>
+          </AppSelect>
+        </AppField>
+        <AppField v-slot="{ id }" :label="t('files.webdav.field.reader')">
+          <AppInput
+            :id="id"
+            v-model="grant.reader"
+            name="webdav-reader"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </AppField>
+        <AppAlert v-if="grantProblem" tone="error">{{ grantProblem }}</AppAlert>
+        <div class="flex justify-end gap-2">
+          <AppButton :disabled="grantBusy" @click="grant = null">{{
+            t("common.cancel")
+          }}</AppButton>
+          <AppButton type="submit" variant="primary" :loading="grantBusy">{{
+            t("common.save")
+          }}</AppButton>
+        </div>
+      </form>
+    </AppDialog>
+
     <!-- the one step before a service is stored -->
     <ChangeReviewDialog
       :open="review !== null"
       :title="
         review
-          ? t('files.webdav.review.title', { service: review.service })
+          ? review.kind === 'reader'
+            ? t('files.webdav.grantTitle')
+            : t('files.webdav.review.title', { service: review.service })
           : ''
       "
       :description="t('files.webdav.review.body')"
@@ -312,6 +474,22 @@ async function submitInitForm(): Promise<void> {
 </template>
 
 <style scoped>
+.linkbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.linkbtn:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
 .count {
   margin-left: 8px;
   padding: 1px 7px;

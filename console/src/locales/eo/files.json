@@ -137,7 +137,8 @@
       "service": "Servo",
       "id": "Resursa ID",
       "subjects": "Uzantoj",
-      "state": "Stato"
+      "state": "Stato",
+      "actions": "Agoj"
     },
     "state": {
       "unconfigured": "Neagordita",
@@ -149,7 +150,9 @@
     "initDescription": "Nomu la servon kaj ĝiajn skribajn uzantojn; nur konfirmita revizio kreas ĝin.",
     "field": {
       "service": "Servnomo",
-      "users": "Skribaj uzantoj"
+      "users": "Skribaj uzantoj",
+      "writer": "Skribkonto",
+      "reader": "Legantnomo"
     },
     "hint": {
       "users": "Disigitaj per spacoj aŭ komoj, 1–8."
@@ -157,14 +160,17 @@
     "change": {
       "service": "Servo",
       "id": "Resursa ID",
-      "users": "Uzantoj"
+      "users": "Uzantoj",
+      "writer": "Skribanto",
+      "reader": "Leganto"
     },
     "review": {
       "title": "Krei {service}?",
       "body": "Konfirmita, ĝi efektiviĝas per ricevilo."
     },
     "result": {
-      "applied": "Aplikita."
+      "applied": "Aplikita.",
+      "granted": "Leganto donita."
     },
     "error": {
       "invalid": "La WebDAV-respondo ne legeblas.",
@@ -173,7 +179,12 @@
       "conflict": "Servo kun tiu nomo ekzistas, aŭ la versio avancis.",
       "reader_requires_stop": "Haltigu la servon antaŭ ol doni leganton.",
       "unavailable": "La WebDAV-stokado nuntempe nedisponeblas."
-    }
+    },
+    "action": {
+      "grant": "Doni leganton"
+    },
+    "grantTitle": "Doni nur-legan leganton",
+    "grantDescription": "Ligi nur-legan konton al registrita skribanto; la servo devas esti haltigita."
   },
   "smb": {
     "title": "SMB",

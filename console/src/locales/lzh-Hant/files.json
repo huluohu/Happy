@@ -137,7 +137,8 @@
       "service": "服",
       "id": "資源之號",
       "subjects": "用戶",
-      "state": "況"
+      "state": "況",
+      "actions": "操作"
     },
     "state": {
       "unconfigured": "未設",
@@ -149,7 +150,9 @@
     "initDescription": "名其服，書可讀寫之用戶；復認乃立。",
     "field": {
       "service": "服之名",
-      "users": "可讀寫之用戶"
+      "users": "可讀寫之用戶",
+      "writer": "寫戶",
+      "reader": "讀者戶名"
     },
     "hint": {
       "users": "以空格或頓號隔之，一至八。"
@@ -157,14 +160,17 @@
     "change": {
       "service": "服",
       "id": "資源之號",
-      "users": "用戶"
+      "users": "用戶",
+      "writer": "寫戶",
+      "reader": "讀者"
     },
     "review": {
       "title": "立 {service} 乎？",
       "body": "認後依收據而行。"
     },
     "result": {
-      "applied": "已行。"
+      "applied": "已行。",
+      "granted": "已許讀者。"
     },
     "error": {
       "invalid": "WebDAV 之應答不可讀。",
@@ -173,7 +179,12 @@
       "conflict": "同名已在，或版已變。",
       "reader_requires_stop": "先止其服，後授讀者。",
       "unavailable": "WebDAV 之儲暫不可得。"
-    }
+    },
+    "action": {
+      "grant": "許讀者"
+    },
+    "grantTitle": "許唯讀之讀者",
+    "grantDescription": "為既註之寫戶繫一唯讀之戶；其服須先止。"
   },
   "smb": {
     "title": "SMB",

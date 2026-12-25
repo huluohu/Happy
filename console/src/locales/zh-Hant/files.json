@@ -137,7 +137,8 @@
       "service": "服務",
       "id": "資源 ID",
       "subjects": "用戶",
-      "state": "狀態"
+      "state": "狀態",
+      "actions": "操作"
     },
     "state": {
       "unconfigured": "未配置",
@@ -149,7 +150,9 @@
     "initDescription": "命名服務並給出可讀寫的用戶；複核確認才會建立。",
     "field": {
       "service": "服務名",
-      "users": "可讀寫用戶"
+      "users": "可讀寫用戶",
+      "writer": "寫入帳戶",
+      "reader": "讀者帳戶名"
     },
     "hint": {
       "users": "用空格或頓號分隔，1–8 個。"
@@ -157,14 +160,17 @@
     "change": {
       "service": "服務",
       "id": "資源 ID",
-      "users": "用戶"
+      "users": "用戶",
+      "writer": "寫入帳戶",
+      "reader": "讀者"
     },
     "review": {
       "title": "建立 {service}？",
       "body": "確認後按收據生效。"
     },
     "result": {
-      "applied": "已應用。"
+      "applied": "已應用。",
+      "granted": "已授權讀者。"
     },
     "error": {
       "invalid": "WebDAV 的應答無法解讀。",
@@ -173,7 +179,12 @@
       "conflict": "同名服務已存在，或版本已變化。",
       "reader_requires_stop": "先停用服務，再授權讀者。",
       "unavailable": "WebDAV 儲存暫時不可用。"
-    }
+    },
+    "action": {
+      "grant": "授權讀者"
+    },
+    "grantTitle": "授權唯讀讀者",
+    "grantDescription": "為已註冊的寫入帳戶綁定一個唯讀帳戶；服務須先停用。"
   },
   "smb": {
     "title": "SMB",

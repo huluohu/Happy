@@ -137,7 +137,8 @@
       "service": "Service",
       "id": "ID de ressource",
       "subjects": "Utilisateurs",
-      "state": "État"
+      "state": "État",
+      "actions": "Actions"
     },
     "state": {
       "unconfigured": "Non configuré",
@@ -149,7 +150,9 @@
     "initDescription": "Nommez le service et ses utilisateurs en écriture ; seule une revue confirmée le crée.",
     "field": {
       "service": "Nom du service",
-      "users": "Utilisateurs en écriture"
+      "users": "Utilisateurs en écriture",
+      "writer": "Compte écrivain",
+      "reader": "Nom du lecteur"
     },
     "hint": {
       "users": "Séparés par espaces ou virgules, 1 à 8."
@@ -157,14 +160,17 @@
     "change": {
       "service": "Service",
       "id": "ID de ressource",
-      "users": "Utilisateurs"
+      "users": "Utilisateurs",
+      "writer": "Écrivain",
+      "reader": "Lecteur"
     },
     "review": {
       "title": "Créer {service} ?",
       "body": "Confirmé, il prend effet par reçu."
     },
     "result": {
-      "applied": "Appliqué."
+      "applied": "Appliqué.",
+      "granted": "Lecteur autorisé."
     },
     "error": {
       "invalid": "La réponse WebDAV ne se laisse pas lire.",
@@ -173,7 +179,12 @@
       "conflict": "Un service de ce nom existe, ou la version a avancé.",
       "reader_requires_stop": "Arrêtez le service avant d'accorder un lecteur.",
       "unavailable": "Le stockage WebDAV est indisponible pour l'instant."
-    }
+    },
+    "action": {
+      "grant": "Autoriser un lecteur"
+    },
+    "grantTitle": "Autoriser un lecteur en lecture seule",
+    "grantDescription": "Lier un compte en lecture seule à un compte écrivain inscrit ; le service doit être arrêté."
   },
   "smb": {
     "title": "SMB",

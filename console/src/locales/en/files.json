@@ -137,7 +137,8 @@
       "service": "Service",
       "id": "Resource ID",
       "subjects": "Users",
-      "state": "State"
+      "state": "State",
+      "actions": "Actions"
     },
     "state": {
       "unconfigured": "Unconfigured",
@@ -149,7 +150,9 @@
     "initDescription": "Name the service and its read-write users; only a confirmed review creates it.",
     "field": {
       "service": "Service name",
-      "users": "Read-write users"
+      "users": "Read-write users",
+      "writer": "Writer account",
+      "reader": "Reader username"
     },
     "hint": {
       "users": "Separated by spaces or commas, 1–8."
@@ -157,14 +160,17 @@
     "change": {
       "service": "Service",
       "id": "Resource ID",
-      "users": "Users"
+      "users": "Users",
+      "writer": "Writer",
+      "reader": "Reader"
     },
     "review": {
       "title": "Create {service}?",
       "body": "Once confirmed it takes effect by receipt."
     },
     "result": {
-      "applied": "Applied."
+      "applied": "Applied.",
+      "granted": "Reader granted."
     },
     "error": {
       "invalid": "The WebDAV answer cannot be read.",
@@ -173,7 +179,12 @@
       "conflict": "A service by that name exists, or the version moved on.",
       "reader_requires_stop": "Stop the service before granting a reader.",
       "unavailable": "The WebDAV storage is unavailable right now."
-    }
+    },
+    "action": {
+      "grant": "Grant reader"
+    },
+    "grantTitle": "Grant a read-only reader",
+    "grantDescription": "Bind a read-only account to a registered writer; the service must be stopped."
   },
   "smb": {
     "title": "SMB",
