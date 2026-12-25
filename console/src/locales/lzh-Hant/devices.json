@@ -1,0 +1,43 @@
+{
+  "docker": {
+    "title": "Docker",
+    "description": "本機所繫之容器：啟、止與其史。",
+    "readonly": "惟得觀之；改之須管理之員。",
+    "blocked": "之件暫鎖；俟復再試。",
+    "empty": "未有所繫之標的。",
+    "running": "行中",
+    "stopped": "已止",
+    "target": {
+      "title": "所繫之器",
+      "pick": "擇標的"
+    },
+    "action": {
+      "start": "啟",
+      "stop": "止"
+    },
+    "change": {
+      "target": "標的",
+      "action": "行"
+    },
+    "review": {
+      "title": "改器之行止乎？",
+      "body": "認後依收據而行。"
+    },
+    "history": "行之史",
+    "job": {
+      "succeeded": "成",
+      "failed": "敗",
+      "unknown": "未知",
+      "running": "行中"
+    },
+    "result": {
+      "applied": "已行。"
+    },
+    "error": {
+      "invalid": "Docker 之應不可讀。",
+      "conflict": "況已變；復試之。",
+      "recovery": "Docker 須復；稍後試之。",
+      "outcome_unknown": "果未知：復閱其況。"
+    }
+  }
+}

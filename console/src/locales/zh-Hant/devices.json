@@ -1,0 +1,43 @@
+{
+  "docker": {
+    "title": "Docker",
+    "description": "本機綁定的 Docker 容器：啟動、停止與歷史。",
+    "readonly": "你只能查看；改動需要管理員。",
+    "blocked": "Docker 模組暫時鎖住；等恢復後再試。",
+    "empty": "沒有綁定的容器目標。",
+    "running": "執行中",
+    "stopped": "已停止",
+    "target": {
+      "title": "綁定的容器",
+      "pick": "選擇目標"
+    },
+    "action": {
+      "start": "啟動",
+      "stop": "停止"
+    },
+    "change": {
+      "target": "目標",
+      "action": "動作"
+    },
+    "review": {
+      "title": "改變容器的執行狀態？",
+      "body": "確認後按收據生效。"
+    },
+    "history": "操作歷史",
+    "job": {
+      "succeeded": "成功",
+      "failed": "失敗",
+      "unknown": "未知",
+      "running": "進行中"
+    },
+    "result": {
+      "applied": "已應用。"
+    },
+    "error": {
+      "invalid": "Docker 的應答無法解讀。",
+      "conflict": "狀態已變化；請重新整理後重試。",
+      "recovery": "Docker 需要恢復；請稍後重試。",
+      "outcome_unknown": "結果未知：請重新整理後確認實際狀態。"
+    }
+  }
+}

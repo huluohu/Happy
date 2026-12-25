@@ -1,0 +1,43 @@
+{
+  "docker": {
+    "title": "Docker",
+    "description": "The Docker container bound to this machine: start, stop and history.",
+    "readonly": "You can only look; changes take an administrator.",
+    "blocked": "The Docker module is locked for now; try again after recovery.",
+    "empty": "No container target is bound.",
+    "running": "Running",
+    "stopped": "Stopped",
+    "target": {
+      "title": "The bound container",
+      "pick": "Pick a target"
+    },
+    "action": {
+      "start": "Start",
+      "stop": "Stop"
+    },
+    "change": {
+      "target": "Target",
+      "action": "Action"
+    },
+    "review": {
+      "title": "Change the container's running state?",
+      "body": "Once confirmed it takes effect by receipt."
+    },
+    "history": "History",
+    "job": {
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "unknown": "Unknown",
+      "running": "Running"
+    },
+    "result": {
+      "applied": "Applied."
+    },
+    "error": {
+      "invalid": "The Docker answer cannot be read.",
+      "conflict": "The state moved on; refresh and try again.",
+      "recovery": "Docker needs recovery; try again later.",
+      "outcome_unknown": "The outcome is unknown; refresh and check the real state."
+    }
+  }
+}

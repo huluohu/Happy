@@ -1,0 +1,43 @@
+{
+  "docker": {
+    "title": "Docker",
+    "description": "La Docker-ujo ligita al \\u0109i tiu ma\\u015dino: startigi, haltigi kaj la historion.",
+    "readonly": "Vi nur povas rigardi; \\u015dan\\u011doj bezonas administranton.",
+    "blocked": "La Docker-modulo estas \\u015dlosita por nun; provu post la reakiro.",
+    "empty": "Neniuj ujaj celoj estas ligitaj.",
+    "running": "Kuranta",
+    "stopped": "Haltigita",
+    "target": {
+      "title": "La ligita ujo",
+      "pick": "Elekti celon"
+    },
+    "action": {
+      "start": "Startigi",
+      "stop": "Haltigi"
+    },
+    "change": {
+      "target": "Celo",
+      "action": "Ago"
+    },
+    "review": {
+      "title": "\\u015can\\u011di la kurantan staton de la ujo?",
+      "body": "Konfirmita, \\u011di efektivi\\u011das per ricevilo."
+    },
+    "history": "Historio",
+    "job": {
+      "succeeded": "Sukcesis",
+      "failed": "Malsukcesis",
+      "unknown": "Nekonata",
+      "running": "Kuranta"
+    },
+    "result": {
+      "applied": "Aplikita."
+    },
+    "error": {
+      "invalid": "La Docker-respondo ne legeblas.",
+      "conflict": "La stato avancis; refre\\u015digu kaj reprovu.",
+      "recovery": "Docker bezonas reakiron; provu poste.",
+      "outcome_unknown": "La rezulto estas nekonata; refre\\u015digu kaj kontrolu la realan staton."
+    }
+  }
+}

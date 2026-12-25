@@ -314,7 +314,9 @@
       "backends": "所佐之遠",
       "crypt": "密之後端"
     },
-    "copy": "復",
+    "copy": {
+      "title": "復庫中之檔"
+    },
     "pick": "擇一檔",
     "pickAll": "盡顯",
     "job": {

@@ -140,6 +140,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.rclone.title" },
       },
       {
+        path: "devices/docker",
+        name: "docker",
+        component: () => import("../features/devices/DockerPage.vue"),
+        meta: { title: "devices.docker.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),

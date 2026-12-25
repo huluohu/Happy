@@ -314,7 +314,9 @@
       "backends": "Distants pris en charge",
       "crypt": "Backend de chiffrement"
     },
-    "copy": "Copier",
+    "copy": {
+      "title": "Copier un fichier du coffre"
+    },
     "pick": "Choisir un fichier",
     "pickAll": "Tout afficher",
     "job": {

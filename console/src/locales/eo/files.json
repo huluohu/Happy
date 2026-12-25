@@ -314,7 +314,9 @@
       "backends": "Subtenataj malproksimoj",
       "crypt": "Ĉifrada backend"
     },
-    "copy": "Copii",
+    "copy": {
+      "title": "Copii fontan dosieron"
+    },
     "pick": "Elekti dosieron",
     "pickAll": "Montri ĉiujn",
     "job": {

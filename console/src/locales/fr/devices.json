@@ -1,0 +1,43 @@
+{
+  "docker": {
+    "title": "Docker",
+    "description": "Le conteneur Docker lié à cette machine : démarrer, arrêter et l'historique.",
+    "readonly": "Vous ne pouvez que consulter ; les changements demandent un administrateur.",
+    "blocked": "Le module Docker est verrouillé pour l'instant ; réessayez après la récupération.",
+    "empty": "Aucune cible de conteneur n'est liée.",
+    "running": "En marche",
+    "stopped": "Arrêté",
+    "target": {
+      "title": "Le conteneur lié",
+      "pick": "Choisir une cible"
+    },
+    "action": {
+      "start": "Démarrer",
+      "stop": "Arrêter"
+    },
+    "change": {
+      "target": "Cible",
+      "action": "Action"
+    },
+    "review": {
+      "title": "Changer l'état de marche du conteneur ?",
+      "body": "Confirmé, il prend effet par reçu."
+    },
+    "history": "Historique",
+    "job": {
+      "succeeded": "Réussi",
+      "failed": "En échec",
+      "unknown": "Inconnu",
+      "running": "En cours"
+    },
+    "result": {
+      "applied": "Appliqué."
+    },
+    "error": {
+      "invalid": "La réponse Docker ne se laisse pas lire.",
+      "conflict": "L'état a avancé ; rafraîchissez et réessayez.",
+      "recovery": "Docker demande une récupération ; réessayez plus tard.",
+      "outcome_unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
+    }
+  }
+}

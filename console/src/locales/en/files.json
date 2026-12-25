@@ -314,7 +314,9 @@
       "backends": "Supported remotes",
       "crypt": "Crypt backend"
     },
-    "copy": "Copy",
+    "copy": {
+      "title": "Copy a vault file"
+    },
     "pick": "Pick a file",
     "pickAll": "Show all",
     "job": {
