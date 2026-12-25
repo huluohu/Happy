@@ -15,12 +15,23 @@ esac
 web_source_checks() {
   (cd web && npm run format && npm run lint && npm run typecheck && npm test)
 }
+# The new console is a second frontend behind the same gate. Callers install the
+# old console's dependencies themselves; this script installs the new console's,
+# so every caller checks and embeds the same locked tree.
+console_install() {
+  (cd console && npm ci --ignore-scripts)
+}
+console_source_checks() {
+  (cd console && npm run format && npm run lint && npm run typecheck && npm test)
+}
 if [ "$mode" = --hosted-preview-web-only ]; then
+  console_install
   web_source_checks
+  console_source_checks
   exit 0
 fi
 sdk_root=$(sh scripts/go.sh env GOROOT)
-unformatted=$("$sdk_root/bin/gofmt" -l cmd internal web/embed.go)
+unformatted=$("$sdk_root/bin/gofmt" -l cmd internal web/embed.go console/embed.go)
 if [ -n "$unformatted" ]; then printf '%s\n' "$unformatted"; exit 1; fi
 # Visitor resources are independent of the management bundle, but share its gate.
 node scripts/generate-business-auth-theme.mjs --check
@@ -35,8 +46,12 @@ node web/node_modules/prettier/bin/prettier.cjs --check \
 # Go page tests; Prettier's HTML parser does not support its conditional attributes.
 if [ "$mode" != --hosted-preview-core-native-web-complete ]; then
   web_source_checks
+  console_source_checks
 fi
 (cd web && npm run build)
+# The Go build embeds both frontends and refuses a missing one.
+console_install
+(cd console && npm run build)
 dependencies=$(sh scripts/go.sh list -deps ./cmd/... ./internal/... ./web)
 for dependency in $dependencies; do
   case "$dependency" in

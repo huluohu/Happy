@@ -1,5 +1,9 @@
-// Package console embeds the new management console. Its build output is
-// committed like the old console's, so the Go build never needs Node.
+// Package console embeds the new management console next to the old one.
+//
+// The build output is not committed: every pipeline builds it from the locked
+// dependencies before the Go build (scripts/check.sh, the Dockerfile, the
+// Makefile), exactly as it does for the old console. A missing build output
+// fails the Go build here instead of shipping a binary without a console.
 package console
 
 import (

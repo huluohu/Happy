@@ -457,6 +457,7 @@ python3() { printf 'python:%s\n' "$*"; }
             root = Path(scratch)
             (root / "sdk/bin").mkdir(parents=True)
             (root / "web").mkdir()
+            (root / "console").mkdir()
             gofmt = root / "sdk/bin/gofmt"
             gofmt.write_text("#!/bin/sh\nexit 0\n")
             gofmt.chmod(0o700)
@@ -480,14 +481,18 @@ python3() { printf 'python:%s\n' "$*"; }
             self.assertEqual(hosted.stdout.splitlines().count(native), 1)
             self.assertEqual(preview.stdout.splitlines(), [l for l in hosted.stdout.splitlines() if l != native])
             self.assertEqual(command("--hosted-preview-core-and-native-complete", "--extra").returncode, 2)
+            install = "npm:ci --ignore-scripts"
+            # Both frontends run the same four source checks; the old console's come first.
             source_checks = ["npm:run format", "npm:run lint", "npm:run typecheck", "npm:test"]
-            self.assertEqual(web.stdout.splitlines(), source_checks)
+            self.assertEqual(web.stdout.splitlines(), [install] + source_checks * 2)
             self.assertEqual(after_combined_checks.stdout.splitlines(),
                              [line for line in preview.stdout.splitlines() if line not in source_checks])
-            self.assertIn("npm:run build", after_combined_checks.stdout.splitlines())
+            self.assertEqual(after_combined_checks.stdout.splitlines().count("npm:run build"), 2)
+            # The new console is installed once, ahead of its build.
+            self.assertEqual(after_combined_checks.stdout.splitlines().count(install), 1)
             failed = command("--hosted-preview-web-only", fail_npm="run lint")
             self.assertNotEqual(failed.returncode, 0)
-            self.assertEqual(failed.stdout.splitlines(), source_checks[:2])
+            self.assertEqual(failed.stdout.splitlines(), [install] + source_checks[:2])
             self.assertEqual(command("--hosted-preview-web-only", "--extra").returncode, 2)
             self.assertEqual(command("--unknown").returncode, 2)
 
