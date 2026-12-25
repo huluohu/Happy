@@ -52,4 +52,9 @@
 
 ---
 
-**实现说明**：随各任务完成回填。
+**接口梳理结论（2026-12-25，代理核对）**：
+- 鉴权三层：WOL/计划任务/MCP/AI 走普通会话（request() 已带双戳足够）；Docker/Terminal/DLNA 额外要求 TLS+精确 Host+单 Origin（页面在 HTTP 实例上如实提示即可）。
+- Docker 七端点（status/inspect/stats/preview/execute/cancel/receipt），Draft 是封闭对象；终端控制六端点 + WebSocket（票据+二进制帧协议，本期只做会话管理与入口指引，不做终端内嵌）；WOL 的 interfaces/send 族 + 通用 preview 的 wol.configure；DLNA 七端点（config 是 PascalCase 无 tag）。
+- 计划任务：ScheduleState/Plan/Receipt/RemovalPlan/RemovalReceipt；Timing 三模式各有专属键集。
+- AI：local 七端点（202 Accepted 异步、PascalCase ModelDescriptor）+ cloud 五端点（consent 字符串固定）；MCP 七端点（grants/preview/execute/revoke/retire）。
+- WOL 是唯一的 Spec kind（`{kind:"wol",name,enabled,wol}`）；Docker/Terminal/DLNA/调度是独立子系统，不经 Spec。
