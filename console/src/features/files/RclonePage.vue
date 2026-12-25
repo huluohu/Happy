@@ -316,7 +316,7 @@ const columns = computed<Column[]>(() => [
         </template>
         <template #cell-actions="{ row }">
           <AppButton :disabled="busy" @click="askCopy(row)">
-            {{ t("files.rclone.copy") }}
+            {{ t("files.rclone.copy.title") }}
           </AppButton>
         </template>
       </AppTable>
