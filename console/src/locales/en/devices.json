@@ -77,7 +77,9 @@
       "broadcast": "Broadcast mode uses the subnet's broadcast address, filled in for you."
     },
     "change": {
-      "name": "Target service"
+      "name": "Target service",
+      "mac": "MAC address",
+      "mode": "Send mode"
     },
     "review": {
       "title": "Send the wake-up packet?",
