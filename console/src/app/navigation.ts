@@ -41,7 +41,7 @@ export const navigation: NavGroup[] = [
         to: { name: "certificates" },
       },
       { key: "waf", icon: "blocks", to: { name: "waf" } },
-      { key: "grpc", icon: "arrowLeftRight" },
+      { key: "grpc", icon: "arrowLeftRight", to: { name: "grpc" } },
     ],
   },
   {

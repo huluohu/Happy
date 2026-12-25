@@ -331,5 +331,97 @@
       "revision_missing": "要回滾的版本不存在。",
       "approval": "這次綁定需要先獲得批准。"
     }
+  },
+  "grpc": {
+    "title": "gRPC 反向代理",
+    "description": "h2 的 gRPC 透傳：回環或私網上游，命名路由與固定憑證，可探活。",
+    "add": "新增 gRPC 代理",
+    "readonly": "你只能查看；新增需要管理員。",
+    "empty": "還沒有 gRPC 代理。",
+    "edit": "編輯",
+    "probe": "探活",
+    "switch": "啟用 {name}",
+    "routes": "路由",
+    "column": {
+      "name": "名稱",
+      "version": "版本",
+      "route": "監聽 → 上游",
+      "state": "狀態",
+      "enabled": "啟用",
+      "actions": "操作"
+    },
+    "createTitle": "新增 gRPC 代理",
+    "editTitle": "編輯 {name}",
+    "editorDescription": "監聽與上游都在本機回環；私網上游須給出網段。",
+    "field": {
+      "name": "名稱",
+      "version": "版本",
+      "listenPort": "監聽埠",
+      "targetPort": "上游埠",
+      "maxRPCSeconds": "單次 RPC 上限（秒）",
+      "maxConcurrentRPCs": "併發 RPC 上限",
+      "upstreamCIDR": "私網上游網段",
+      "serverName": "憑證名",
+      "rootPEM": "根憑證",
+      "httpHost": "業務網域",
+      "frontendProtocol": "經前端 TLS 發布",
+      "enabled": "儲存後立即啟用"
+    },
+    "version": {
+      "loopback-h2-v1": "回環上游",
+      "private-upstream-h2-v1": "私網上游"
+    },
+    "route": {
+      "service": "服務全名",
+      "target": "目標",
+      "serverName": "憑證名",
+      "add": "加一條路由",
+      "remove": "刪除這條路由"
+    },
+    "health": {
+      "serving": "上游在服務",
+      "not_serving": "上游未在服務",
+      "unknown": "上游狀態未知",
+      "unimplemented": "上游沒有健康檢查",
+      "unavailable": "探活不可用"
+    },
+    "hint": {
+      "upstreamCIDR": "RFC1918 網段，/24 到 /32。",
+      "rootPEM": "上游自簽時貼上其根憑證（PEM）。",
+      "routes": "0–8 條；轉發到回環或網段內位址。"
+    },
+    "problem": {
+      "name_invalid": "名稱須以字母或數字開頭，只能用字母、數字、底線和連字號，最長 48 個字元。",
+      "name_taken": "已有同名的服務。",
+      "port_invalid": "埠須在 1024–65535 之間。",
+      "host_invalid": "業務網域不合法。",
+      "cidr_invalid": "私網網段須是規範的 RFC1918 前綴（/24 到 /32）。",
+      "range_invalid": "數值超出允許的範圍。",
+      "server_name_invalid": "憑證名必填，最長 253 個字元。",
+      "route_invalid": "路由不合法：服務全名形如 pkg.Service，目標為回環或網段內的位址加埠。",
+      "same_endpoint": "監聽與上游不能是同一個埠。"
+    },
+    "change": {
+      "name": "名稱",
+      "listen": "監聽",
+      "target": "上游",
+      "version": "版本",
+      "enabled": "啟用",
+      "on": "開",
+      "off": "關"
+    },
+    "review": {
+      "createTitle": "新增 {name}？",
+      "editTitle": "修改 {name}？",
+      "body": "儲存後按「啟用」開始工作。"
+    },
+    "result": {
+      "applied": "已應用。",
+      "unknown": "結果未知：請重新整理後確認實際狀態。"
+    },
+    "error": {
+      "invalid": "gRPC 策略不合法。",
+      "forbidden": "探活只對 HTTPS 下的管理員開放。"
+    }
   }
 }

@@ -344,7 +344,7 @@ const reviewValues = computed<Record<string, string>>(() => ({
           <span class="block text-xs text-muted">{{
             t("sites.certificates.restoreNote")
           }}</span>
-          <span v-if="writable" class="phone-only mt-1 block">
+          <span v-if="writable" class="phone-only mt-1">
             <button type="button" class="linkbtn" @click="exportEntry(row)">
               {{ t("sites.certificates.export") }}
             </button>
@@ -570,14 +570,6 @@ const reviewValues = computed<Record<string, string>>(() => ({
 </template>
 
 <style scoped>
-.phone-only {
-  display: none;
-}
-@container page (max-width: 560px) {
-  .phone-only {
-    display: block;
-  }
-}
 .count {
   margin-left: 8px;
   padding: 1px 7px;

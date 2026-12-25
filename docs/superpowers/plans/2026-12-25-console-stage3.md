@@ -58,7 +58,13 @@
 
 ### Task 4: gRPC 页
 
-`/sites/grpc`。gRPC 类服务的清单与上游健康（`/api/grpc/upstream-health`）。
+`/sites/grpc`（路由名 `grpc`）。gRPC 类服务的清单与上游健康（`/api/grpc/upstream-health`）。
+
+**实现说明（2026-12-25，已完成）**：
+- 模型 `features/sites/grpc/model.ts`：spec 仅 grpc 允许的七个顶层字段；`payload` 里 `primaryService` 是独立字段（走主 target 的默认服务），serviceRoutes 0–8 条且服务名不得与 primaryService 重复、目标不得等于自身 listen/target（服务端逐字拒绝，真浏览器发现）；私网版本须给规范 RFC1918 前缀（/24–/32，掩码对齐）；探活按 {name, version=配置版本, service?} 调 `/api/grpc/upstream-health`，五种结果与拒绝码如实呈现。
+- 页面：清单（版本/路由数/指向截断/启停/探活/编辑）+ 编辑器（版本、端口、两个上限、网段、证书名、根证书、前端 TLS 发布、主服务与路由行）；路由行的证书名默认继承主证书名；客户端问题摘要整段显示（无告警也不静默）。
+- 真浏览器验证：建「回环上游」代理（经复核）→ 列表如实显示；探活在普通 HTTP 实例上被拒并如实提示。渲染缺陷两处修复：`phone-only` 因页内样式与工具类加载顺序竞争在桌面泄露——规则全局化进 base.css 并从各页移除；指向列内容溢出到相邻列——截断加 title。
+- 测试：模型 6（清单、网段、范围、payload 字段集与路由绑定、拒绝码）+ 页面 3（清单与探活拒绝、创建经复核、只读）。
 
 ### Task 5: 收尾
 

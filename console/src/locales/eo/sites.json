@@ -331,5 +331,97 @@
       "revision_missing": "La revena versio ne ekzistas.",
       "approval": "La ligiĝo bezonas unuan aprobon."
     }
+  },
+  "grpc": {
+    "title": "gRPC inversa prokurilo",
+    "description": "h2 gRPC-trafiko: loopback aŭ privataj alfluoj, nomitaj routeoj kaj fiksigitaj atestoj, kun santento.",
+    "add": "Nova grpc-prokurilo",
+    "readonly": "Vi nur povas rigardi; kreado bezonas administranton.",
+    "empty": "Ankoraŭ ne grpc-prokuriloj.",
+    "edit": "Redakti",
+    "probe": "Sondi",
+    "switch": "Enŝalti {name}",
+    "routes": "routeoj",
+    "column": {
+      "name": "Nomo",
+      "version": "Speco",
+      "route": "Aŭskulto → alfluo",
+      "state": "Stato",
+      "enabled": "Enŝalti",
+      "actions": "Agoj"
+    },
+    "createTitle": "Nova grpc-prokurilo",
+    "editTitle": "Redakti {name}",
+    "editorDescription": "La aŭskulto kaj alfluo estas sur la loopback de ĉi tiu maŝino; privata alfluo nomas sian reton.",
+    "field": {
+      "name": "Nomo",
+      "version": "Speco",
+      "listenPort": "Aŭskulta porto",
+      "targetPort": "Alflua porto",
+      "maxRPCSeconds": "Limo po RPC (sekundoj)",
+      "maxConcurrentRPCs": "Limo de samtempaj RPC-oj",
+      "upstreamCIDR": "Privata alflua reto",
+      "serverName": "Atestonomo",
+      "rootPEM": "Radika atesto",
+      "httpHost": "Laborgastiganto",
+      "frontendProtocol": "Publikigi per la TLS de la fronto",
+      "enabled": "Enŝalti tuj post konservo"
+    },
+    "version": {
+      "loopback-h2-v1": "Loopback-alfluo",
+      "private-upstream-h2-v1": "Privata alfluo"
+    },
+    "route": {
+      "service": "Plena servnomo",
+      "target": "Celo",
+      "serverName": "Atestonomo",
+      "add": "Aldoni routeon",
+      "remove": "Forigi tiun routeon"
+    },
+    "health": {
+      "serving": "La alfluo servas",
+      "not_serving": "La alfluo ne servas",
+      "unknown": "La stato de la alfluo nekonatas",
+      "unimplemented": "La alfluo havas neniun santenton",
+      "unavailable": "La sondo nedisponeblas"
+    },
+    "hint": {
+      "upstreamCIDR": "RFC1918-reto, /24 ĝis /32.",
+      "rootPEM": "Por memsubskribita alfluo, algluu ĝian radikan ateston (PEM).",
+      "routes": "0–8; ĉiu plusendas al la loopback aŭ adreso en la reto."
+    },
+    "problem": {
+      "name_invalid": "La nomo komenciĝas per litero aŭ cifero kaj uzas nur literojn, ciferojn, substrekojn kaj streketojn, ĝis 48 signoj.",
+      "name_taken": "Servo kun tiu nomo ekzistas.",
+      "port_invalid": "La porto devas esti inter 1024 kaj 65535.",
+      "host_invalid": "La laborgastiganto ne validas.",
+      "cidr_invalid": "La privata reto estas kanonika RFC1918-prefikso (/24 ĝis /32).",
+      "range_invalid": "La nombro estas ekster sia gamo.",
+      "server_name_invalid": "La atestonomo deviga, maksimume 253 signoj.",
+      "route_invalid": "Routeo ne validas: plenaj nomoj aspektas kiel pkg.Service kaj celoj estas loopback- aŭ enretaj adresoj kun porto.",
+      "same_endpoint": "La aŭskulto kaj la alfluo ne povas kunhavigi porton."
+    },
+    "change": {
+      "name": "Nomo",
+      "listen": "Aŭskulto",
+      "target": "Alfluo",
+      "version": "Speco",
+      "enabled": "Enŝalti",
+      "on": "Jes",
+      "off": "Ne"
+    },
+    "review": {
+      "createTitle": "Krei {name}?",
+      "editTitle": "Ŝanĝi {name}?",
+      "body": "Post konservo, la enŝaltilo Enŝalti metas ĝin labori."
+    },
+    "result": {
+      "applied": "Aplikita.",
+      "unknown": "La rezulto estas nekonata; refreŝigu kaj kontrolu la realan staton."
+    },
+    "error": {
+      "invalid": "La grpc-politiko ne validas.",
+      "forbidden": "La sondo estas por administrantoj per HTTPS."
+    }
   }
 }

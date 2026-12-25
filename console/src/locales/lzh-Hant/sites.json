@@ -331,5 +331,97 @@
       "revision_missing": "所復之版無存。",
       "approval": "此繫須先得認。"
     }
+  },
+  "grpc": {
+    "title": "gRPC 反代",
+    "description": "h2 之 gRPC 透傳：回環或私網上游，名路由與定證，可探之。",
+    "add": "新立 gRPC 反代",
+    "readonly": "惟得觀之；立之須管理之員。",
+    "empty": "未有 gRPC 反代。",
+    "edit": "纂之",
+    "probe": "探之",
+    "switch": "啟 {name}",
+    "routes": "路由",
+    "column": {
+      "name": "名",
+      "version": "版",
+      "route": "聽 → 上游",
+      "state": "況",
+      "enabled": "啟",
+      "actions": "行"
+    },
+    "createTitle": "新立 {name} 反代",
+    "editTitle": "纂 {name}",
+    "editorDescription": "聽與上游皆在本機回環；私網上游須書其網段。",
+    "field": {
+      "name": "名",
+      "version": "版",
+      "listenPort": "聽埠",
+      "targetPort": "上游埠",
+      "maxRPCSeconds": "單 RPC 之限（秒）",
+      "maxConcurrentRPCs": "併 RPC 之限",
+      "upstreamCIDR": "私網網段",
+      "serverName": "證名",
+      "rootPEM": "根證",
+      "httpHost": "業域",
+      "frontendProtocol": "經前端 TLS 而布",
+      "enabled": "存而即啟"
+    },
+    "version": {
+      "loopback-h2-v1": "回環上游",
+      "private-upstream-h2-v1": "私網上游"
+    },
+    "route": {
+      "service": "服之全名",
+      "target": "標的",
+      "serverName": "證名",
+      "add": "增一路由",
+      "remove": "去此路由"
+    },
+    "health": {
+      "serving": "上游在服",
+      "not_serving": "上游未服",
+      "unknown": "上游之況未知",
+      "unimplemented": "上游無健康之察",
+      "unavailable": "探之不得"
+    },
+    "hint": {
+      "upstreamCIDR": "RFC1918 之段，/24 至 /32。",
+      "rootPEM": "上游自簽者貼其根證。",
+      "routes": "零至八；轉於回環或段內之址。"
+    },
+    "problem": {
+      "name_invalid": "名當以字母或數字為首，至長四十八字。",
+      "name_taken": "已有同名之服。",
+      "port_invalid": "埠當在千零二十四至六萬五千五百三十五之間。",
+      "host_invalid": "業域不合。",
+      "cidr_invalid": "私網之段當為正 RFC1918 前綴。",
+      "range_invalid": "數逾其界。",
+      "server_name_invalid": "證名必書，至長二百五十三字。",
+      "route_invalid": "路由不合：全名如 pkg.Service，標的為回環或段內之址埠。",
+      "same_endpoint": "聽與上游不得同埠。"
+    },
+    "change": {
+      "name": "名",
+      "listen": "聽",
+      "target": "上游",
+      "version": "版",
+      "enabled": "啟",
+      "on": "啟",
+      "off": "止"
+    },
+    "review": {
+      "createTitle": "新立 {name} 乎？",
+      "editTitle": "纂 {name} 乎？",
+      "body": "存後依「啟」而行。"
+    },
+    "result": {
+      "applied": "已行。",
+      "unknown": "果未知：復閱其況。"
+    },
+    "error": {
+      "invalid": "gRPC 之策不合。",
+      "forbidden": "探之惟 HTTPS 下管理員可得。"
+    }
   }
 }

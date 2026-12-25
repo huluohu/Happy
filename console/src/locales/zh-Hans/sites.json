@@ -331,5 +331,97 @@
       "revision_missing": "要回滚的版本不存在。",
       "approval": "这次绑定需要先获得批准。"
     }
+  },
+  "grpc": {
+    "title": "gRPC 反向代理",
+    "description": "h2 的 gRPC 透传：回环或私网上游，命名路由与固定证书，可探活。",
+    "add": "新建 gRPC 代理",
+    "readonly": "你只能查看；新建需要管理员。",
+    "empty": "还没有 gRPC 代理。",
+    "edit": "编辑",
+    "probe": "探活",
+    "switch": "启用 {name}",
+    "routes": "路由",
+    "column": {
+      "name": "名称",
+      "version": "版本",
+      "route": "监听 → 上游",
+      "state": "状态",
+      "enabled": "启用",
+      "actions": "操作"
+    },
+    "createTitle": "新建 gRPC 代理",
+    "editTitle": "编辑 {name}",
+    "editorDescription": "监听与上游都在本机回环；私网上游须给出网段。",
+    "field": {
+      "name": "名称",
+      "version": "版本",
+      "listenPort": "监听端口",
+      "targetPort": "上游端口",
+      "maxRPCSeconds": "单次 RPC 上限（秒）",
+      "maxConcurrentRPCs": "并发 RPC 上限",
+      "upstreamCIDR": "私网上游网段",
+      "serverName": "证书名",
+      "rootPEM": "根证书",
+      "httpHost": "业务域名",
+      "frontendProtocol": "经前端 TLS 发布",
+      "enabled": "保存后立即启用"
+    },
+    "version": {
+      "loopback-h2-v1": "回环上游",
+      "private-upstream-h2-v1": "私网上游"
+    },
+    "route": {
+      "service": "服务全名",
+      "target": "目标",
+      "serverName": "证书名",
+      "add": "加一条路由",
+      "remove": "删除这条路由"
+    },
+    "health": {
+      "serving": "上游在服务",
+      "not_serving": "上游未在服务",
+      "unknown": "上游状态未知",
+      "unimplemented": "上游没有健康检查",
+      "unavailable": "探活不可用"
+    },
+    "hint": {
+      "upstreamCIDR": "RFC1918 网段，/24 到 /32。",
+      "rootPEM": "上游自签时粘贴其根证书（PEM）。",
+      "routes": "0–8 条；转发到回环或网段内地址。"
+    },
+    "problem": {
+      "name_invalid": "名称须以字母或数字开头，只能用字母、数字、下划线和连字符，最长 48 个字符。",
+      "name_taken": "已有同名的服务。",
+      "port_invalid": "端口须在 1024–65535 之间。",
+      "host_invalid": "业务域名不合法。",
+      "cidr_invalid": "私网网段须是规范的 RFC1918 前缀（/24 到 /32）。",
+      "range_invalid": "数值超出允许的范围。",
+      "server_name_invalid": "证书名必填，最长 253 个字符。",
+      "route_invalid": "路由不合法：服务全名形如 pkg.Service，目标为回环或网段内的地址加端口。",
+      "same_endpoint": "监听与上游不能是同一个端口。"
+    },
+    "change": {
+      "name": "名称",
+      "listen": "监听",
+      "target": "上游",
+      "version": "版本",
+      "enabled": "启用",
+      "on": "开",
+      "off": "关"
+    },
+    "review": {
+      "createTitle": "新建 {name}？",
+      "editTitle": "修改 {name}？",
+      "body": "保存后按「启用」开始工作。"
+    },
+    "result": {
+      "applied": "已应用。",
+      "unknown": "结果未知：请刷新后确认实际状态。"
+    },
+    "error": {
+      "invalid": "gRPC 策略不合法。",
+      "forbidden": "探活只对 HTTPS 下的管理员开放。"
+    }
   }
 }

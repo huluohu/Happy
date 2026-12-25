@@ -331,5 +331,97 @@
       "revision_missing": "La version du retour arrière n'existe pas.",
       "approval": "La liaison demande d'abord une approbation."
     }
+  },
+  "grpc": {
+    "title": "Proxy inverse gRPC",
+    "description": "Passerelle h2 gRPC : amonts en loopback ou privés, routes nommées et certificats épinglés, avec sonde de santé.",
+    "add": "Nouveau proxy gRPC",
+    "readonly": "Vous ne pouvez que consulter ; la création demande un administrateur.",
+    "empty": "Pas encore de proxy gRPC.",
+    "edit": "Modifier",
+    "probe": "Sonder",
+    "switch": "Activer {name}",
+    "routes": "routes",
+    "column": {
+      "name": "Nom",
+      "version": "Type",
+      "route": "Écoute → amont",
+      "state": "État",
+      "enabled": "Activer",
+      "actions": "Actions"
+    },
+    "createTitle": "Nouveau proxy gRPC",
+    "editTitle": "Modifier {name}",
+    "editorDescription": "L'écoute et l'amont sont sur le loopback de cette machine ; un amont privé nomme son réseau.",
+    "field": {
+      "name": "Nom",
+      "version": "Type",
+      "listenPort": "Port d'écoute",
+      "targetPort": "Port amont",
+      "maxRPCSeconds": "Plafond par RPC (s)",
+      "maxConcurrentRPCs": "Plafond de RPC simultanés",
+      "upstreamCIDR": "Réseau amont privé",
+      "serverName": "Nom du certificat",
+      "rootPEM": "Certificat racine",
+      "httpHost": "Hôte métier",
+      "frontendProtocol": "Publier par le TLS du front",
+      "enabled": "Activer dès l'enregistrement"
+    },
+    "version": {
+      "loopback-h2-v1": "Amont en loopback",
+      "private-upstream-h2-v1": "Amont privé"
+    },
+    "route": {
+      "service": "Nom complet du service",
+      "target": "Cible",
+      "serverName": "Nom du certificat",
+      "add": "Ajouter une route",
+      "remove": "Retirer cette route"
+    },
+    "health": {
+      "serving": "L'amont sert",
+      "not_serving": "L'amont ne sert pas",
+      "unknown": "L'état de l'amont est inconnu",
+      "unimplemented": "L'amont n'a pas de sonde de santé",
+      "unavailable": "La sonde est indisponible"
+    },
+    "hint": {
+      "upstreamCIDR": "Un réseau RFC1918, /24 à /32.",
+      "rootPEM": "Pour un amont auto-signé, collez son certificat racine (PEM).",
+      "routes": "0–8 ; chacune transmet vers le loopback ou une adresse du réseau."
+    },
+    "problem": {
+      "name_invalid": "Le nom commence par une lettre ou un chiffre et ne garde que lettres, chiffres, tirets du bas et traits d'union, 48 caractères au plus.",
+      "name_taken": "Un service de ce nom existe.",
+      "port_invalid": "Le port doit être entre 1024 et 65535.",
+      "host_invalid": "L'hôte métier n'est pas valide.",
+      "cidr_invalid": "Le réseau privé est un préfixe RFC1918 canonique (/24 à /32).",
+      "range_invalid": "Le nombre sort de sa plage.",
+      "server_name_invalid": "Le nom du certificat est requis, 253 caractères au plus.",
+      "route_invalid": "Une route n'est pas valide : les noms complets ressemblent à pkg.Service et les cibles sont des adresses loopback ou du réseau avec un port.",
+      "same_endpoint": "L'écoute et l'amont ne peuvent pas partager un port."
+    },
+    "change": {
+      "name": "Nom",
+      "listen": "Écoute",
+      "target": "Amont",
+      "version": "Type",
+      "enabled": "Activer",
+      "on": "Marche",
+      "off": "Arrêt"
+    },
+    "review": {
+      "createTitle": "Créer {name} ?",
+      "editTitle": "Modifier {name} ?",
+      "body": "Après l'enregistrement, l'interrupteur Activer le met au travail."
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "unknown": "Le résultat est inconnu ; rafraîchissez et vérifiez l'état réel."
+    },
+    "error": {
+      "invalid": "La politique gRPC n'est pas valide.",
+      "forbidden": "La sonde est pour les administrateurs en HTTPS."
+    }
   }
 }

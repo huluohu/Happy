@@ -477,7 +477,7 @@ function changeText(field: string, value: string): string {
             {{ t("sites.web.preserved") }}:
             {{ row.site.advanced.join("、") }}
           </span>
-          <span class="phone-only mt-1 block text-xs text-muted">
+          <span class="phone-only mt-1 text-xs text-muted">
             <span class="whitespace-nowrap font-mono">{{ row.site.listen }}</span>
             <span v-if="row.site.target" aria-hidden="true"> → </span>
             <span class="whitespace-nowrap font-mono">{{ row.site.target }}</span>
@@ -1040,12 +1040,4 @@ function changeText(field: string, value: string): string {
 </template>
 
 <style scoped>
-.phone-only {
-  display: none;
-}
-@container page (max-width: 560px) {
-  .phone-only {
-    display: block;
-  }
-}
 </style>

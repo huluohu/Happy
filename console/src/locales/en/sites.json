@@ -331,5 +331,97 @@
       "revision_missing": "The version to roll back to does not exist.",
       "approval": "The binding needs an approval first."
     }
+  },
+  "grpc": {
+    "title": "gRPC reverse proxy",
+    "description": "h2 gRPC pass-through: loopback or private upstreams, named routes and pinned certificates, with a health probe.",
+    "add": "New gRPC proxy",
+    "readonly": "You can only look; creating takes an administrator.",
+    "empty": "No gRPC proxies yet.",
+    "edit": "Edit",
+    "probe": "Probe",
+    "switch": "Enable {name}",
+    "routes": "routes",
+    "column": {
+      "name": "Name",
+      "version": "Kind",
+      "route": "Listen → upstream",
+      "state": "State",
+      "enabled": "Enable",
+      "actions": "Actions"
+    },
+    "createTitle": "New gRPC proxy",
+    "editTitle": "Edit {name}",
+    "editorDescription": "The listener and upstream sit on this machine's loopback; a private upstream names its network.",
+    "field": {
+      "name": "Name",
+      "version": "Kind",
+      "listenPort": "Listen port",
+      "targetPort": "Upstream port",
+      "maxRPCSeconds": "Per-RPC cap (seconds)",
+      "maxConcurrentRPCs": "Concurrent RPC cap",
+      "upstreamCIDR": "Private upstream network",
+      "serverName": "Certificate name",
+      "rootPEM": "Root certificate",
+      "httpHost": "Business host",
+      "frontendProtocol": "Publish through the front end's TLS",
+      "enabled": "Enable right after saving"
+    },
+    "version": {
+      "loopback-h2-v1": "Loopback upstream",
+      "private-upstream-h2-v1": "Private upstream"
+    },
+    "route": {
+      "service": "Full service name",
+      "target": "Target",
+      "serverName": "Certificate name",
+      "add": "Add a route",
+      "remove": "Remove this route"
+    },
+    "health": {
+      "serving": "The upstream is serving",
+      "not_serving": "The upstream is not serving",
+      "unknown": "The upstream's state is unknown",
+      "unimplemented": "The upstream has no health check",
+      "unavailable": "The probe is unavailable"
+    },
+    "hint": {
+      "upstreamCIDR": "An RFC1918 network, /24 to /32.",
+      "rootPEM": "For a self-signed upstream, paste its root certificate (PEM).",
+      "routes": "0–8; each forwards to the loopback or an address inside the network."
+    },
+    "problem": {
+      "name_invalid": "The name starts with a letter or digit and keeps to letters, digits, underscores and hyphens, 48 characters at most.",
+      "name_taken": "A service by that name exists.",
+      "port_invalid": "The port must be between 1024 and 65535.",
+      "host_invalid": "The business host is not valid.",
+      "cidr_invalid": "The private network is a canonical RFC1918 prefix (/24 to /32).",
+      "range_invalid": "The number is outside its range.",
+      "server_name_invalid": "The certificate name is required, 253 characters at most.",
+      "route_invalid": "A route is not valid: full names look like pkg.Service and targets are loopback or in-network addresses with a port.",
+      "same_endpoint": "The listener and the upstream cannot share a port."
+    },
+    "change": {
+      "name": "Name",
+      "listen": "Listen",
+      "target": "Upstream",
+      "version": "Kind",
+      "enabled": "Enable",
+      "on": "On",
+      "off": "Off"
+    },
+    "review": {
+      "createTitle": "Create {name}?",
+      "editTitle": "Change {name}?",
+      "body": "After saving, the Enable switch puts it to work."
+    },
+    "result": {
+      "applied": "Applied.",
+      "unknown": "The outcome is unknown; refresh and check the real state."
+    },
+    "error": {
+      "invalid": "The gRPC policy is not valid.",
+      "forbidden": "The probe is for administrators over HTTPS."
+    }
   }
 }

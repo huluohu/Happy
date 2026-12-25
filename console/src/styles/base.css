@@ -72,3 +72,14 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* A phone-only line: hidden on the page container's wider widths, a block on
+   a phone. Global, so no page's own style order can resurrect it. */
+.phone-only {
+  display: none;
+}
+@container page (max-width: 560px) {
+  .phone-only {
+    display: block;
+  }
+}

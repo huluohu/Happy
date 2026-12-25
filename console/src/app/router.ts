@@ -98,6 +98,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "sites.waf.title" },
       },
       {
+        path: "sites/grpc",
+        name: "grpc",
+        component: () => import("../features/sites/GrpcPage.vue"),
+        meta: { title: "sites.grpc.title" },
+      },
+      {
         path: "system/members",
         name: "members",
         component: () => import("../features/accounts/MembersPage.vue"),
