@@ -438,5 +438,72 @@
     "result": {
       "applied": "Aplikita."
     }
+  },
+  "onedrive": {
+    "title": "OneDrive",
+    "description": "Microsoft OneDrive Personal, nur lega: foliumi la dosierojn de la konto, porti ilin el, meti ilin en la sekreton, kaj lasi la planitojn fari ĝin mem.",
+    "connection": "La konto",
+    "connectedShort": "Konektita",
+    "disconnectedShort": "Ne konektita",
+    "notOffered": "Ĉi tiu instalado ne ofertas OneDrive. La konekto startas nur kie la nodo tenas sian Microsoft-profilon.",
+    "consentNote": "Microsoft donas la kont-nivelan nur-legan konsenton en sia propra fenestro; Happy vidas nur la dosierujojn, kiujn vi elektas. La konekto ne supervivas restartigon de la servo.",
+    "connect": "Konekti al Microsoft",
+    "awaiting": "Atendante Microsoft…",
+    "confirm": "Fini la konekton",
+    "disconnect": "Malkonekti",
+    "connected": "OneDrive estas konektita.",
+    "disconnected": "OneDrive estas malkonektita.",
+    "files": "La dosieroj de la konto",
+    "up": "Unu nivelon supren",
+    "root": "radiko",
+    "export": "Elporti ĉi tiun dosierujon (zip)",
+    "download": "Elŝuti",
+    "importHere": "Meti en la sekreton",
+    "narrow": "Por planitoj",
+    "empty": "Ĉi tiu dosierujo havas nenion foliumeblan.",
+    "saved": "Konservita.",
+    "narrowed": "La planita dosierujo estas difinita.",
+    "upload": "Puŝi la sekreton",
+    "uploadConnect": "Konsenti skribi",
+    "uploadAdvance": "Sekva konsento",
+    "uploadPhase": {
+      "idle": "Ne konektita",
+      "read": "Konsento (legi)",
+      "write": "Konsento (skribi)",
+      "connected": "Konektita"
+    },
+    "uploadIdle": "La skriba konsento ankoraŭ ne finiĝis.",
+    "uploadNote": "Po dosiero, ĝis {bytes} bajtoj, en la dosierujon, kiun la profilo fiksis.",
+    "uploadFile": "La dosiero por puŝi",
+    "uploadPreview": "Prepari",
+    "uploadCommit": "Puŝi",
+    "importTitle": "Meti {name} en la sekreton",
+    "importBody": "Elektu la sekretan dosierujon, kiu ricevas la dosieron; la nodo kontrolas ĝian revizion antaŭ ĉiu movo.",
+    "importParent": "Dosieruja id de la sekreto",
+    "importParentHint": "root, aŭ la dosieruja id, kiel la dosiermanaĝilo montras.",
+    "importOpen": "Malfermi ĉi tiun dosierujon",
+    "importListing": "{n} eroj, dosieruja revizio {revision}.",
+    "importPreview": "Antaŭvidi",
+    "importCommit": "Meti ĝin",
+    "import": {
+      "exists": "La sekreto jam tenas ĉi tiun dosieron.",
+      "previewed": "Preparita; konfirmu por movi ĝin.",
+      "stored": "Metita en la sekreton."
+    },
+    "schedule": "Planitoj",
+    "scheduleRunning": "Laboranta",
+    "scheduleStopped": "Haltigita",
+    "scheduleNote": "Planito mem legas la fiksitan dosierujon; elektu Por planitoj sur iu dosierujo supre.",
+    "scheduleStart": "Starti",
+    "scheduleStop": "Haltigi",
+    "error": {
+      "connect": "La konsento-paĝo de Microsoft ne malfermiĝis. Provu denove.",
+      "confirm": "La konekto ne finiĝis. Konfirmu kiam Microsoft finas.",
+      "request": "OneDrive ne respondis kiel petite.",
+      "download": "La dosiero ne alvenis tuta. Provu denove.",
+      "export": "La dosierujo ne elvenis tuta.",
+      "import": "La sekreto ne akceptis la dosieron.",
+      "upload": "La puŝo malsukcesis. Kontrolu la konsentojn."
+    }
   }
 }

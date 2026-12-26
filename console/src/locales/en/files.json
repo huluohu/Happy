@@ -438,5 +438,72 @@
     "result": {
       "applied": "Applied."
     }
+  },
+  "onedrive": {
+    "title": "OneDrive",
+    "description": "Microsoft OneDrive Personal, read-only: browse the account's files, carry them out, put them into the vault, and let schedules do it on their own.",
+    "connection": "The account",
+    "connectedShort": "Connected",
+    "disconnectedShort": "Not connected",
+    "notOffered": "This installation does not offer OneDrive. The connection starts only where the instance holds its Microsoft profile.",
+    "consentNote": "Microsoft grants the account-level read-only consent in its own window; Happy sees only the folders you pick. The connection does not survive a service restart.",
+    "connect": "Connect to Microsoft",
+    "awaiting": "Waiting for Microsoft…",
+    "confirm": "Finish connecting",
+    "disconnect": "Disconnect",
+    "connected": "OneDrive is connected.",
+    "disconnected": "OneDrive is disconnected.",
+    "files": "The account's files",
+    "up": "Up one level",
+    "root": "root",
+    "export": "Export this folder (zip)",
+    "download": "Download",
+    "importHere": "Put into vault",
+    "narrow": "For schedules",
+    "empty": "This folder has nothing to browse.",
+    "saved": "Saved.",
+    "narrowed": "The schedules' folder is set.",
+    "upload": "Push the vault out",
+    "uploadConnect": "Consent to write",
+    "uploadAdvance": "Next consent",
+    "uploadPhase": {
+      "idle": "Not connected",
+      "read": "Consent (read)",
+      "write": "Consent (write)",
+      "connected": "Connected"
+    },
+    "uploadIdle": "The write consent is not finished yet.",
+    "uploadNote": "One file at a time, up to {bytes} bytes, into the folder the profile pinned.",
+    "uploadFile": "The file to push",
+    "uploadPreview": "Stage it",
+    "uploadCommit": "Push it",
+    "importTitle": "Put {name} into the vault",
+    "importBody": "Choose the vault folder that receives the file; the instance checks the folder's revision before anything moves.",
+    "importParent": "Vault folder id",
+    "importParentHint": "root, or the folder's id as the file manager shows it.",
+    "importOpen": "Open this folder",
+    "importListing": "{n} entries, folder revision {revision}.",
+    "importPreview": "Preview",
+    "importCommit": "Put it there",
+    "import": {
+      "exists": "The vault already holds this file.",
+      "previewed": "Staged; commit to move it.",
+      "stored": "Put into the vault."
+    },
+    "schedule": "Schedules",
+    "scheduleRunning": "Running",
+    "scheduleStopped": "Stopped",
+    "scheduleNote": "A schedule reads the pinned folder on its own; set the folder with For schedules on any folder above.",
+    "scheduleStart": "Start",
+    "scheduleStop": "Stop",
+    "error": {
+      "connect": "Microsoft's consent page did not open. Try again.",
+      "confirm": "The connection is not finished. Confirm once Microsoft is done.",
+      "request": "OneDrive did not answer as asked.",
+      "download": "The file did not arrive whole. Try again.",
+      "export": "The folder did not come out whole.",
+      "import": "The vault did not take the file.",
+      "upload": "The push did not succeed. Check the consents."
+    }
   }
 }

@@ -438,5 +438,72 @@
     "result": {
       "applied": "已行。"
     }
+  },
+  "onedrive": {
+    "title": "OneDrive",
+    "description": "Microsoft OneDrive 個人版（惟讀）：覽帳戶之卷，攜之而出，納諸卷庫，付時務而自行。",
+    "connection": "帳戶",
+    "connectedShort": "已連",
+    "disconnectedShort": "未連",
+    "notOffered": "此設不施 OneDrive。連惟於持 Microsoft 配置之實例行之。",
+    "consentNote": "Microsoft 於己窗許帳戶惟讀之諾；Happy 惟見爾所擇之夾。役再起則連不存。",
+    "connect": "連於 Microsoft",
+    "awaiting": "候 Microsoft…",
+    "confirm": "成其連",
+    "disconnect": "斷之",
+    "connected": "OneDrive 已連。",
+    "disconnected": "OneDrive 已斷。",
+    "files": "帳戶之卷",
+    "up": "上一層",
+    "root": "根",
+    "export": "攜此夾（zip）",
+    "download": "取之",
+    "importHere": "納諸卷庫",
+    "narrow": "為時務之夾",
+    "empty": "此夾無可覽者。",
+    "saved": "已存。",
+    "narrowed": "時務之夾已定。",
+    "upload": "推卷庫而出",
+    "uploadConnect": "許其寫",
+    "uploadAdvance": "次諾",
+    "uploadPhase": {
+      "idle": "未連",
+      "read": "諾（讀）",
+      "write": "諾（寫）",
+      "connected": "已連"
+    },
+    "uploadIdle": "寫之諾未成。",
+    "uploadNote": "一次一卷，至多 {bytes} 位元組，入配置所釘之夾。",
+    "uploadFile": "所推之卷",
+    "uploadPreview": "暫存",
+    "uploadCommit": "推之",
+    "importTitle": "納 {name} 於卷庫",
+    "importBody": "擇受卷之夾；实例先核夾之修訂。",
+    "importParent": "卷庫夾之 id",
+    "importParentHint": "root，或卷管所示之夾 id。",
+    "importOpen": "開此夾",
+    "importListing": "凡 {n} 項，夾之修訂 {revision}。",
+    "importPreview": "覽之",
+    "importCommit": "納之",
+    "import": {
+      "exists": "卷庫已有此卷。",
+      "previewed": "已暫存；諾而後納。",
+      "stored": "已納卷庫。"
+    },
+    "schedule": "時務",
+    "scheduleRunning": "行中",
+    "scheduleStopped": "已止",
+    "scheduleNote": "時務自讀所釘之夾；上擇一夾點「為時務之夾」即定。",
+    "scheduleStart": "起之",
+    "scheduleStop": "止之",
+    "error": {
+      "connect": "Microsoft 之諾頁未開，請再試。",
+      "confirm": "連未成，候 Microsoft 畢而後諾。",
+      "request": "OneDrive 不應所請。",
+      "download": "卷未全至，請再試。",
+      "export": "夾未全出。",
+      "import": "卷庫未受此卷。",
+      "upload": "推之未成，察其諾。"
+    }
   }
 }

@@ -438,5 +438,72 @@
     "result": {
       "applied": "Appliqué."
     }
+  },
+  "onedrive": {
+    "title": "OneDrive",
+    "description": "Microsoft OneDrive Personnel, en lecture seule : parcourir les fichiers du compte, les emporter, les mettre dans le coffre, et laisser les planifiés le faire d'eux-mêmes.",
+    "connection": "Le compte",
+    "connectedShort": "Connecté",
+    "disconnectedShort": "Non connecté",
+    "notOffered": "Cette installation n'offre pas OneDrive. La connexion ne démarre que où l'instance détient son profil Microsoft.",
+    "consentNote": "Microsoft accorde le consentement en lecture seule du compte dans sa propre fenêtre ; Happy ne voit que les dossiers que vous choisissez. La connexion ne survit pas à un redémarrage du service.",
+    "connect": "Connecter à Microsoft",
+    "awaiting": "En attente de Microsoft…",
+    "confirm": "Terminer la connexion",
+    "disconnect": "Déconnecter",
+    "connected": "OneDrive est connecté.",
+    "disconnected": "OneDrive est déconnecté.",
+    "files": "Les fichiers du compte",
+    "up": "Un niveau au-dessus",
+    "root": "racine",
+    "export": "Exporter ce dossier (zip)",
+    "download": "Télécharger",
+    "importHere": "Mettre dans le coffre",
+    "narrow": "Pour les planifiés",
+    "empty": "Ce dossier n'a rien de parcourable.",
+    "saved": "Enregistré.",
+    "narrowed": "Le dossier des planifiés est posé.",
+    "upload": "Pousser le coffre",
+    "uploadConnect": "Consentir à l'écriture",
+    "uploadAdvance": "Consentement suivant",
+    "uploadPhase": {
+      "idle": "Non connecté",
+      "read": "Consentement (lire)",
+      "write": "Consentement (écrire)",
+      "connected": "Connecté"
+    },
+    "uploadIdle": "Le consentement en écriture n'est pas fini.",
+    "uploadNote": "Un fichier à la fois, jusqu'à {bytes} octets, dans le dossier épinglé par le profil.",
+    "uploadFile": "Le fichier à pousser",
+    "uploadPreview": "Préparer",
+    "uploadCommit": "Pousser",
+    "importTitle": "Mettre {name} dans le coffre",
+    "importBody": "Choisissez le dossier du coffre qui reçoit le fichier ; l'instance vérifie sa révision avant tout mouvement.",
+    "importParent": "id du dossier du coffre",
+    "importParentHint": "root, ou l'id du dossier tel que le gestionnaire le montre.",
+    "importOpen": "Ouvrir ce dossier",
+    "importListing": "{n} entrées, révision du dossier {revision}.",
+    "importPreview": "Prévisualiser",
+    "importCommit": "Le mettre",
+    "import": {
+      "exists": "Le coffre tient déjà ce fichier.",
+      "previewed": "Préparé ; confirmez pour le déplacer.",
+      "stored": "Mis dans le coffre."
+    },
+    "schedule": "Planifiés",
+    "scheduleRunning": "En cours",
+    "scheduleStopped": "Arrêté",
+    "scheduleNote": "Un planifié lit le dossier épinglé tout seul ; posez le dossier avec Pour les planifiés sur n'importe quel dossier ci-dessus.",
+    "scheduleStart": "Démarrer",
+    "scheduleStop": "Arrêter",
+    "error": {
+      "connect": "La page de consentement de Microsoft ne s'est pas ouverte. Réessayez.",
+      "confirm": "La connexion n'est pas finie. Confirmez quand Microsoft a fini.",
+      "request": "OneDrive n'a pas répondu comme demandé.",
+      "download": "Le fichier n'est pas arrivé entier. Réessayez.",
+      "export": "Le dossier n'est pas sorti entier.",
+      "import": "Le coffre n'a pas pris le fichier.",
+      "upload": "La poussée a échoué. Vérifiez les consentements."
+    }
   }
 }

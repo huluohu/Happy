@@ -190,6 +190,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "files.ftp.title" },
       },
       {
+        path: "files/onedrive",
+        name: "onedrive",
+        component: () => import("../features/files/OneDrivePage.vue"),
+        meta: { title: "files.onedrive.title" },
+      },
+      {
         path: "files/rclone",
         name: "rclone",
         component: () => import("../features/files/RclonePage.vue"),

@@ -438,5 +438,72 @@
     "result": {
       "applied": "已应用。"
     }
+  },
+  "onedrive": {
+    "title": "OneDrive",
+    "description": "Microsoft OneDrive 个人版（只读）：浏览账户文件、带出、放入文件库，并可交给计划任务自动执行。",
+    "connection": "账户",
+    "connectedShort": "已连接",
+    "disconnectedShort": "未连接",
+    "notOffered": "本安装不提供 OneDrive。连接只能在持有 Microsoft 配置文件的实例上发起。",
+    "consentNote": "Microsoft 在其自己的窗口里授予账户级只读同意；Happy 只见你选定的文件夹。服务重启后连接不保留。",
+    "connect": "连接到 Microsoft",
+    "awaiting": "等待 Microsoft…",
+    "confirm": "完成连接",
+    "disconnect": "断开连接",
+    "connected": "OneDrive 已连接。",
+    "disconnected": "OneDrive 已断开。",
+    "files": "账户文件",
+    "up": "上一级",
+    "root": "根目录",
+    "export": "导出此文件夹（zip）",
+    "download": "下载",
+    "importHere": "放入文件库",
+    "narrow": "作排程文件夹",
+    "empty": "此文件夹没有可浏览项目。",
+    "saved": "已保存。",
+    "narrowed": "排程文件夹已设定。",
+    "upload": "推送文件库",
+    "uploadConnect": "授予写入同意",
+    "uploadAdvance": "下一步同意",
+    "uploadPhase": {
+      "idle": "未连接",
+      "read": "同意（读）",
+      "write": "同意（写）",
+      "connected": "已连接"
+    },
+    "uploadIdle": "写入同意尚未完成。",
+    "uploadNote": "一次一个文件，至多 {bytes} 字节，推入配置钉定的文件夹。",
+    "uploadFile": "要推送的文件",
+    "uploadPreview": "暂存",
+    "uploadCommit": "推送",
+    "importTitle": "把 {name} 放入文件库",
+    "importBody": "选择接收文件的文件库文件夹；实例会先核对文件夹的修订号。",
+    "importParent": "文件库文件夹 id",
+    "importParentHint": "root，或文件管理器显示的文件夹 id。",
+    "importOpen": "打开此文件夹",
+    "importListing": "{n} 项，文件夹修订号 {revision}。",
+    "importPreview": "预览",
+    "importCommit": "放入",
+    "import": {
+      "exists": "文件库已存在该文件。",
+      "previewed": "已暂存；确认后移入。",
+      "stored": "已放入文件库。"
+    },
+    "schedule": "计划任务",
+    "scheduleRunning": "运行中",
+    "scheduleStopped": "已停止",
+    "scheduleNote": "计划自行读取钉定的文件夹；在上面对任意文件夹点「作排程文件夹」即可设定。",
+    "scheduleStart": "启动",
+    "scheduleStop": "停止",
+    "error": {
+      "connect": "Microsoft 同意页未能打开，请重试。",
+      "confirm": "连接未完成，请等 Microsoft 完成后再确认。",
+      "request": "OneDrive 未按请求应答。",
+      "download": "文件未完整到达，请重试。",
+      "export": "文件夹未能完整导出。",
+      "import": "文件库未能收下该文件。",
+      "upload": "推送未成功，请检查同意状态。"
+    }
   }
 }
