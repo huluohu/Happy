@@ -628,10 +628,18 @@ async function pairSender(): Promise<void> {
   pairBusy.value = true;
   pairProblem.value = "";
   try {
+    // The pair is a two-step change: the preview vets the invitation and
+    // stages it under a token, the pair installs it with that token.
+    const review = await manageManagedTLS("managed-sender", {
+      action: "preview",
+      revision: status?.revision,
+      invitation: draft.invitation,
+    });
     const reply = await manageManagedTLS("managed-sender", {
       action: "pair",
       revision: status?.revision,
-      invitation: draft.invitation,
+      confirm: true,
+      review: review.review,
     });
     sender.value = reply.status;
     senderDraft.value = null;
@@ -1169,6 +1177,7 @@ watch(
               <div class="flex flex-wrap justify-end gap-2">
                 <AppButton
                   v-if="
+                    sender.phase === 'idle' ||
                     sender.phase === 'unconfigured' ||
                     sender.phase === 'off' ||
                     !sender.phase
@@ -1217,6 +1226,7 @@ watch(
               </template>
               <AppButton
                 v-else-if="
+                  sender.phase === 'ready' ||
                   receiver?.phase === 'listening' ||
                   sender.phase === 'unconfigured'
                 "
