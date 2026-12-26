@@ -11,6 +11,7 @@ import AppStatus from "../../components/ui/AppStatus.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import { useServices } from "../services/useServices";
+import ExternalMcpCard from "./mcp/ExternalMcpCard.vue";
 import AppCheckbox from "../../components/ui/AppCheckbox.vue";
 import AppDialog from "../../components/ui/AppDialog.vue";
 import AppField from "../../components/ui/AppField.vue";
@@ -358,6 +359,9 @@ async function copyToken(): Promise<void> {
       </div>
     </AppDialog>
   </template>
+
+  <!-- the external server is started separately; its card answers on its own -->
+  <ExternalMcpCard v-if="writable" />
   <p v-else class="text-[13px] text-muted">
     {{ t("automation.mcp.readonly") }}
   </p>
