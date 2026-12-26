@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { ApiError, executionKey } from "../../app/api";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
@@ -19,6 +20,7 @@ import {
   iconImageUrl,
   iconsProblem,
   previewIcon,
+  receiptIcon,
   type IconItem,
 } from "./icons/model";
 
@@ -67,6 +69,8 @@ const editor = ref<{
 const editProblem = ref("");
 const review = ref<{
   planId: string;
+  /** The key this plan will be confirmed with; its receipt answers to it. */
+  key: string;
   changes: { field: string; before: string; after: string }[];
 } | null>(null);
 const reviewProblem = ref("");
@@ -110,6 +114,7 @@ async function openRestore(item: IconItem): Promise<void> {
     );
     review.value = {
       planId: plan.id,
+      key: executionKey(),
       changes: [
         {
           field: "operation",
@@ -167,6 +172,7 @@ async function submitEditor(): Promise<void> {
     const plan = await previewIcon(draft, icons.value?.version ?? 0);
     review.value = {
       planId: plan.id,
+      key: executionKey(),
       changes: [
         {
           field: "operation",
@@ -190,9 +196,19 @@ async function applyReview(): Promise<void> {
   busy.value = true;
   reviewProblem.value = "";
   try {
-    await executeIcon(current.planId);
+    const job = await executeIcon(current.planId, current.key);
+    const settled =
+      job.status === "unknown"
+        ? await receiptIcon(current.planId, current.key)
+        : job;
     review.value = null;
-    notice.value = { tone: "notice", text: t("system.icons.result.applied") };
+    notice.value =
+      settled.status === "succeeded"
+        ? { tone: "notice", text: t("system.icons.result.applied") }
+        : {
+            tone: "error",
+            text: t(iconsProblem(new ApiError(400, settled.code))),
+          };
     await refresh();
   } catch (e) {
     reviewProblem.value = t(iconsProblem(e));

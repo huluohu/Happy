@@ -212,6 +212,14 @@ export function executeDevice(planId: string): Promise<DeviceJob> {
   }).then(parseJob);
 }
 
+/** Reads a change back by its plan, when the answer to confirming it was lost. */
+export function receiptDevice(planId: string): Promise<DeviceJob> {
+  return request<unknown>("/api/device-identity/receipt", {
+    method: "POST",
+    body: { planId },
+  }).then(parseJob);
+}
+
 export function cancelDevice(planId: string): Promise<void> {
   return request("/api/device-identity/cancel", {
     method: "POST",

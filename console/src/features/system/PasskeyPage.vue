@@ -20,6 +20,7 @@ import {
   enrollPasskey,
   executePasskey,
   fetchPasskeys,
+  passkeyReceipt,
   passkeyLabelLimit,
   passkeyLimit,
   passkeyProblem,
@@ -176,9 +177,12 @@ async function applyReview(): Promise<void> {
   reviewProblem.value = "";
   try {
     const job = await executePasskey(current.planId);
+    // An answer that went missing is read back by the job's own receipt.
+    const settled =
+      job.status === "unknown" ? await passkeyReceipt(job.id) : job;
     review.value = null;
     notice.value =
-      job.status === "succeeded"
+      settled.status === "succeeded"
         ? {
             tone: "notice",
             text: t(
@@ -189,7 +193,7 @@ async function applyReview(): Promise<void> {
           }
         : {
             tone: "error",
-            text: t(passkeyProblem(new ApiError(400, job.code))),
+            text: t(passkeyProblem(new ApiError(400, settled.code))),
           };
     await refresh();
   } catch (error) {

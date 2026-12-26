@@ -100,8 +100,10 @@ describe("an icon change", () => {
       operation: "restore",
       id: "i1",
     });
-    await executeIcon("p2");
+    const key = "k-" + "a".repeat(32);
+    await executeIcon("p2", key);
     expect(calls[2]!.path).toBe("/api/icons/execute");
+    expect(calls[2]!.body).toMatchObject({ planId: "p2", key });
   });
 });
 

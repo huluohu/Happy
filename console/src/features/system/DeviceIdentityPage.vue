@@ -28,6 +28,7 @@ import {
   normalizeCode,
   previewApproval,
   previewRevocation,
+  receiptDevice,
   type DeviceGrant,
 } from "./deviceidentity/model";
 
@@ -109,13 +110,16 @@ async function applyReview(): Promise<void> {
   reviewProblem.value = "";
   try {
     const job = await executeDevice(current.planId);
+    // An answer that went missing is read back by the plan's own receipt.
+    const settled =
+      job.status === "unknown" ? await receiptDevice(current.planId) : job;
     review.value = null;
     notice.value =
-      job.status === "succeeded"
+      settled.status === "succeeded"
         ? { tone: "notice", text: t("system.deviceIdentity.result.applied") }
         : {
             tone: "error",
-            text: t(deviceProblem(new ApiError(400, job.code))),
+            text: t(deviceProblem(new ApiError(400, settled.code))),
           };
     await refresh();
   } catch (error) {

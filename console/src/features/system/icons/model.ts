@@ -1,4 +1,4 @@
-import { ApiError, executionKey, request } from "../../../app/api";
+import { ApiError, request } from "../../../app/api";
 
 /**
  * The icon library: named images the services' favicons come from. Items are
@@ -9,6 +9,10 @@ import { ApiError, executionKey, request } from "../../../app/api";
 const isText = (value: unknown): value is string => typeof value === "string";
 const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
 
 export interface IconItem {
   id: string;
@@ -103,10 +107,36 @@ export function previewIcon(
   });
 }
 
-export function executeIcon(planId: string): Promise<unknown> {
+export function executeIcon(
+  planId: string,
+  key: string,
+): Promise<{ status: string; code: string }> {
   return request<unknown>("/api/icons/execute", {
     method: "POST",
-    body: { planId, key: executionKey(), confirm: true },
+    body: { planId, key, confirm: true },
+  }).then((value) => {
+    const v = record(value);
+    return {
+      status: typeof v.status === "string" ? v.status : "unknown",
+      code: typeof v.code === "string" ? v.code : "",
+    };
+  });
+}
+
+/** Reads a change back by the key it was confirmed with. */
+export function receiptIcon(
+  planId: string,
+  key: string,
+): Promise<{ status: string; code: string }> {
+  return request<unknown>("/api/icons/receipt", {
+    method: "POST",
+    body: { planId, key },
+  }).then((value) => {
+    const v = record(value);
+    return {
+      status: typeof v.status === "string" ? v.status : "unknown",
+      code: typeof v.code === "string" ? v.code : "",
+    };
   });
 }
 
