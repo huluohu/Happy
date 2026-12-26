@@ -255,7 +255,13 @@ export async function uploadFile(
     throw new Error("files_invalid");
   }
   const envelope = new TextEncoder().encode(
-    JSON.stringify({ sourceId, folder, name: file.name, sha256, confirm: true }),
+    JSON.stringify({
+      sourceId,
+      folder,
+      name: file.name,
+      sha256,
+      confirm: true,
+    }),
   );
   if (envelope.length > 4608) throw new Error("files_invalid");
   const metadata = btoa(String.fromCharCode(...envelope))

@@ -595,10 +595,7 @@ async function restoreHere(): Promise<void> {
       </template>
 
       <!-- writing into the bound source -->
-      <div
-        v-if="writeStatus"
-        class="grid gap-3 border-t border-hair px-5 pt-4"
-      >
+      <div v-if="writeStatus" class="grid gap-3 border-t border-hair px-5 pt-4">
         <div class="flex flex-wrap items-center gap-2">
           <AppStatus :tone="writeStatus.bound ? 'ok' : 'muted'">
             {{
@@ -615,15 +612,14 @@ async function restoreHere(): Promise<void> {
             }}
           </span>
         </div>
-        <AppAlert v-if="writeProblem" tone="error">{{
-          writeProblem
-        }}</AppAlert>
-        <AppAlert v-if="writeNotice" tone="notice">{{
-          writeNotice
-        }}</AppAlert>
+        <AppAlert v-if="writeProblem" tone="error">{{ writeProblem }}</AppAlert>
+        <AppAlert v-if="writeNotice" tone="notice">{{ writeNotice }}</AppAlert>
         <template v-if="writeStatus.bound">
           <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.newFolder')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.newFolder')"
+            >
               <AppInput
                 :id="id"
                 v-model="mkdirName"
@@ -642,7 +638,10 @@ async function restoreHere(): Promise<void> {
             </AppButton>
           </div>
           <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.file')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.file')"
+            >
               <input
                 :id="id"
                 type="file"
@@ -659,7 +658,10 @@ async function restoreHere(): Promise<void> {
             </AppButton>
           </div>
           <div class="grid gap-3 sm:grid-cols-3 sm:items-end">
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.etag')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.etag')"
+            >
               <AppInput
                 :id="id"
                 v-model="ifMatch"
@@ -669,7 +671,10 @@ async function restoreHere(): Promise<void> {
                 class="font-mono"
               />
             </AppField>
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.renameFrom')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.renameFrom')"
+            >
               <AppInput
                 :id="id"
                 v-model="renameFrom"
@@ -679,7 +684,10 @@ async function restoreHere(): Promise<void> {
                 class="font-mono"
               />
             </AppField>
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.renameTo')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.renameTo')"
+            >
               <AppInput
                 :id="id"
                 v-model="renameTo"
@@ -699,7 +707,10 @@ async function restoreHere(): Promise<void> {
             </AppButton>
           </div>
           <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.deleteName')">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.davwrite.deleteName')"
+            >
               <AppInput
                 :id="id"
                 v-model="deleteName"
@@ -834,9 +845,7 @@ async function restoreHere(): Promise<void> {
         <AppAlert v-if="recoveryNotice" tone="notice">{{
           recoveryNotice
         }}</AppAlert>
-        <div
-          class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
-        >
+        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
           <AppField
             v-slot="{ id }"
             :label="t('files.davsource.recovery.id')"
