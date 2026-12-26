@@ -547,7 +547,7 @@ function dismissReview(): void {
             v-model="filters.service"
             name="log-service"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -632,7 +632,7 @@ function dismissReview(): void {
             v-model="auditFilters.service"
             name="audit-service"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -642,7 +642,7 @@ function dismissReview(): void {
             v-model="auditFilters.action"
             name="audit-action"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>

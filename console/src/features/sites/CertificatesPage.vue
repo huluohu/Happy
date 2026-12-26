@@ -463,7 +463,7 @@ const reviewValues = computed<Record<string, string>>(() => ({
             name="certificate-name"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
             :described-by="describedBy"
             :invalid="invalid"
           />
@@ -516,7 +516,7 @@ const reviewValues = computed<Record<string, string>>(() => ({
             name="certificate-hostname"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>

@@ -21,5 +21,26 @@
   "passwordHint": "8 à 128 caractères.",
   "save": "Enregistrer",
   "saved": "Enregistré.",
-  "languageNote": "Une langue choisie par le navigateur prime sur celle définie ici."
+  "languageNote": "Une langue choisie par le navigateur prime sur celle définie ici.",
+  "build": {
+    "title": "Le programme en cours",
+    "revision": "Révision",
+    "go": "Go",
+    "platform": "Plateforme",
+    "source": "Source"
+  },
+  "dsm": {
+    "title": "Vérification de l'installation",
+    "body": "Cette installation a déplacé ses propres fichiers vers le disque fourni par le système. Le programme peut montrer le déplacement qu'il a fait, pour que vous le vérifiiez face aux registres propres de la machine.",
+    "check": "Montrer le déplacement",
+    "reviewBody": "Avant de confirmer, vérifiez ceci face aux registres propres de la machine.",
+    "files": "Fichiers",
+    "bytes": "Octets",
+    "receipt": "Reçu",
+    "target": "Cible",
+    "until": "Cette vérification est valable jusqu'à {until}.",
+    "confirm": "Vérifié — enregistrer",
+    "checked": "Vérifié et enregistré.",
+    "error": "L'installation n'a pas pu montrer son déplacement."
+  }
 }

@@ -335,7 +335,7 @@ const reviewTitle = computed(() =>
           list="waf-services"
           autocomplete="off"
           autocapitalize="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
           :disabled="!writable"
         />
@@ -538,7 +538,7 @@ const reviewTitle = computed(() =>
                   v-model="rule.pattern"
                   name="waf-rule-pattern"
                   autocomplete="off"
-                  spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                   :disabled="
                     ['detectSQLi', 'detectXSS'].includes(rule.operator)
@@ -586,7 +586,7 @@ const reviewTitle = computed(() =>
                   v-model="exception.path"
                   name="waf-exc-path"
                   autocomplete="off"
-                  spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>

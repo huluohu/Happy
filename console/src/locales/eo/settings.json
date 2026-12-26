@@ -21,5 +21,26 @@
   "passwordHint": "8–128 signoj.",
   "save": "Konservi",
   "saved": "Konservita.",
-  "languageNote": "Lingvo elektita de la foliumilo venkas la defaulton ĉi tie."
+  "languageNote": "Lingvo elektita de la foliumilo venkas la defaulton ĉi tie.",
+  "build": {
+    "title": "La programo, kiu ruliĝas",
+    "revision": "Revizio",
+    "go": "Go",
+    "platform": "Platformo",
+    "source": "Fonto"
+  },
+  "dsm": {
+    "title": "Kontrolo de la instalado",
+    "body": "Ĉi tiu instalado movis siajn dosierojn al la disko, kiun la sistemo liveras. La programo povas montri la movon, kiun ĝi faris, por ke vi ĝin kontrolu kontraŭ la propraj registroj de la maŝino.",
+    "check": "Montri la movon",
+    "reviewBody": "Antaŭ konfirmo, kontrolu ĉi tiujn kontraŭ la propraj registroj de la maŝino.",
+    "files": "Dosieroj",
+    "bytes": "Bajtoj",
+    "receipt": "Kvito",
+    "target": "Celo",
+    "until": "Ĉi tiu kontrolo validas ĝis {until}.",
+    "confirm": "Kontrolite — registru",
+    "checked": "Kontrolita kaj registrita.",
+    "error": "La instalado ne povis montri sian movon."
+  }
 }

@@ -542,7 +542,7 @@ const stateOf = (stun: Stun, runtime: string) =>
             name="stun-name"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
             :described-by="describedBy"
             :invalid="invalid"
           />

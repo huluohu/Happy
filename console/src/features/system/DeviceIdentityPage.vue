@@ -360,7 +360,7 @@ const columns = computed<Column[]>(() => [
           name="device-code"
           autocomplete="off"
           autocapitalize="characters"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono text-base tracking-widest"
         />
       </AppField>

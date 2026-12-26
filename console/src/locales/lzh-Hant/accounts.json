@@ -85,7 +85,8 @@
     "confirm": "罷",
     "confirmBody": "此會須復登入。",
     "cancel": "罷",
-    "confirmOthersBody": "諸會皆須復登入。"
+    "confirmOthersBody": "諸會皆須復登入。",
+    "revokeAll": "罷其諸會"
   },
   "error": {
     "reauth_failed": "爾今密語有誤。",
@@ -99,5 +100,16 @@
     "password_blocked": "此密語過於尋常，或含帳戶名。",
     "forbidden": "惟司理能為之。",
     "yourRequired": "請填爾今密語。"
+  },
+  "scope": {
+    "action": "所及之役",
+    "title": "{name} 所及者何",
+    "scoped": "限其人惟及所指之役",
+    "names": "役之名",
+    "namesHint": "每行一名，須與役名全合。",
+    "all": "其人得及凡役。",
+    "error": {
+      "names": "列一役以上。"
+    }
   }
 }

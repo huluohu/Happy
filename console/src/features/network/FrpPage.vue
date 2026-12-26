@@ -1056,7 +1056,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
                 v-model="stcpSetup.first"
                 name="stcp-first"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
               />
             </AppField>
             <AppField v-slot="{ id }" :label="t('network.frp.stcp.second')">
@@ -1065,7 +1065,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
                 v-model="stcpSetup.second"
                 name="stcp-second"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
               />
             </AppField>
           </div>
@@ -1076,7 +1076,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
                 v-model="stcpSetup.target"
                 name="stcp-target"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
               />
             </AppField>
@@ -1289,7 +1289,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
               v-model="roleEditor.profile.relayIP"
               name="role-relay-ip"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -1378,7 +1378,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
             v-model="roleEditor.profile.ca"
             name="role-ca"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
             :described-by="describedBy"
             :invalid="invalid"
@@ -1390,7 +1390,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
             v-model="roleEditor.profile.certificate"
             name="role-certificate"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -1400,7 +1400,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
             v-model="roleEditor.profile.privateKey"
             name="role-private-key"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -1411,7 +1411,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
               v-model="roleEditor.profile.token"
               name="role-token"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -1424,7 +1424,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
               v-model="roleEditor.profile.visitorSecret"
               name="role-visitor-secret"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -1439,7 +1439,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
               v-model="roleEditor.profile.serviceName"
               name="role-service-name"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -1452,7 +1452,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
               v-model="roleEditor.profile.probeSHA256"
               name="role-probe"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -1624,7 +1624,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
             v-model="configEditor.id"
             name="config-id"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
             :disabled="configEditor.action === 'edit'"
             :described-by="describedBy"
@@ -1637,7 +1637,7 @@ const ordinaryCan = (row: OrdinaryTCP, action: "start" | "stop") =>
             v-model="configEditor.label"
             name="config-label"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
           />
         </AppField>
         <AppField v-slot="{ id }" :label="t('network.frp.config.grant')">

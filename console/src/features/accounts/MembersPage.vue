@@ -18,7 +18,9 @@ import AppEmptyState from "../../components/ui/AppEmptyState.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
+import AppSwitch from "../../components/ui/AppSwitch.vue";
 import AppTable, { type Column } from "../../components/ui/AppTable.vue";
+import AppTextarea from "../../components/ui/AppTextarea.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 
 const { t } = useI18n();
@@ -170,6 +172,56 @@ async function applyAccess(): Promise<void> {
     }
   } catch (e) {
     confirmProblem.value = t(accountProblem(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+// ---- hold a member to named services --------------------------------------
+
+const scopeState = ref<{
+  member: Member;
+  scoped: boolean;
+  names: string;
+  yourPassword: string;
+} | null>(null);
+const scopeProblem = ref("");
+
+async function submitScope(): Promise<void> {
+  const form = scopeState.value;
+  if (!form || busy.value) return;
+  if (!form.yourPassword) {
+    scopeProblem.value = t("accounts.error.yourRequired");
+    return;
+  }
+  const names = form.names
+    .split(/[\n,]/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (form.scoped && names.length < 1) {
+    scopeProblem.value = t("accounts.scope.error.names");
+    return;
+  }
+  busy.value = true;
+  scopeProblem.value = "";
+  try {
+    const plan = await previewAccount("scope", {
+      operation: "scope",
+      targetId: form.member.id,
+      scoped: form.scoped,
+      serviceNames: names,
+      currentPassword: form.yourPassword,
+    });
+    try {
+      await executeAccount("scope", plan);
+    } catch (e) {
+      await cancelAccount("scope", plan.id).catch(() => undefined);
+      throw e;
+    }
+    await refresh();
+    scopeState.value = null;
+  } catch (e) {
+    scopeProblem.value = t(accountProblem(e));
   } finally {
     busy.value = false;
   }
@@ -332,6 +384,20 @@ const rows = computed(() => data.value?.accounts ?? []);
                   : t("accounts.makeViewer")
               }}
             </button>
+            <button
+              type="button"
+              class="linkbtn"
+              @click="
+                scopeState = {
+                  member: row,
+                  scoped: row.scoped,
+                  names: row.scoped ? row.serviceNames.join('\n') : '',
+                  yourPassword: '',
+                }
+              "
+            >
+              {{ t("accounts.scope.action") }}
+            </button>
             <RouterLink
               class="linkbtn"
               :to="{ name: 'member-sessions', params: { memberId: row.id } }"
@@ -371,7 +437,7 @@ const rows = computed(() => data.value?.accounts ?? []);
               name="new-username"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              :spellcheck="false"
               :described-by="describedBy"
               :invalid="invalid"
             />
@@ -566,6 +632,70 @@ const rows = computed(() => data.value?.accounts ?? []);
             }}</AppButton>
             <AppButton type="submit" variant="primary" :loading="busy">{{
               t("accounts.reset.submit")
+            }}</AppButton>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- holding a member to named services -->
+    <div
+      v-if="scopeState"
+      class="fixed inset-0 z-40 grid place-items-center bg-black/45 p-5"
+      @click.self="scopeState = null"
+    >
+      <div
+        class="w-full max-w-[460px] rounded-card border border-hair bg-surface p-6 shadow-strong"
+      >
+        <h2 class="mb-4 text-lg font-semibold">
+          {{
+            t("accounts.scope.title", { name: scopeState.member.displayName })
+          }}
+        </h2>
+        <form class="grid gap-3" novalidate @submit.prevent="submitScope">
+          <div class="flex items-center gap-3">
+            <AppSwitch
+              v-model="scopeState.scoped"
+              :label="t('accounts.scope.scoped')"
+            />
+            <span class="text-[13px]">{{ t("accounts.scope.scoped") }}</span>
+          </div>
+          <AppField
+            v-if="scopeState.scoped"
+            v-slot="{ id }"
+            :label="t('accounts.scope.names')"
+            :hint="t('accounts.scope.namesHint')"
+          >
+            <AppTextarea
+              :id="id"
+              v-model="scopeState.names"
+              name="scope-names"
+              :rows="4"
+              :spellcheck="false"
+              class="font-mono"
+            />
+          </AppField>
+          <p v-else class="text-[13px] text-muted">
+            {{ t("accounts.scope.all") }}
+          </p>
+          <AppField v-slot="{ id }" :label="t('accounts.reset.yourPassword')">
+            <AppInput
+              :id="id"
+              v-model="scopeState.yourPassword"
+              type="password"
+              name="scope-your-password"
+              autocomplete="current-password"
+            />
+          </AppField>
+          <AppAlert v-if="scopeProblem" tone="error">{{
+            scopeProblem
+          }}</AppAlert>
+          <div class="mt-1 flex justify-end gap-2">
+            <AppButton type="button" @click="scopeState = null">{{
+              t("accounts.confirm.cancel")
+            }}</AppButton>
+            <AppButton type="submit" variant="primary" :loading="busy">{{
+              t("common.save")
             }}</AppButton>
           </div>
         </form>

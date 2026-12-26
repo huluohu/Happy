@@ -575,7 +575,7 @@ async function submitInitForm(): Promise<void> {
             name="webdav-service"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -589,7 +589,7 @@ async function submitInitForm(): Promise<void> {
             :model-value="init.users.join('、')"
             name="webdav-users"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             @update:model-value="
               init.users = String($event)
                 .split(/[、,\s]+/)
@@ -646,7 +646,7 @@ async function submitInitForm(): Promise<void> {
             name="webdav-reader"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
           />
         </AppField>
         <AppAlert v-if="grantProblem" tone="error">{{ grantProblem }}</AppAlert>
@@ -680,7 +680,7 @@ async function submitInitForm(): Promise<void> {
             v-model="serviceForm.listen"
             name="davsvc-listen"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -691,7 +691,7 @@ async function submitInitForm(): Promise<void> {
             name="davsvc-host"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -701,7 +701,7 @@ async function submitInitForm(): Promise<void> {
             v-model="serviceForm.prefix"
             name="davsvc-prefix"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>

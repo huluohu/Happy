@@ -480,7 +480,7 @@ async function probe(service: GRPCService): Promise<void> {
               name="grpc-name"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              :spellcheck="false"
               :described-by="describedBy"
               :invalid="invalid"
             />
@@ -582,7 +582,7 @@ async function probe(service: GRPCService): Promise<void> {
             v-model="editor.draft.upstreamCIDR"
             name="grpc-upstream-cidr"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
             :described-by="describedBy"
             :invalid="invalid"
@@ -599,7 +599,7 @@ async function probe(service: GRPCService): Promise<void> {
               v-model="editor.draft.serverName"
               name="grpc-server-name"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -617,7 +617,7 @@ async function probe(service: GRPCService): Promise<void> {
               v-model="editor.draft.httpHost"
               name="grpc-http-host"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="mt-2 font-mono"
             />
           </AppField>
@@ -653,7 +653,7 @@ async function probe(service: GRPCService): Promise<void> {
               v-model="editor.draft.primaryService"
               name="grpc-primary-service"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -669,7 +669,7 @@ async function probe(service: GRPCService): Promise<void> {
                 v-model="route.service"
                 name="grpc-route-service"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
               />
             </AppField>
@@ -678,7 +678,7 @@ async function probe(service: GRPCService): Promise<void> {
                 v-model="route.target"
                 name="grpc-route-target"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
               />
             </AppField>
@@ -687,7 +687,7 @@ async function probe(service: GRPCService): Promise<void> {
                 v-model="route.serverName"
                 name="grpc-route-server-name"
                 autocomplete="off"
-                spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
               />
             </AppField>

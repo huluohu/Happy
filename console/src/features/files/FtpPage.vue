@@ -544,7 +544,7 @@ async function stop(service: FTPServiceState): Promise<void> {
               name="ftp-name"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              :spellcheck="false"
               :described-by="describedBy"
               :invalid="invalid"
             />
@@ -559,7 +559,7 @@ async function stop(service: FTPServiceState): Promise<void> {
               v-model="editor.config.ControlListen"
               name="ftp-listen"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -610,7 +610,7 @@ async function stop(service: FTPServiceState): Promise<void> {
             v-model="editor.users"
             name="ftp-users"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
           />
         </AppField>
         <AppField
@@ -645,7 +645,7 @@ async function stop(service: FTPServiceState): Promise<void> {
             v-model="editor.keyPEM"
             name="ftp-key"
             :rows="4"
-            spellcheck="false"
+            :spellcheck="false"
             autocomplete="off"
             class="font-mono"
           />

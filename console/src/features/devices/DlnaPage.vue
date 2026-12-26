@@ -529,7 +529,7 @@ const folderRows = computed<FolderRow[]>(() => {
             v-model="startForm.name"
             name="dlna-name"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
           />
         </AppField>
         <AppField v-slot="{ id }" :label="t('devices.dlna.field.friendlyName')">
@@ -546,7 +546,7 @@ const folderRows = computed<FolderRow[]>(() => {
             v-model="startForm.httpListen"
             name="dlna-listen"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -560,7 +560,7 @@ const folderRows = computed<FolderRow[]>(() => {
             v-model="startForm.allowedClients"
             name="dlna-clients"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>

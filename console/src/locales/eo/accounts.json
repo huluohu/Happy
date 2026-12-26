@@ -85,7 +85,8 @@
     "confirm": "Elsaluti",
     "confirmBody": "Tiu sesio devos denove ensaluti.",
     "cancel": "Nuligi",
-    "confirmOthersBody": "Ĉiuj tiuj sesioj devos denove ensaluti."
+    "confirmOthersBody": "Ĉiuj tiuj sesioj devos denove ensaluti.",
+    "revokeAll": "Nuligi ĉiujn seancojn"
   },
   "error": {
     "reauth_failed": "Via nuna pasvorto estas malĝusta.",
@@ -99,5 +100,16 @@
     "password_blocked": "Tiu pasvorto estas tro kutima aŭ enhavas la uzantnomon.",
     "forbidden": "Nur administranto povas fari tion.",
     "yourRequired": "Enigu vian nunan pasvorton."
+  },
+  "scope": {
+    "action": "Servoj",
+    "title": "Kion {name} povas atingi",
+    "scoped": "Ligi ĉi tiun membron al nomitaj servoj",
+    "names": "Servaj nomoj",
+    "namesHint": "Po nomo en ĉiu linio, precize kiel la servoj nomiĝas.",
+    "all": "Ĉi tiu membro povas atingi ĉiun servon.",
+    "error": {
+      "names": "Nomu almenaŭ unu servon."
+    }
   }
 }

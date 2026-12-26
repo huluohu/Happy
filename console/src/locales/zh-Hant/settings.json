@@ -21,5 +21,26 @@
   "passwordHint": "8–128 個字元。",
   "save": "儲存設定",
   "saved": "已儲存。",
-  "languageNote": "瀏覽器自己選擇的語言優先於這裡的預設值。"
+  "languageNote": "瀏覽器自己選擇的語言優先於這裡的預設值。",
+  "build": {
+    "title": "正在執行的程式",
+    "revision": "修訂",
+    "go": "Go",
+    "platform": "平臺",
+    "source": "來源"
+  },
+  "dsm": {
+    "title": "安裝核查",
+    "body": "本安裝把自身檔案移到了系統提供的磁碟上。程式可以展示它所做的移動，供您與機器自身的記錄核對。",
+    "check": "展示移動",
+    "reviewBody": "確認前，請先與機器自身的記錄核對這些內容。",
+    "files": "檔案數",
+    "bytes": "位元組數",
+    "receipt": "回執",
+    "target": "目標",
+    "until": "本次核查有效期至 {until}。",
+    "confirm": "已核對——記錄",
+    "checked": "已核對並記錄。",
+    "error": "安裝未能展示其移動。"
+  }
 }

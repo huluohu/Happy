@@ -824,7 +824,7 @@ function dismissEnable(): void {
             v-model="siteForm.host"
             name="site-host"
             autocomplete="off"
-            spellcheck="false"
+            ::spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -834,7 +834,7 @@ function dismissEnable(): void {
             v-model="siteForm.listen"
             name="site-listen"
             autocomplete="off"
-            spellcheck="false"
+            ::spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -899,7 +899,7 @@ function dismissEnable(): void {
             v-model="custody.keyPEM"
             name="custody-key"
             :rows="6"
-            spellcheck="false"
+            ::spellcheck="false"
             autocomplete="off"
             class="font-mono"
           />
@@ -968,7 +968,7 @@ function dismissEnable(): void {
               v-model="enable.keyPEM"
               name="tls-key"
               :rows="5"
-              spellcheck="false"
+              ::spellcheck="false"
               autocomplete="off"
               class="font-mono"
             />

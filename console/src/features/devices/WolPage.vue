@@ -232,7 +232,7 @@ function dismissReview(): void {
               name="wol-name"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"

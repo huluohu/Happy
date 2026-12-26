@@ -395,7 +395,7 @@ async function remove(item: ScheduleItem): Promise<void> {
           v-model="editor.name"
           name="sched-name"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
         />
       </AppField>
       <AppField
@@ -407,7 +407,7 @@ async function remove(item: ScheduleItem): Promise<void> {
           v-model="editor.service"
           name="sched-service"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>
@@ -468,7 +468,7 @@ async function remove(item: ScheduleItem): Promise<void> {
           v-model="editor.expression"
           name="sched-cron"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>

@@ -305,7 +305,7 @@ async function forget(id: string): Promise<void> {
           v-model="draft.collection"
           name="dav-collection"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>
@@ -319,7 +319,7 @@ async function forget(id: string): Promise<void> {
           v-model="draft.caPEM"
           name="dav-ca"
           :rows="5"
-          spellcheck="false"
+          :spellcheck="false"
           autocomplete="off"
           class="font-mono"
         />
@@ -344,7 +344,7 @@ async function forget(id: string): Promise<void> {
           v-model="draft.privateIP"
           name="dav-private-ip"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>

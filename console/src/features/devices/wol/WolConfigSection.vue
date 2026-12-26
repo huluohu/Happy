@@ -307,7 +307,7 @@ defineExpose({ openCreate, openEdit });
           name="wol-cfg-name"
           autocomplete="off"
           autocapitalize="off"
-          spellcheck="false"
+          :spellcheck="false"
         />
       </AppField>
       <AppField v-slot="{ id }" :label="t('devices.wol.field.mac')">
@@ -316,7 +316,7 @@ defineExpose({ openCreate, openEdit });
           v-model="draft.mac"
           name="wol-cfg-mac"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
           placeholder="AA:BB:CC:DD:EE:FF"
         />
@@ -367,7 +367,7 @@ defineExpose({ openCreate, openEdit });
           v-model="draft.destinationIPv4"
           name="wol-cfg-dest"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>

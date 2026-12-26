@@ -598,7 +598,7 @@ async function download(item: VaultItem): Promise<void> {
             v-model="renameName"
             name="vault-rename"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
           />
         </AppField>
         <AppAlert v-if="renameProblem" tone="error">{{

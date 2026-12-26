@@ -174,7 +174,7 @@ onBeforeUnmount(() => {
           name="device-username"
           autocomplete="username"
           autocapitalize="off"
-          spellcheck="false"
+          :spellcheck="false"
           :described-by="describedBy"
           :invalid="invalid"
         />

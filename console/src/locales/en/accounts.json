@@ -85,7 +85,8 @@
     "confirm": "Sign out",
     "confirmBody": "That session will have to sign in again.",
     "cancel": "Cancel",
-    "confirmOthersBody": "Those sessions will all have to sign in again."
+    "confirmOthersBody": "Those sessions will all have to sign in again.",
+    "revokeAll": "Revoke every session"
   },
   "error": {
     "reauth_failed": "Your current password is wrong.",
@@ -99,5 +100,16 @@
     "password_blocked": "That password is too common, or contains the username.",
     "forbidden": "Only an administrator can do that.",
     "yourRequired": "Enter your current password."
+  },
+  "scope": {
+    "action": "Services",
+    "title": "What {name} may reach",
+    "scoped": "Hold this member to named services",
+    "names": "Service names",
+    "namesHint": "One name per line, exactly as the services are named.",
+    "all": "This member may reach every service.",
+    "error": {
+      "names": "Name at least one service."
+    }
   }
 }

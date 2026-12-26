@@ -21,5 +21,26 @@
   "passwordHint": "八至一百二十八。",
   "save": "存之",
   "saved": "已存。",
-  "languageNote": "器自擇之言，先於此設。"
+  "languageNote": "器自擇之言，先於此設。",
+  "build": {
+    "title": "方行之程",
+    "revision": "所本",
+    "go": "Go",
+    "platform": "所行之臺",
+    "source": "所出"
+  },
+  "dsm": {
+    "title": "安設之察",
+    "body": "此安設嘗徙其檔於系統之碟。程可陳其所徙，以對機之舊籍。",
+    "check": "陳其所徙",
+    "reviewBody": "諾之先，對機之籍而察之。",
+    "files": "卷數",
+    "bytes": "位元組數",
+    "receipt": "執",
+    "target": "所往",
+    "until": "此察至 {until} 而止。",
+    "confirm": "已察——記之",
+    "checked": "已察而記之。",
+    "error": "安設未能陳其所徙。"
+  }
 }

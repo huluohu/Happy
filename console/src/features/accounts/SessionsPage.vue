@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { useRoute, useRouter } from "vue-router";
+import { ApiError } from "../../app/api";
 import { clockFor, formatMoment } from "../overview/model";
 import {
   accountProblem,
@@ -61,16 +62,16 @@ const others = computed(() =>
 );
 
 // Signing a session out re-asks for the caller's own password on the server.
-const confirming = ref<SessionView | "others" | null>(null);
+const confirming = ref<SessionView | "others" | "all" | null>(null);
 const revokePassword = ref("");
 
-function openConfirm(target: SessionView | "others"): void {
+function openConfirm(target: SessionView | "others" | "all"): void {
   revokePassword.value = "";
   problem.value = "";
   confirming.value = target;
 }
 
-async function revoke(target: SessionView | "others"): Promise<void> {
+async function revoke(target: SessionView | "others" | "all"): Promise<void> {
   if (!revokePassword.value) {
     problem.value = t("accounts.error.yourRequired");
     return;
@@ -81,32 +82,44 @@ async function revoke(target: SessionView | "others"): Promise<void> {
     const member = data.value?.account;
     if (!member) throw new Error("sessions_invalid");
     const plan =
-      target === "others"
-        ? await previewAccount("sessions-selective", {
-            operation: "sessions-selective",
+      target === "all"
+        ? await previewAccount("sessions", {
+            operation: "sessions",
             targetId: member.id,
-            mode: "others",
             currentPassword: revokePassword.value,
           })
-        : await previewAccount("sessions-selective", {
-            operation: "sessions-selective",
-            targetId: member.id,
-            mode: "one",
-            sessionId: target.id,
-            currentPassword: revokePassword.value,
-          });
+        : target === "others"
+          ? await previewAccount("sessions-selective", {
+              operation: "sessions-selective",
+              targetId: member.id,
+              mode: "others",
+              currentPassword: revokePassword.value,
+            })
+          : await previewAccount("sessions-selective", {
+              operation: "sessions-selective",
+              targetId: member.id,
+              mode: "one",
+              sessionId: target.id,
+              currentPassword: revokePassword.value,
+            });
+    const family = target === "all" ? "sessions" : "sessions-selective";
     try {
-      await executeAccount("sessions-selective", plan);
+      await executeAccount(family, plan);
     } catch (e) {
-      await cancelAccount("sessions-selective", plan.id).catch(() => undefined);
-      throw e;
+      // Revoking every session consumes the very session that asked; the
+      // answer arrives after the instance has already closed it.
+      if (!(target === "all" && e instanceof ApiError && e.status === 401)) {
+        await cancelAccount(family, plan.id).catch(() => undefined);
+        throw e;
+      }
     }
     confirming.value = null;
     await queryClient.invalidateQueries({
       queryKey: ["member-sessions", memberId.value],
     });
     // A revoked current session ends here and now: the guard picks it up.
-    await session.refresh();
+    // The refresh of a just-revoked session answers 401; that is the success.
+    await session.refresh().catch(() => undefined);
     if (!session.signedIn) {
       await router.replace({
         name: "login",
@@ -131,6 +144,9 @@ async function revoke(target: SessionView | "others"): Promise<void> {
     <template #actions>
       <AppButton v-if="own && others.length" @click="openConfirm('others')">
         {{ t("accounts.sessions.revokeOthers") }}
+      </AppButton>
+      <AppButton @click="openConfirm('all')">
+        {{ t("accounts.sessions.revokeAll") }}
       </AppButton>
     </template>
   </PageHeader>
@@ -195,7 +211,9 @@ async function revoke(target: SessionView | "others"): Promise<void> {
           {{
             confirming === "others"
               ? t("accounts.sessions.revokeOthers")
-              : t("accounts.sessions.confirm")
+              : confirming === "all"
+                ? t("accounts.sessions.revokeAll")
+                : t("accounts.sessions.confirm")
           }}
         </h2>
         <p class="text-sm leading-6 text-muted">

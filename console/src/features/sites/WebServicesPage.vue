@@ -642,7 +642,7 @@ function changeText(field: string, value: string): string {
               name="site-name"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              ::spellcheck="false"
               :described-by="describedBy"
               :invalid="invalid"
             />
@@ -713,7 +713,7 @@ function changeText(field: string, value: string): string {
                 name="site-target-host"
                 autocomplete="off"
                 autocapitalize="off"
-                spellcheck="false"
+                ::spellcheck="false"
                 class="font-mono"
                 :described-by="describedBy"
                 :invalid="invalid"
@@ -762,7 +762,7 @@ function changeText(field: string, value: string): string {
                 v-model="editor.draft.tlsServerName"
                 name="site-tls-server-name"
                 autocomplete="off"
-                spellcheck="false"
+                ::spellcheck="false"
                 class="font-mono"
                 :disabled="editor.draft.upstreamScheme !== 'https'"
                 :described-by="describedBy"
@@ -853,7 +853,7 @@ function changeText(field: string, value: string): string {
               v-model="editor.draft.redirectURL"
               name="site-redirect-url"
               autocomplete="off"
-              spellcheck="false"
+              ::spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -911,7 +911,7 @@ function changeText(field: string, value: string): string {
                 v-model="editor.draft.targetHost"
                 name="site-redirect-host"
                 autocomplete="off"
-                spellcheck="false"
+                ::spellcheck="false"
                 class="font-mono"
               />
             </AppField>
@@ -988,7 +988,7 @@ function changeText(field: string, value: string): string {
             name="site-id"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
+            ::spellcheck="false"
             class="font-mono"
             :described-by="describedBy"
             :invalid="invalid"
@@ -1009,7 +1009,7 @@ function changeText(field: string, value: string): string {
               name="site-http-host"
               autocomplete="off"
               autocapitalize="off"
-              spellcheck="false"
+              ::spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -1025,7 +1025,7 @@ function changeText(field: string, value: string): string {
               v-model="editor.draft.pathPrefix"
               name="site-path-prefix"
               autocomplete="off"
-              spellcheck="false"
+              ::spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -1103,7 +1103,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.origins"
                   name="adv-cors-origins"
                   autocomplete="off"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1116,7 +1116,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.requestHeaders"
                   name="adv-cors-request"
                   autocomplete="off"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1129,7 +1129,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.exposeHeaders"
                   name="adv-cors-expose"
                   autocomplete="off"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1239,7 +1239,7 @@ function changeText(field: string, value: string): string {
                     v-model="editor.advanced.pool.healthPath"
                     name="adv-pool-health"
                     autocomplete="off"
-                    spellcheck="false"
+                    ::spellcheck="false"
                     class="font-mono"
                   />
                 </AppField>
@@ -1280,7 +1280,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.pool.targets"
                   name="adv-pool-targets"
                   :rows="3"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1298,7 +1298,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.dns.resolver"
                   name="adv-dns-resolver"
                   autocomplete="off"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1366,7 +1366,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.auth.excludedPaths"
                   name="adv-auth-excluded"
                   :rows="2"
-                  spellcheck="false"
+                  ::spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1387,7 +1387,7 @@ function changeText(field: string, value: string): string {
                     v-model="user.username"
                     :name="`adv-auth-user-${index}`"
                     autocomplete="off"
-                    spellcheck="false"
+                    ::spellcheck="false"
                   />
                 </AppField>
                 <AppField

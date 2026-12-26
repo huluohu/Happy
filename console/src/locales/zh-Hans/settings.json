@@ -21,5 +21,26 @@
   "passwordHint": "8–128 个字符。",
   "save": "保存设置",
   "saved": "已保存。",
-  "languageNote": "浏览器自己选择的语言优先于这里的默认值。"
+  "languageNote": "浏览器自己选择的语言优先于这里的默认值。",
+  "build": {
+    "title": "正在运行的程序",
+    "revision": "修订",
+    "go": "Go",
+    "platform": "平台",
+    "source": "来源"
+  },
+  "dsm": {
+    "title": "安装核查",
+    "body": "本安装把自身文件移到了系统提供的磁盘上。程序可以展示它所做的移动，供您与机器自身的记录核对。",
+    "check": "展示移动",
+    "reviewBody": "确认前，请先与机器自身的记录核对这些内容。",
+    "files": "文件数",
+    "bytes": "字节数",
+    "receipt": "回执",
+    "target": "目标",
+    "until": "本次核查有效期至 {until}。",
+    "confirm": "已核对——记录",
+    "checked": "已核对并记录。",
+    "error": "安装未能展示其移动。"
+  }
 }

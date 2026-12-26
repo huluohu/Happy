@@ -199,7 +199,7 @@ function dismissReview(): void {
           v-model="address"
           name="ipdb-address"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>
@@ -272,7 +272,7 @@ function dismissReview(): void {
           v-model="editor.name"
           name="ipdb-name"
           autocomplete="off"
-          spellcheck="false"
+          :spellcheck="false"
           class="font-mono"
         />
       </AppField>

@@ -629,7 +629,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.providerID"
               name="oidc-provider-id"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :disabled="providerEditor.mode === 'edit'"
               :invalid="invalid"
@@ -645,7 +645,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.issuer"
               name="oidc-issuer"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :disabled="providerEditor.mode === 'edit'"
             />
@@ -660,7 +660,7 @@ const memberLabel = (member: Member) =>
             v-model="providerEditor.clientID"
             name="oidc-client-id"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
           />
         </AppField>
@@ -691,7 +691,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.authorizationEndpoint"
               name="oidc-authorization-endpoint"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -704,7 +704,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.tokenEndpoint"
               name="oidc-token-endpoint"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -717,7 +717,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.jwksURI"
               name="oidc-jwks-uri"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
             />
           </AppField>
@@ -796,7 +796,7 @@ const memberLabel = (member: Member) =>
               v-model="providerEditor.pins[role]"
               :name="`oidc-pins-${role}`"
               autocomplete="off"
-              spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :placeholder="t('system.thirdParty.hint.addresses')"
             />
@@ -885,7 +885,7 @@ const memberLabel = (member: Member) =>
             v-model="linkEditor.subject"
             name="link-subject"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
             :invalid="invalid"
           />

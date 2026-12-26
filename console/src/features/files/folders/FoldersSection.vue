@@ -392,7 +392,7 @@ async function pickFile(event: Event): Promise<void> {
             v-model="dialogName"
             name="folders-name"
             autocomplete="off"
-            spellcheck="false"
+            :spellcheck="false"
             :described-by="describedBy"
             :invalid="invalid"
           />

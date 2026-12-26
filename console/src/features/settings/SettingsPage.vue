@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { fetchSettings, saveSettings, type Settings } from "../accounts/model";
@@ -13,6 +13,15 @@ import PageHeader from "../../components/layout/PageHeader.vue";
 import { languages, languageNames } from "../../app/i18n";
 import { useSession } from "../../app/session";
 import { reapplyInstancePreferences } from "../../app/boot";
+import {
+  cancelDSMReview,
+  confirmDSMReview,
+  fetchBuild,
+  fetchCanCheckDSM,
+  previewDSMReview,
+  type BuildView,
+  type DSMReview,
+} from "./instance";
 
 const { t } = useI18n();
 const session = useSession();
@@ -40,12 +49,76 @@ watch(
   },
 );
 
+// ---- what the instance is, and what its installation offers ---------------------
+
+const buildQuery = useQuery({
+  queryKey: ["running-build"],
+  queryFn: fetchBuild,
+  retry: false,
+  enabled: session.profile?.role === "owner",
+});
+const build = computed<BuildView | undefined>(() => buildQuery.data.value);
+
+const dsmQuery = useQuery({
+  queryKey: ["dsm-eligibility"],
+  queryFn: fetchCanCheckDSM,
+  retry: false,
+  enabled: session.profile?.role === "owner",
+});
+const dsmOpen = ref(false);
+const dsmBusy = ref(false);
+const dsmProblem = ref("");
+const dsmReview = ref<DSMReview | null>(null);
+
+async function openDSM(): Promise<void> {
+  if (dsmBusy.value) return;
+  dsmBusy.value = true;
+  dsmProblem.value = "";
+  dsmReview.value = null;
+  try {
+    dsmReview.value = await previewDSMReview();
+    dsmOpen.value = true;
+  } catch {
+    dsmProblem.value = t("settings.dsm.error");
+  } finally {
+    dsmBusy.value = false;
+  }
+}
+
+async function confirmDSM(): Promise<void> {
+  const review = dsmReview.value;
+  if (!review || dsmBusy.value) return;
+  dsmBusy.value = true;
+  try {
+    const checked = await confirmDSMReview(review.id);
+    dsmOpen.value = false;
+    dsmReview.value = null;
+    notice.value = checked
+      ? { tone: "notice", text: t("settings.dsm.checked") }
+      : { tone: "error", text: t("settings.dsm.error") };
+  } catch {
+    dsmProblem.value = t("settings.dsm.error");
+  } finally {
+    dsmBusy.value = false;
+  }
+}
+
+async function dismissDSM(): Promise<void> {
+  const review = dsmReview.value;
+  dsmOpen.value = false;
+  dsmReview.value = null;
+  dsmProblem.value = "";
+  if (review && !dsmBusy.value)
+    await cancelDSMReview(review.id).catch(() => undefined);
+}
+
 const themeKeys = ["system", "light", "dark"] as const;
 const brandKeys = ["jize", "molin", "cangqiu", "yaolu"] as const;
 
 const busy = ref(false);
 const problem = ref("");
 const saved = ref(false);
+const notice = ref<{ tone: "error" | "notice"; text: string } | null>(null);
 
 async function submit(): Promise<void> {
   const name = form.instanceName.trim();
@@ -162,4 +235,105 @@ async function submit(): Promise<void> {
       </div>
     </form>
   </AppCard>
+
+  <AppCard v-if="build" :title="t('settings.build.title')">
+    <dl class="grid gap-2 px-5 py-4 text-[13px]">
+      <div class="flex items-baseline gap-3">
+        <dt class="w-28 shrink-0 text-muted">
+          {{ t("settings.build.revision") }}
+        </dt>
+        <dd class="break-all font-mono">{{ build.revision }}</dd>
+      </div>
+      <div class="flex items-baseline gap-3">
+        <dt class="w-28 shrink-0 text-muted">{{ t("settings.build.go") }}</dt>
+        <dd class="font-mono">{{ build.goVersion }}</dd>
+      </div>
+      <div class="flex items-baseline gap-3">
+        <dt class="w-28 shrink-0 text-muted">
+          {{ t("settings.build.platform") }}
+        </dt>
+        <dd class="font-mono">{{ build.goos }}/{{ build.goarch }}</dd>
+      </div>
+      <div class="flex items-baseline gap-3">
+        <dt class="w-28 shrink-0 text-muted">
+          {{ t("settings.build.source") }}
+        </dt>
+        <dd class="font-mono">{{ build.source }}</dd>
+      </div>
+    </dl>
+  </AppCard>
+
+  <AppCard v-if="dsmQuery.data.value === true" :title="t('settings.dsm.title')">
+    <p class="px-5 pt-4 text-[13px] text-muted">
+      {{ t("settings.dsm.body") }}
+    </p>
+    <AppAlert v-if="dsmProblem" tone="error" class="mx-5 mt-3">{{
+      dsmProblem
+    }}</AppAlert>
+    <div class="flex justify-end px-5 py-4">
+      <AppButton :loading="dsmBusy" @click="openDSM">
+        {{ t("settings.dsm.check") }}
+      </AppButton>
+    </div>
+  </AppCard>
+
+  <AppAlert v-if="notice" :tone="notice.tone" class="mb-4">{{
+    notice.text
+  }}</AppAlert>
+
+  <!-- the move, read back -->
+  <AppDialog
+    v-if="dsmReview"
+    :open="dsmOpen"
+    :title="t('settings.dsm.title')"
+    :close="t('common.cancel')"
+    size="md"
+    :busy="dsmBusy"
+    @update:open="!$event && !dsmBusy && dismissDSM()"
+  >
+    <div class="grid gap-3">
+      <p class="text-sm">{{ t("settings.dsm.reviewBody") }}</p>
+      <dl class="grid gap-2 text-[13px]">
+        <div class="flex items-baseline gap-3">
+          <dt class="w-28 shrink-0 text-muted">
+            {{ t("settings.dsm.files") }}
+          </dt>
+          <dd class="tnum">{{ dsmReview.files }}</dd>
+        </div>
+        <div class="flex items-baseline gap-3">
+          <dt class="w-28 shrink-0 text-muted">
+            {{ t("settings.dsm.bytes") }}
+          </dt>
+          <dd class="tnum">{{ dsmReview.bytes }}</dd>
+        </div>
+        <div class="flex items-baseline gap-3">
+          <dt class="w-28 shrink-0 text-muted">
+            {{ t("settings.dsm.receipt") }}
+          </dt>
+          <dd class="break-all font-mono text-xs">{{ dsmReview.receipt }}</dd>
+        </div>
+        <div class="flex items-baseline gap-3">
+          <dt class="w-28 shrink-0 text-muted">
+            {{ t("settings.dsm.target") }}
+          </dt>
+          <dd class="break-all font-mono text-xs">{{ dsmReview.target }}</dd>
+        </div>
+      </dl>
+      <p class="text-xs text-muted">
+        {{
+          t("settings.dsm.until", {
+            until: dsmReview.expires.slice(0, 19).replace("T", " "),
+          })
+        }}
+      </p>
+      <div class="flex justify-end gap-2">
+        <AppButton :disabled="dsmBusy" @click="dismissDSM">{{
+          t("common.cancel")
+        }}</AppButton>
+        <AppButton variant="primary" :loading="dsmBusy" @click="confirmDSM">
+          {{ t("settings.dsm.confirm") }}
+        </AppButton>
+      </div>
+    </div>
+  </AppDialog>
 </template>

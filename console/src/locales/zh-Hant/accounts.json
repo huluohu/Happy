@@ -85,7 +85,8 @@
     "confirm": "下線",
     "confirmBody": "該會話需要重新登入。",
     "cancel": "取消",
-    "confirmOthersBody": "那些會話都需要重新登入。"
+    "confirmOthersBody": "那些會話都需要重新登入。",
+    "revokeAll": "撤銷全部工作階段"
   },
   "error": {
     "reauth_failed": "你的目前口令不正確。",
@@ -99,5 +100,16 @@
     "password_blocked": "這個口令太常見，或包含了使用者名稱。",
     "forbidden": "只有管理員能做這件事。",
     "yourRequired": "請輸入你的目前口令。"
+  },
+  "scope": {
+    "action": "服務範圍",
+    "title": "{name} 可觸及什麼",
+    "scoped": "限定該成員只能觸及指定服務",
+    "names": "服務名稱",
+    "namesHint": "每行一個名稱，須與服務名完全一致。",
+    "all": "該成員可觸及全部服務。",
+    "error": {
+      "names": "請至少列出一個服務。"
+    }
   }
 }

@@ -21,5 +21,26 @@
   "passwordHint": "8–128 characters.",
   "save": "Save settings",
   "saved": "Saved.",
-  "languageNote": "A language a browser chose for itself wins over the default set here."
+  "languageNote": "A language a browser chose for itself wins over the default set here.",
+  "build": {
+    "title": "The program that is running",
+    "revision": "Revision",
+    "go": "Go",
+    "platform": "Platform",
+    "source": "Source"
+  },
+  "dsm": {
+    "title": "Installation check",
+    "body": "This installation moved its own files to the disk the system provides. The program can show the move it made, for you to check against the machine's records.",
+    "check": "Show the move",
+    "reviewBody": "Check these against the machine's own records before confirming.",
+    "files": "Files",
+    "bytes": "Bytes",
+    "receipt": "Receipt",
+    "target": "Target",
+    "until": "This review is good until {until}.",
+    "confirm": "Checked — record it",
+    "checked": "Checked and recorded.",
+    "error": "The installation could not show its move."
+  }
 }

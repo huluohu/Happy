@@ -85,7 +85,8 @@
     "confirm": "Déconnecter",
     "confirmBody": "Cette session devra se reconnecter.",
     "cancel": "Annuler",
-    "confirmOthersBody": "Toutes ces sessions devront se reconnecter."
+    "confirmOthersBody": "Toutes ces sessions devront se reconnecter.",
+    "revokeAll": "Révoquer toutes les sessions"
   },
   "error": {
     "reauth_failed": "Votre mot de passe actuel est incorrect.",
@@ -99,5 +100,16 @@
     "password_blocked": "Ce mot de passe est trop courant ou contient le nom d’utilisateur.",
     "forbidden": "Seul un administrateur peut faire cela.",
     "yourRequired": "Saisissez votre mot de passe actuel."
+  },
+  "scope": {
+    "action": "Services",
+    "title": "Ce que {name} peut atteindre",
+    "scoped": "Limiter ce membre aux services nommés",
+    "names": "Noms des services",
+    "namesHint": "Un nom par ligne, exactement comme les services sont nommés.",
+    "all": "Ce membre peut atteindre tous les services.",
+    "error": {
+      "names": "Nommez au moins un service."
+    }
   }
 }
