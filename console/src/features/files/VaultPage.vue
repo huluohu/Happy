@@ -25,6 +25,7 @@ import {
   fetchVault,
   initializeCancel,
   initializeExecute,
+  initializeReceipt,
   initializePreview,
   previewMutation,
   stageFile,
@@ -96,12 +97,18 @@ async function applyInit(): Promise<void> {
   initBusy.value = true;
   initProblem.value = "";
   try {
-    await initializeExecute(
-      plan.id,
-      `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
-    );
+    const key = `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`;
+    const job = await initializeExecute(plan.id, key);
+    const settled =
+      job.status === "unknown" ? await initializeReceipt(plan.id) : job;
     initPlan.value = null;
-    notice.value = { tone: "notice", text: t("files.vault.result.applied") };
+    notice.value =
+      settled.status === "succeeded"
+        ? { tone: "notice", text: t("files.vault.result.applied") }
+        : {
+            tone: "error",
+            text: t(vaultProblem(new ApiError(400, settled.code))),
+          };
     await refresh();
   } catch (e) {
     initProblem.value = t(vaultProblem(e));

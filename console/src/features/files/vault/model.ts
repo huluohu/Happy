@@ -357,14 +357,36 @@ export function initializePreview(version: number): Promise<InitPlan> {
   });
 }
 
+export interface InitJob {
+  id: string;
+  status: string;
+  code: string;
+}
+
+function parseInitJob(value: unknown): InitJob {
+  if (typeof value !== "object" || value === null)
+    throw new Error("files_invalid");
+  const v = value as Record<string, unknown>;
+  if (!isText(v.id) || !isText(v.status)) throw new Error("files_invalid");
+  return { id: v.id, status: v.status, code: isText(v.code) ? v.code : "" };
+}
+
 export function initializeExecute(
   planId: string,
   key: string,
-): Promise<unknown> {
+): Promise<InitJob> {
   return request("/api/files/initialize/execute", {
     method: "POST",
     body: { planId, key },
-  });
+  }).then(parseInitJob);
+}
+
+/** Reads the store's creation back, when the answer to confirming it was lost. */
+export function initializeReceipt(planId: string): Promise<InitJob> {
+  return request("/api/files/initialize/receipt", {
+    method: "POST",
+    body: { planId },
+  }).then(parseInitJob);
 }
 
 export function initializeCancel(planId: string): Promise<void> {

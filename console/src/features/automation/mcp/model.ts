@@ -1,4 +1,4 @@
-import { ApiError, executionKey, request } from "../../../app/api";
+import { ApiError, request } from "../../../app/api";
 
 /** MCP grants: what the instance issues to MCP clients, revoked and retired. */
 
@@ -50,6 +50,48 @@ export function parseGrantList(value: unknown): MCPGrantList {
 
 export function fetchGrants(): Promise<MCPGrantList> {
   return request<unknown>("/api/mcp/grants").then(parseGrantList);
+}
+
+/** Reads a grant back by the key it was published with. */
+export function grantReceipt(
+  planId: string,
+  key: string,
+): Promise<MCPGrantOutcome> {
+  return request<unknown>("/api/mcp/grants/receipt", {
+    method: "POST",
+    body: { planId, key },
+  }).then((value) => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      typeof (value as Record<string, unknown>).receipt !== "object"
+    ) {
+      throw new Error("mcp_invalid");
+    }
+    const v = value as Record<string, unknown>;
+    const receipt = v.receipt as Record<string, unknown>;
+    const credential = v.credential as Record<string, unknown> | undefined;
+    return {
+      grantId: isText(receipt.grantId) ? receipt.grantId : "",
+      credential:
+        credential && isText(credential.token)
+          ? {
+              version:
+                typeof credential.version === "number" ? credential.version : 1,
+              endpoint: isText(credential.endpoint) ? credential.endpoint : "",
+              token: credential.token,
+            }
+          : null,
+    };
+  });
+}
+
+/** Drops a reviewed grant that was not published. */
+export function cancelGrant(planId: string): Promise<void> {
+  return request("/api/mcp/grants/cancel", {
+    method: "POST",
+    body: { planId },
+  }).then(() => undefined);
 }
 
 export function revokeGrant(input: { grantId: string }): Promise<unknown> {
@@ -116,10 +158,13 @@ export interface MCPGrantOutcome {
 }
 
 /** Publishes the reviewed authorization; the token is shown exactly once. */
-export function executeGrant(planId: string): Promise<MCPGrantOutcome> {
+export function executeGrant(
+  planId: string,
+  key: string,
+): Promise<MCPGrantOutcome> {
   return request<unknown>("/api/mcp/grants/execute", {
     method: "POST",
-    body: { planId, key: executionKey(), confirm: true },
+    body: { planId, key, confirm: true },
   }).then((value) => {
     if (
       typeof value !== "object" ||

@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { executionKey } from "../../app/api";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
@@ -16,7 +17,9 @@ import AppField from "../../components/ui/AppField.vue";
 import AppSelect from "../../components/ui/AppSelect.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import {
+  cancelGrant,
   executeGrant,
+  grantReceipt,
   fetchGrants,
   mcpProblem,
   previewGrant,
@@ -83,6 +86,7 @@ const draft = ref<{ names: string[]; ttlSeconds: string } | null>(null);
 const draftProblem = ref("");
 const review = ref<{
   planId: string;
+  key: string;
   names: string[];
   ttlSeconds: number;
 } | null>(null);
@@ -120,6 +124,7 @@ async function submitDraft(): Promise<void> {
     });
     review.value = {
       planId: plan.id,
+      key: executionKey(),
       names: plan.names,
       ttlSeconds: plan.ttlSeconds,
     };
@@ -137,7 +142,12 @@ async function applyIssue(): Promise<void> {
   busy.value = true;
   reviewProblem.value = "";
   try {
-    const outcome = await executeGrant(current.planId);
+    const first = await executeGrant(current.planId, current.key);
+    // A lost answer is read back by the key the ask was confirmed with.
+    const outcome =
+      first.grantId === ""
+        ? await grantReceipt(current.planId, current.key)
+        : first;
     review.value = null;
     credential.value = outcome.credential;
     notice.value = { tone: "notice", text: t("automation.mcp.result.issued") };
@@ -150,8 +160,11 @@ async function applyIssue(): Promise<void> {
 }
 
 function dismissIssue(): void {
+  const current = review.value;
   review.value = null;
   reviewProblem.value = "";
+  if (current && !busy.value)
+    void cancelGrant(current.planId).catch(() => undefined);
 }
 
 async function copyToken(): Promise<void> {

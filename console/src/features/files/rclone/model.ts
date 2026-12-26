@@ -135,6 +135,30 @@ export function executeCopy(reviewId: string): Promise<unknown> {
   });
 }
 
+export interface RcloneReceipt {
+  id: string;
+  status: string;
+  code: string;
+}
+
+/** Reads a job back, when the answer to confirming it was lost. */
+export function receiptCopy(jobId: string): Promise<RcloneReceipt> {
+  return request<unknown>("/api/rclone/receipt", {
+    method: "POST",
+    body: { jobId },
+  }).then((value) => {
+    if (typeof value !== "object" || value === null)
+      throw new Error("rclone_invalid");
+    const v = value as Record<string, unknown>;
+    if (!isText(v.id) || !isText(v.status)) throw new Error("rclone_invalid");
+    return {
+      id: v.id,
+      status: v.status,
+      code: isText(v.code) ? v.code : "",
+    };
+  });
+}
+
 export function cancelReview(reviewId: string): Promise<void> {
   return request("/api/rclone/review-cancel", {
     method: "POST",
