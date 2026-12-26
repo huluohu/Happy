@@ -125,6 +125,13 @@ def frontend_entry_fixture(root):
         '<link href="/assets/theme.css" rel="stylesheet"><div id="app"></div>')
     for asset in ('app.js', 'shared.js', 'theme.css'):
         (dist / 'assets' / asset).write_bytes(b'fixture')
+    console = root / 'console/dist'
+    (console / 'assets').mkdir(parents=True)
+    (console / 'index.html').write_text(
+        '<script crossorigin type="module" src="/app/assets/app.js"></script>'
+        '<link href="/app/assets/theme.css" rel="stylesheet"><div id="app"></div>')
+    for asset in ('app.js', 'theme.css'):
+        (console / 'assets' / asset).write_bytes(b'console fixture')
     return dist
 
 
@@ -242,6 +249,62 @@ class ProductEntryAssets(unittest.TestCase):
         helper = build.closed_json(build.record_path(build.ROOT, VERSION, 'amd64', 'helper'))
         self.assertEqual(helper['format'], 'happy-native-build-verification-v1')
         self.assertNotIn('webDistSHA256', helper)
+
+
+class ConsoleEntryAssets(unittest.TestCase):
+    def setUp(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.dist = frontend_entry_fixture(root)
+        self.console = root / 'console/dist'
+        self.enterContext(patch.object(build, 'ROOT', root))
+        self.source = dict(sourceCommit='a'*40, sourceTree='b'*40, sourceDateEpoch=1)
+        self.enterContext(patch.object(build, 'source_identity', return_value=self.source))
+        self.enterContext(patch.object(build, 'build_metadata', return_value=('test', {})))
+        self.enterContext(patch.dict(os.environ, {'GOFLAGS': ''}))
+        self.compiler = self.enterContext(patch.object(build.subprocess, 'run'))
+
+    def product(self, arch):
+        path = build.ROOT / f'bin/packages/happy-{VERSION}-linux-{arch}/happy'
+        with patch.object(sys, 'argv', ['native-packages.py', 'product', VERSION, str(path), 'linux', arch]):
+            build.main()
+
+    def test_underscore_files_are_embedded_by_all_dist(self):
+        # The console embed is all:dist, so underscore names are embedded
+        # here — the snapshot must move when one of them changes.
+        (self.console / 'assets/_hidden.js').write_bytes(b'embedded by all:dist')
+        digest = build.console_entry_snapshot(build.ROOT)
+        (self.console / 'assets/_hidden.js').write_bytes(b'different')
+        self.assertNotEqual(build.console_entry_snapshot(build.ROOT), digest)
+
+    def test_missing_console_dist_stops_before_go(self):
+        shutil.rmtree(self.console)
+        with self.assertRaisesRegex(ValueError, 'console/dist'):
+            build.console_entry_snapshot(build.ROOT)
+        self.compiler.assert_not_called()
+
+    def test_wrong_base_is_refused(self):
+        # The console's Vite base is /app/; an entry outside it must be
+        # refused — same discipline as the web entry's asset check.
+        entry = self.console / 'index.html'
+        saved = entry.read_text()
+        entry.write_text(saved.replace('/app/assets/app.js', '/assets/app.js'))
+        with self.assertRaises(ValueError):
+            build.console_entry_snapshot(build.ROOT)
+        entry.write_text(saved)
+
+    def test_console_record_carries_the_embed_digest(self):
+        def compile_fixture(argv, **options):
+            built = pathlib.Path(argv[argv.index('-o') + 1])
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_bytes(b'fixture only')
+        self.compiler.side_effect = compile_fixture
+        self.product('amd64')
+        record = build.closed_json(build.console_record_path(build.ROOT, VERSION, 'amd64'))
+        self.assertEqual(record['format'], 'happy-console-build-verification-v1')
+        self.assertEqual(record['kind'], 'console')
+        self.assertEqual(record['consoleDistSHA256'], build.console_entry_snapshot(build.ROOT))
+        self.assertEqual(build.console_build_pin(build.ROOT, VERSION, 'amd64'),
+                         record['consoleDistSHA256'])
 
 
 class PackageContractTests(unittest.TestCase):

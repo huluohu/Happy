@@ -344,6 +344,103 @@ def web_entry_snapshot(root):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+def console_entry_snapshot(root):
+    """The same evidence for the new console's //go:embed all:dist build.
+
+    Mirrors web_entry_snapshot for the console's own Vite output: base /app/,
+    the same entry roles, and — because the embed is all:dist — names that
+    start with a dot or underscore are embedded here and are part of the
+    snapshot rather than skipped.
+    """
+    from html.parser import HTMLParser
+
+    dist = root / 'console/dist'
+    def read(name, *, allow_empty=False):
+        path = dist / name
+        try:
+            require(path.resolve(strict=True) == path, 'Expected regular UI entry files')
+            return read_build_metadata(path, allow_empty=allow_empty)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise ValueError('Missing or invalid console/dist entry; run the locked console build') from error
+
+    class Entry(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            fields = dict(attrs)
+            if tag == 'div' and fields.get('id') == 'app':
+                roles.add('app')
+            if tag not in ('script', 'link'):
+                return
+            require(len(attrs) == len(fields), 'Duplicate Vite entry attribute')
+            if tag == 'script':
+                require(fields.get('type') == 'module', 'Expected module entry')
+                role, ref = 'module', fields.get('src')
+            else:
+                role, ref = fields.get('rel'), fields.get('href')
+                if role not in ('stylesheet', 'modulepreload'):
+                    return
+            name = (ref or '').removeprefix('/')
+            # The console serves its own files under /app/ (base '/app/').
+            require(name.startswith('app/')
+                    and re.fullmatch(r'assets/[A-Za-z0-9-][A-Za-z0-9_.-]*\.(js|css)', name.removeprefix('app/'))
+                    and name.endswith('.css' if role == 'stylesheet' else '.js'),
+                    'Expected an embeddable local Vite asset')
+            roles.add(role)
+            assets.add(name.removeprefix('app/'))
+
+    roles, assets = set(), set()
+    index = read('index.html')
+    require(len(index) <= 65536, 'Oversized Vite index')
+    parser = Entry()
+    parser.feed(index.decode('utf-8'))
+    parser.close()
+    require({'module', 'stylesheet', 'app'} <= roles, 'Incomplete Vite entry')
+    files = {}
+    remaining, budget = 4096, 128 << 20
+
+    def visit(directory, depth):
+        nonlocal remaining, budget
+        require(depth <= 32 and directory.resolve(strict=True) == directory,
+                'Invalid console/dist directory')
+        with os.scandir(directory) as entries:
+            for item in entries:
+                remaining -= 1
+                require(remaining >= 0 and not item.is_symlink(), 'Oversized or linked console/dist')
+                path = pathlib.Path(item.path)
+                if item.is_dir(follow_symlinks=False):
+                    visit(path, depth + 1)
+                    continue
+                require(item.is_file(follow_symlinks=False) and item.name != 'go.mod',
+                        'Invalid console/dist member or nested module')
+                name = path.relative_to(dist).as_posix()
+                content = read(name, allow_empty=name not in assets and name != 'index.html')
+                budget -= len(content)
+                require(budget >= 0, 'Oversized console/dist')
+                files[name] = hashlib.sha256(content).hexdigest()
+
+    visit(dist, 0)
+    require(assets <= files.keys() and files.get('index.html') == hashlib.sha256(index).hexdigest(),
+            'Missing or changed console/dist entry; run the locked console build')
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def console_record_path(root, version, arch):
+    return evidence_dir(root, version) / (arch + '-console.json')
+
+
+def console_build_pin(root, version, arch):
+    """The console embed input digest observed at product compile time."""
+    raw = read_build_metadata(console_record_path(root, version, arch))
+    record = parse_closed_json(raw)
+    fields = {'format', 'kind', 'scope', 'sourceCommit', 'sourceTree', 'sourceDateEpoch', 'consoleDistSHA256'}
+    require(record.get('format') == 'happy-console-build-verification-v1'
+            and record.get('kind') == 'console'
+            and set(record) == fields
+            and isinstance(record.get('consoleDistSHA256'), str)
+            and HASH.fullmatch(record['consoleDistSHA256'])
+            and record['consoleDistSHA256'] != '0'*64, 'Invalid console build evidence')
+    return record['consoleDistSHA256']
+
+
 def build_program(program, system, arch, kind, version):
     # Early diagnostic only for simple unquoted overrides. Leave other flags
     # to Go; the actual binary settings below are authoritative in all cases.
@@ -357,9 +454,12 @@ def build_program(program, system, arch, kind, version):
     command = ['sh', 'scripts/go.sh', 'build', '-trimpath', '-buildvcs=true', '-ldflags', '-s -w', '-o', str(program), package]
     environment = target_environment(system, arch)
     entry = web_entry_snapshot(ROOT) if kind == 'product' else None
+    console_entry = console_entry_snapshot(ROOT) if kind == 'product' else None
     subprocess.run(command, cwd=ROOT, env={**os.environ, **environment}, check=True)
     if entry is not None:
         require(web_entry_snapshot(ROOT) == entry, 'Web entry assets changed during compilation')
+    if console_entry is not None:
+        require(console_entry_snapshot(ROOT) == console_entry, 'Console entry assets changed during compilation')
     compiler, settings = build_metadata(program, system, arch, before, kind)
     require(source_identity() == before, 'Source changed during build')
     if system == 'linux':
@@ -373,6 +473,11 @@ def build_program(program, system, arch, kind, version):
         path = record_path(ROOT, version, arch, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(json_bytes(record))
+        if kind == 'product' and console_entry is not None:
+            console_record = {'format': 'happy-console-build-verification-v1', 'kind': 'console',
+                              'scope': 'embed-input-observation', **before,
+                              'consoleDistSHA256': console_entry}
+            console_record_path(ROOT, version, arch).write_bytes(json_bytes(console_record))
     return before
 
 
