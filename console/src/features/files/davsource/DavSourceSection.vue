@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../../components/ui/AppAlert.vue";
@@ -14,6 +14,14 @@ import AppTextarea from "../../../components/ui/AppTextarea.vue";
 import ChangeReviewDialog from "../../services/ChangeReviewDialog.vue";
 import { ApiError } from "../../../app/api";
 import { useServices } from "../../services/useServices";
+import {
+  deleteEntry as deleteEntryIn,
+  makeFolder as makeFolderIn,
+  renameEntry,
+  uploadFile as uploadFileIn,
+  writeAuthority,
+  fetchWriteStatus,
+} from "./write";
 import {
   activateSource,
   cancelSourcePlan,
@@ -190,6 +198,150 @@ async function forget(id: string): Promise<void> {
     busySource.value = "";
   }
 }
+
+// ---- writing into the bound source ------------------------------------------------
+
+const writeStatus = ref<{
+  bound: boolean;
+  sourceId: string;
+  maxBytes: number;
+} | null>(null);
+const writeBusy = ref(false);
+const writeProblem = ref("");
+const writeNotice = ref("");
+const mkdirName = ref("");
+const picked = ref<File | null>(null);
+const renameFrom = ref("");
+const renameTo = ref("");
+const deleteName = ref("");
+const ifMatch = ref("");
+
+watch(
+  writable,
+  (allowed) => {
+    if (!allowed) return;
+    fetchWriteStatus()
+      .then((value) => (writeStatus.value = value))
+      .catch(
+        () => (writeStatus.value = { bound: false, sourceId: "", maxBytes: 0 }),
+      );
+  },
+  { immediate: true },
+);
+
+function writeFail(e: unknown, fallback: string): void {
+  writeProblem.value = t(
+    e instanceof Error &&
+      [
+        "files_forbidden",
+        "files_busy",
+        "files_invalid",
+        "dav_source_revision_changed",
+        "dav_mkdir_exists",
+        "dav_upload_exists",
+        "dav_upload_changed",
+        "dav_upload_size",
+        "dav_rename_conflict",
+        "dav_source_recovery_full",
+        "dav_source_recovery_unavailable",
+        "dav_write_disabled",
+        "dav_delete_unconfirmed",
+      ].includes(e.message)
+      ? `files.davwrite.error.${e.message}`
+      : fallback,
+  );
+}
+
+async function makeFolder(): Promise<void> {
+  if (writeBusy.value || !writeStatus.value?.bound) return;
+  const name = mkdirName.value.trim();
+  if (!name) return;
+  writeBusy.value = true;
+  writeProblem.value = "";
+  try {
+    const authority = writeAuthority();
+    await makeFolderIn(authority, writeStatus.value.sourceId, [], name);
+    writeNotice.value = t("files.davsource.davwrite.made");
+    mkdirName.value = "";
+  } catch (e) {
+    writeFail(e, "files.davwrite.error.failed");
+  } finally {
+    writeBusy.value = false;
+  }
+}
+
+function pickFile(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  picked.value = input.files?.[0] ?? null;
+}
+
+async function upload(): Promise<void> {
+  const file = picked.value;
+  if (writeBusy.value || !file || !writeStatus.value?.bound) return;
+  writeBusy.value = true;
+  writeProblem.value = "";
+  try {
+    const authority = writeAuthority();
+    await uploadFileIn(
+      authority,
+      writeStatus.value.sourceId,
+      [],
+      file,
+      writeStatus.value.maxBytes,
+    );
+    writeNotice.value = t("files.davsource.davwrite.pushed");
+    picked.value = null;
+  } catch (e) {
+    writeFail(e, "files.davwrite.error.failed");
+  } finally {
+    writeBusy.value = false;
+  }
+}
+
+async function renameEntryHere(): Promise<void> {
+  if (writeBusy.value || !renameFrom.value.trim() || !renameTo.value.trim())
+    return;
+  writeBusy.value = true;
+  writeProblem.value = "";
+  try {
+    const authority = writeAuthority();
+    await renameEntry(authority, {
+      sourceId: writeStatus.value!.sourceId,
+      folder: [],
+      from: renameFrom.value.trim(),
+      to: renameTo.value.trim(),
+      ifMatch: ifMatch.value || '"console"',
+    });
+    writeNotice.value = t("files.davsource.davwrite.renamed");
+    renameFrom.value = "";
+    renameTo.value = "";
+  } catch (e) {
+    writeFail(e, "files.davwrite.error.failed");
+  } finally {
+    writeBusy.value = false;
+  }
+}
+
+async function removeEntry(): Promise<void> {
+  if (writeBusy.value || !deleteName.value.trim()) return;
+  writeBusy.value = true;
+  writeProblem.value = "";
+  try {
+    const authority = writeAuthority();
+    await deleteEntryIn(authority, {
+      sourceId: writeStatus.value!.sourceId,
+      folder: [],
+      name: deleteName.value.trim(),
+      ifMatch: ifMatch.value || '"console"',
+    });
+    writeNotice.value = t("files.davsource.davwrite.deleted");
+    deleteName.value = "";
+  } catch (e) {
+    writeFail(e, "files.davwrite.error.failed");
+  } finally {
+    writeBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -280,6 +432,138 @@ async function forget(id: string): Promise<void> {
             </button>
           </li>
         </ul>
+
+        <!-- writing into the bound source -->
+        <div
+          v-if="writeStatus"
+          class="grid gap-3 border-t border-hair px-5 pt-4"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <AppStatus :tone="writeStatus.bound ? 'ok' : 'muted'">
+              {{
+                writeStatus.bound
+                  ? t("files.davsource.davwrite.bound")
+                  : t("files.davsource.davwrite.disabled")
+              }}
+            </AppStatus>
+            <span v-if="writeStatus.bound" class="tnum text-xs text-muted">
+              {{
+                t("files.davsource.davwrite.limit", {
+                  bytes: writeStatus.maxBytes,
+                })
+              }}
+            </span>
+          </div>
+          <AppAlert v-if="writeProblem" tone="error">{{
+            writeProblem
+          }}</AppAlert>
+          <AppAlert v-if="writeNotice" tone="notice">{{
+            writeNotice
+          }}</AppAlert>
+          <template v-if="writeStatus.bound">
+            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+              <AppField v-slot="{ id }" :label="t('files.davwrite.newFolder')">
+                <AppInput
+                  :id="id"
+                  v-model="mkdirName"
+                  name="dav-mkdir-name"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppButton
+                class="sm:w-fit"
+                :disabled="writeBusy || !mkdirName.trim()"
+                @click="makeFolder"
+              >
+                {{ t("files.davsource.davwrite.mkdir") }}
+              </AppButton>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+              <AppField v-slot="{ id }" :label="t('files.davwrite.file')">
+                <input
+                  :id="id"
+                  type="file"
+                  class="text-[13px]"
+                  @change="pickFile"
+                />
+              </AppField>
+              <AppButton
+                class="sm:w-fit"
+                :disabled="writeBusy || !picked"
+                @click="upload"
+              >
+                {{ t("files.davsource.davwrite.upload") }}
+              </AppButton>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-3 sm:items-end">
+              <AppField v-slot="{ id }" :label="t('files.davwrite.etag')">
+                <AppInput
+                  :id="id"
+                  v-model="ifMatch"
+                  name="dav-etag"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField v-slot="{ id }" :label="t('files.davwrite.renameFrom')">
+                <AppInput
+                  :id="id"
+                  v-model="renameFrom"
+                  name="dav-rename-from"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField v-slot="{ id }" :label="t('files.davwrite.renameTo')">
+                <AppInput
+                  :id="id"
+                  v-model="renameTo"
+                  name="dav-rename-to"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+            </div>
+            <div class="flex justify-end">
+              <AppButton
+                :disabled="writeBusy || !renameFrom.trim() || !renameTo.trim()"
+                @click="renameEntryHere"
+              >
+                {{ t("files.davsource.davwrite.rename") }}
+              </AppButton>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+              <AppField v-slot="{ id }" :label="t('files.davwrite.deleteName')">
+                <AppInput
+                  :id="id"
+                  v-model="deleteName"
+                  name="dav-delete-name"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppButton
+                class="sm:w-fit"
+                :disabled="writeBusy || !deleteName.trim()"
+                @click="removeEntry"
+              >
+                {{ t("files.davsource.davwrite.delete") }}
+              </AppButton>
+            </div>
+            <p class="text-xs text-muted">
+              {{ t("files.davsource.davwrite.explain") }}
+            </p>
+          </template>
+          <p v-else class="text-xs text-muted">
+            {{ t("files.davsource.davwrite.disabledNote") }}
+          </p>
+        </div>
       </template>
     </template>
   </AppCard>

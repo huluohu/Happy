@@ -42,7 +42,8 @@
     "ipdb": "IP-datumbazoj",
     "icons": "Bildsimbola biblioteko",
     "tls": "HTTPS-administro",
-    "services": "Ĉiuj servoj"
+    "services": "Ĉiuj servoj",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "Paĝo ne trovita",

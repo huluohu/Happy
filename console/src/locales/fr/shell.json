@@ -42,7 +42,8 @@
     "ipdb": "Bases IP",
     "icons": "Bibliothèque d’icônes",
     "tls": "Gestion HTTPS",
-    "services": "Tous les services"
+    "services": "Tous les services",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "Page introuvable",

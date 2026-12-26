@@ -38,6 +38,11 @@ export function whenSessionEnded(handler: () => void): void {
  */
 let stamps: { session: string; owner: string } | null = null;
 
+/** The session's two stamps, for callers that must check them themselves. */
+export function sessionStamps(): { session: string; owner: string } | null {
+  return stamps;
+}
+
 /** Replaces the stamps the account learned, or forgets them with null. */
 export function setSessionStamps(
   value: { session: string; owner: string } | null,

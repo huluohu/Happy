@@ -42,7 +42,8 @@
     "ipdb": "IP 地址库",
     "icons": "图标库",
     "tls": "HTTPS 管理",
-    "services": "全部服务"
+    "services": "全部服务",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "找不到这个页面",

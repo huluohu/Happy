@@ -437,6 +437,43 @@
     },
     "result": {
       "applied": "Aplikita."
+    },
+    "davwrite": {
+      "bound": "Skribanto estas ligita al la aktiva fonto",
+      "disabled": "Neniu skribanto ligita",
+      "disabledNote": "La nodo ligas skribanton ĉe starto, nur kie ĝi tenas la akreditaĵojn de la fonto. Ĉi tiu instalado ne havas, do la fonto restas nur-lega ĉi tie.",
+      "limit": "Dosieroj ĝis {bytes} bajtoj",
+      "newFolder": "Nova dosierujo",
+      "mkdir": "Krei",
+      "file": "Dosiero por meti",
+      "upload": "Meti",
+      "etag": "ETag de la dosiero (por renomado kaj forigo)",
+      "renameFrom": "Renomi: de",
+      "renameTo": "al",
+      "rename": "Renomi",
+      "deleteName": "Forigi",
+      "delete": "Forigi",
+      "explain": "Ĉiu ŝanĝo respondas malgrandan konfirmon, kiun la paĝo legas bajton post bajto; forigo, kiun la nodo ne povis konfirmi, tenas savan id, kaj la dosiero restas en la restaŭro.",
+      "made": "Dosierujo kreita.",
+      "pushed": "Dosiero metita.",
+      "renamed": "Renomita.",
+      "deleted": "Forigita en la restaŭron.",
+      "error": {
+        "failed": "La fonto malakceptis la ŝanĝon.",
+        "files_forbidden": "Skribi bezonas la nodan posedanton.",
+        "files_busy": "La fonto estas okupata. Provu denove.",
+        "files_invalid": "La nomo ne akcepteblas.",
+        "dav_write_disabled": "Neniu skribanto estas ligita sur ĉi tiu nodo.",
+        "dav_source_revision_changed": "La fonto moviĝis sub ĉi tiu ŝanĝo. Legu ĝin denove.",
+        "dav_mkdir_exists": "Dosierujo je tiu nomo ekzistas.",
+        "dav_upload_exists": "Dosiero je tiu nomo ekzistas.",
+        "dav_upload_changed": "La fonto moviĝis sub ĉi tiu ŝanĝo.",
+        "dav_upload_size": "La dosiero superas la limon de la skribanto.",
+        "dav_rename_conflict": "La celnomo estas prenita.",
+        "dav_source_recovery_full": "La restaŭro estas plena; nenio foriĝis.",
+        "dav_source_recovery_unavailable": "La restaŭro nedisponeblas; nenio foriĝis.",
+        "dav_delete_unconfirmed": "La forigo ne konfirmiĝis; la nodo tenas savan id."
+      }
     }
   },
   "onedrive": {

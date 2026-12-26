@@ -437,6 +437,43 @@
     },
     "result": {
       "applied": "已應用。"
+    },
+    "davwrite": {
+      "bound": "已綁定寫入器到目前源",
+      "disabled": "未綁定寫入器",
+      "disabledNote": "實例在啟動時綁定寫入器，且僅限持有源憑證的機器；本安裝沒有，因此此源在此唯讀。",
+      "limit": "檔案至多 {bytes} 位元組",
+      "newFolder": "新建資料夾",
+      "mkdir": "建立",
+      "file": "放入的檔案",
+      "upload": "放入",
+      "etag": "檔案 ETag（重新命名與刪除用）",
+      "renameFrom": "重新命名：原",
+      "renameTo": "為新名",
+      "rename": "重新命名",
+      "deleteName": "刪除",
+      "delete": "刪除",
+      "explain": "每次變更都有一小段確認回執，頁面逐位元組核讀；實例無法確認的刪除會保留備份 id，檔案仍在復原區。",
+      "made": "資料夾已建立。",
+      "pushed": "檔案已放入。",
+      "renamed": "已重新命名。",
+      "deleted": "已刪除到復原區。",
+      "error": {
+        "failed": "源拒絕了該變更。",
+        "files_forbidden": "寫入需要實例所有者。",
+        "files_busy": "源忙，請稍後再試。",
+        "files_invalid": "名稱不可接受。",
+        "dav_write_disabled": "本實例未綁定寫入器。",
+        "dav_source_revision_changed": "源在此變更期間發生了移動，請重新讀取。",
+        "dav_mkdir_exists": "同名資料夾已存在。",
+        "dav_upload_exists": "同名檔案已存在。",
+        "dav_upload_changed": "源在此變更期間發生了移動。",
+        "dav_upload_size": "檔案超出寫入器允許的大小。",
+        "dav_rename_conflict": "目標名已被佔用。",
+        "dav_source_recovery_full": "復原區已滿；未刪除。",
+        "dav_source_recovery_unavailable": "復原區不可用；未刪除。",
+        "dav_delete_unconfirmed": "刪除未能確認；實例保留了備份 id。"
+      }
     }
   },
   "onedrive": {

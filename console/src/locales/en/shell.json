@@ -42,7 +42,8 @@
     "ipdb": "IP databases",
     "icons": "Icon library",
     "tls": "HTTPS management",
-    "services": "All services"
+    "services": "All services",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "Page not found",

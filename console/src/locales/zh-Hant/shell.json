@@ -42,7 +42,8 @@
     "ipdb": "IP 位址庫",
     "icons": "圖示庫",
     "tls": "HTTPS 管理",
-    "services": "全部服務"
+    "services": "全部服務",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "找不到這個頁面",

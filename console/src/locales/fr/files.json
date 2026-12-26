@@ -437,6 +437,43 @@
     },
     "result": {
       "applied": "Appliqué."
+    },
+    "davwrite": {
+      "bound": "Un écrivain est lié à la source active",
+      "disabled": "Aucun écrivain lié",
+      "disabledNote": "L'instance lie un écrivain au démarrage, seulement où elle détient les accréditatifs de la source. Cette installation n'en a pas, donc la source reste en lecture seule ici.",
+      "limit": "Fichiers jusqu'à {bytes} octets",
+      "newFolder": "Nouveau dossier",
+      "mkdir": "Créer",
+      "file": "Fichier à mettre",
+      "upload": "Mettre",
+      "etag": "ETag du fichier (pour renommer et supprimer)",
+      "renameFrom": "Renommer : de",
+      "renameTo": "vers",
+      "rename": "Renommer",
+      "deleteName": "Supprimer",
+      "delete": "Supprimer",
+      "explain": "Chaque changement répond une petite confirmation que la page lit octet par octet ; une suppression que l'instance n'a pu confirmer garde un id de secours, et le fichier reste dans la récupération.",
+      "made": "Dossier créé.",
+      "pushed": "Fichier mis.",
+      "renamed": "Renommé.",
+      "deleted": "Supprimé vers la récupération.",
+      "error": {
+        "failed": "La source a refusé le changement.",
+        "files_forbidden": "Écrire exige le propriétaire de l'instance.",
+        "files_busy": "La source est occupée. Réessayez.",
+        "files_invalid": "Le nom n'est pas acceptable.",
+        "dav_write_disabled": "Aucun écrivain n'est lié sur cette instance.",
+        "dav_source_revision_changed": "La source a bougé sous ce changement. Relisez-la.",
+        "dav_mkdir_exists": "Un dossier de ce nom existe.",
+        "dav_upload_exists": "Un fichier de ce nom existe.",
+        "dav_upload_changed": "La source a bougé sous ce changement.",
+        "dav_upload_size": "Le fichier dépasse la limite de l'écrivain.",
+        "dav_rename_conflict": "Le nom cible est pris.",
+        "dav_source_recovery_full": "La récupération est pleine ; rien n'a été supprimé.",
+        "dav_source_recovery_unavailable": "La récupération est indisponible ; rien n'a été supprimé.",
+        "dav_delete_unconfirmed": "La suppression n'a pu être confirmée ; l'instance garde un id de secours."
+      }
     }
   },
   "onedrive": {

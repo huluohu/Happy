@@ -437,6 +437,43 @@
     },
     "result": {
       "applied": "Applied."
+    },
+    "davwrite": {
+      "bound": "A writer is bound to the active source",
+      "disabled": "No writer bound",
+      "disabledNote": "The instance binds a writer at startup, only where it holds the source's credentials. This installation has none, so the source stays read-only here.",
+      "limit": "Files up to {bytes} bytes",
+      "newFolder": "New folder",
+      "mkdir": "Create",
+      "file": "File to put in",
+      "upload": "Put in",
+      "etag": "ETag of the file (for rename and delete)",
+      "renameFrom": "Rename: from",
+      "renameTo": "to",
+      "rename": "Rename",
+      "deleteName": "Delete",
+      "delete": "Delete",
+      "explain": "Every change answers a tiny confirmation the page reads byte for byte; a deletion the instance could not confirm is kept as a backup id, and the file stays in the recovery.",
+      "made": "Folder created.",
+      "pushed": "File put in.",
+      "renamed": "Renamed.",
+      "deleted": "Deleted into recovery.",
+      "error": {
+        "failed": "The source refused the change.",
+        "files_forbidden": "Writing needs the instance's owner.",
+        "files_busy": "The source is busy. Try again.",
+        "files_invalid": "The name is not acceptable.",
+        "dav_write_disabled": "No writer is bound on this instance.",
+        "dav_source_revision_changed": "The source moved under this change. Read it again.",
+        "dav_mkdir_exists": "A folder by that name exists.",
+        "dav_upload_exists": "A file by that name exists.",
+        "dav_upload_changed": "The source moved under this change.",
+        "dav_upload_size": "The file is larger than the writer allows.",
+        "dav_rename_conflict": "The target name is taken.",
+        "dav_source_recovery_full": "The recovery is full; nothing was deleted.",
+        "dav_source_recovery_unavailable": "The recovery is unavailable; nothing was deleted.",
+        "dav_delete_unconfirmed": "The deletion could not be confirmed; the instance keeps a backup id."
+      }
     }
   },
   "onedrive": {

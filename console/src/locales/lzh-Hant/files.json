@@ -437,6 +437,43 @@
     },
     "result": {
       "applied": "已行。"
+    },
+    "davwrite": {
+      "bound": "已繫寫者於所用之源",
+      "disabled": "未繫寫者",
+      "disabledNote": "实例起時繫寫者，惟持源憑之機；此設無之，故源在此惟讀。",
+      "limit": "卷至多 {bytes} 位元組",
+      "newFolder": "新夾",
+      "mkdir": "創之",
+      "file": "所納之卷",
+      "upload": "納之",
+      "etag": "卷之 ETag（改名與刪所用）",
+      "renameFrom": "改名：自",
+      "renameTo": "為",
+      "rename": "改名",
+      "deleteName": "刪",
+      "delete": "刪之",
+      "explain": "每變必有一小執為憑，頁逐位元組核之；實例未能確之刪，存備份 id，卷仍在復區。",
+      "made": "夾已成。",
+      "pushed": "卷已納。",
+      "renamed": "已改名。",
+      "deleted": "已刪入復區。",
+      "error": {
+        "failed": "源卻其變。",
+        "files_forbidden": "寫須实例之主。",
+        "files_busy": "源忙，緩而再試。",
+        "files_invalid": "名不可受。",
+        "dav_write_disabled": "此实例未繫寫者。",
+        "dav_source_revision_changed": "源於變中移，請再讀。",
+        "dav_mkdir_exists": "同名之夾已有。",
+        "dav_upload_exists": "同名之卷已有。",
+        "dav_upload_changed": "源於變中移。",
+        "dav_upload_size": "卷逾寫者之限。",
+        "dav_rename_conflict": "所往之名已為人據。",
+        "dav_source_recovery_full": "復區已滿；未刪。",
+        "dav_source_recovery_unavailable": "復區不可得；未刪。",
+        "dav_delete_unconfirmed": "刪未能確；实例存備份 id。"
+      }
     }
   },
   "onedrive": {

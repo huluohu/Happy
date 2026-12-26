@@ -42,7 +42,8 @@
     "ipdb": "IP 位址庫",
     "icons": "圖符庫",
     "tls": "HTTPS 之管",
-    "services": "諸役盡列"
+    "services": "諸役盡列",
+    "onedrive": "OneDrive"
   },
   "notFound": {
     "title": "尋不得此頁",
