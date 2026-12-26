@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../../components/ui/AppAlert.vue";
 import AppButton from "../../../components/ui/AppButton.vue";
+import AppCheckbox from "../../../components/ui/AppCheckbox.vue";
 import AppCard from "../../../components/ui/AppCard.vue";
 import AppDialog from "../../../components/ui/AppDialog.vue";
 import AppField from "../../../components/ui/AppField.vue";

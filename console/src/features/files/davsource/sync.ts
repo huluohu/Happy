@@ -9,7 +9,6 @@ import { sessionStamps } from "../../../app/api";
 
 const STAMP = /^[a-f0-9]{64}$/;
 const PLAN_ID = /^[a-f0-9]{48}$/;
-const OBSERVATION = /^[a-f0-9]{64}$/;
 const BACKUP_ID = /^[a-f0-9]{64}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 
