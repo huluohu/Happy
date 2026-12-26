@@ -176,8 +176,10 @@ const resizeForm = ref({ rows: 24, cols: 80 });
 type XTerm = any;
 let renderer: XTerm | null = null;
 let connection: TerminalConnection | null = null;
+let keepMountTimer: number | undefined;
 
 function endConnection(): void {
+  window.clearInterval(keepMountTimer);
   connection = null;
   renderer = null;
   connected.value = false;
@@ -226,8 +228,21 @@ async function connect(session: TerminalSessionView): Promise<void> {
       },
     });
     renderer = instance;
-    instance.open(host.value);
+    // The terminal's DOM lives in a wrapper created outside Vue's render.
+    // A re-render may replace the host element; the watcher below carries
+    // the wrapper (with the whole shell) back into whichever element is
+    // current, so the session's output is never lost mid-run.
+    const mount = document.createElement("div");
+    mount.dataset.termMount = "1";
+    host.value.appendChild(mount);
+    instance.open(mount);
+
     resizeForm.value = { rows: form.value.rows, cols: form.value.cols };
+    keepMountTimer = window.setInterval(() => {
+      const current = host.value;
+      if (!current) return;
+      if (mount.parentElement !== current) current.appendChild(mount);
+    }, 500);
     const live = new TerminalConnection(
       window.location.origin,
       ticket.token,
@@ -355,12 +370,7 @@ const columns = computed<Column[]>(() => [
       <template #badge>
         <span class="font-mono text-xs text-muted">{{ sessionLabel }}</span>
       </template>
-      <div
-        v-show="connected"
-        ref="host"
-        class="host"
-        :aria-label="t('devices.terminal.shell')"
-      />
+      <div ref="host" class="host" :aria-label="t('devices.terminal.shell')" />
       <p v-if="connecting" role="status" class="text-sm text-muted">
         {{ message }}
       </p>
