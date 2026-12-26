@@ -150,19 +150,21 @@ async function submitEditor(): Promise<void> {
       busy.value = false;
       return;
     }
-    const plan = await previewIcon(
-      {
-        operation: d.operation,
-        id: d.id,
-        name: d.name.trim(),
-        tags: d.tags
-          .split(/[,，]/)
-          .map((tag) => tag.trim())
-          .filter(Boolean),
-        data,
-      },
-      icons.value?.version ?? 0,
-    );
+    // A removal is the id alone; the dialog's name is only for reading.
+    const draft =
+      d.operation === "delete"
+        ? { operation: d.operation, id: d.id }
+        : {
+            operation: d.operation,
+            id: d.id,
+            name: d.name.trim(),
+            tags: d.tags
+              .split(/[,，]/)
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+            ...(data ? { data } : {}),
+          };
+    const plan = await previewIcon(draft, icons.value?.version ?? 0);
     review.value = {
       planId: plan.id,
       changes: [

@@ -88,9 +88,10 @@ export function previewIcon(
     version,
     operation: draft.operation,
   };
+  // A removal carries its id alone: the instance refuses anything else with it.
   if (draft.id) body.id = draft.id;
-  if (draft.name !== undefined) body.name = draft.name;
-  if (draft.tags) body.tags = draft.tags;
+  if (draft.name) body.name = draft.name;
+  if (draft.tags?.length) body.tags = draft.tags;
   if (draft.data) body.data = encodeData(draft.data);
   return request<unknown>("/api/icons/preview", {
     method: "POST",

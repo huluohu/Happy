@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../components/ui/AppAlert.vue";
@@ -116,8 +116,11 @@ const busy = ref(false);
 // ---- selection -------------------------------------------------------------------
 
 /** Only the kinds the instance stops in batches can be selected at all. */
+// Only a kind the instance stops in batches, and still running, can be
+// picked: a disabled service has nothing to stop, and the instance refuses
+// a batch that names one.
 const selectable = computed(() =>
-  shown.value.filter((s) => bulkStoppable(s.kind)),
+  shown.value.filter((s) => bulkStoppable(s.kind) && s.enabled === true),
 );
 const selected = ref(new Set<string>());
 const allSelected = computed(
@@ -136,6 +139,13 @@ function selectOne(name: string, checked: boolean): void {
   else next.delete(name);
   selected.value = next;
 }
+
+// What the list no longer offers cannot stay picked.
+watch(list, () => {
+  const offered = new Set(selectable.value.map((s) => s.name));
+  for (const name of [...selected.value])
+    if (!offered.has(name)) selected.value.delete(name);
+});
 
 // ---- enabling and disabling one service ------------------------------------------
 
@@ -193,6 +203,9 @@ function dismissReview(): void {
 // ---- stopping many at once -------------------------------------------------------
 
 const bulkPhase = ref<"review" | "running" | "done">("review");
+// The run's own open state: a list that refreshes underneath must not close
+// the receipts the reader is looking at.
+const bulkOpen = ref(false);
 const bulkProblem = ref("");
 const bulkReview = ref<BulkStopReview | null>(null);
 const bulkStatus = ref<BulkStopStatus | null>(null);
@@ -207,6 +220,7 @@ const selectedNames = computed(() =>
 
 function openBulk(): void {
   if (selectedNames.value.length === 0 || busy.value) return;
+  bulkOpen.value = true;
   bulkPhase.value = "review";
   bulkProblem.value = "";
   bulkReview.value = null;
@@ -224,7 +238,10 @@ async function prepareBulk(): Promise<void> {
       version.value,
     );
   } catch (e) {
-    bulkProblem.value = t(bulkStopProblem(e));
+    // Nothing to review: the page keeps the reason and the dialog goes.
+    bulkProblem.value = "";
+    notice.value = { tone: "error", text: t(bulkStopProblem(e)) };
+    closeBulk();
   } finally {
     busy.value = false;
   }
@@ -304,6 +321,7 @@ async function stopBulk(): Promise<void> {
 
 function closeBulk(): void {
   window.clearTimeout(timer);
+  bulkOpen.value = false;
   bulkPhase.value = "review";
   bulkReview.value = null;
   bulkStatus.value = null;
@@ -553,7 +571,7 @@ const columns = computed<Column[]>(() => [
 
   <!-- stopping many: the review, the run, the receipts -->
   <AppDialog
-    v-if="selected.size > 0"
+    v-if="bulkOpen"
     :open="true"
     :title="t('services.bulk.title')"
     :close="t(bulkPhase === 'done' ? 'common.close' : 'common.cancel')"
@@ -563,8 +581,8 @@ const columns = computed<Column[]>(() => [
   >
     <!-- what would stop -->
     <div v-if="bulkPhase === 'review'" class="grid gap-4">
-      <p class="text-sm">
-        {{ t("services.bulk.lead", { n: bulkReview?.items.length ?? 0 }) }}
+      <p v-if="bulkReview" class="text-sm">
+        {{ t("services.bulk.lead", { n: bulkReview.items.length }) }}
       </p>
       <AppAlert v-if="bulkProblem" tone="error">{{ bulkProblem }}</AppAlert>
       <template v-if="bulkReview">
