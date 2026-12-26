@@ -191,7 +191,9 @@
       "text_invalid": "The status is on the whitelist and the body is at most 8192 bytes.",
       "server_name_invalid": "The upstream certificate name is at most 253 characters.",
       "ws_invalid": "The seconds are between 1 and 3600.",
-      "prefix_invalid": "The path prefix starts with / and carries no spaces, %, ? or #, no doubled slashes and no dot segments."
+      "prefix_invalid": "The path prefix starts with / and carries no spaces, %, ? or #, no doubled slashes and no dot segments.",
+      "static_policy_invalid": "The policy is not acceptable: index files and the fallbacks must name .html files without folders, and only one of the two fallbacks may be set.",
+      "invalid_response_header_policy": "Up to 8 headers; names are lowercase, x-prefixed or one of the three security names, values printable and trimmed."
     },
     "change": {
       "name": "Name",
@@ -209,7 +211,9 @@
       "plaintext": "Plain-text access",
       "enabled": "Enable",
       "on": "On",
-      "off": "Off"
+      "off": "Off",
+      "staticPolicy": "Site policy",
+      "responseHeaders": "Response headers"
     },
     "review": {
       "createTitle": "Create {name}?",
@@ -286,6 +290,27 @@
       "authAddUser": "Add a user",
       "authRemoveUser": "Remove",
       "authNote": "Passwords reach the instance once and are hashed there; nothing reads them back. Type them again at the next change."
+    },
+    "staticPolicy": {
+      "on": "Give this site its own policy",
+      "indexFiles": "Index files, in order",
+      "indexHint": "Comma separated, up to 4, .html files; the first one found is served.",
+      "notFound": "Not-found page",
+      "notFoundHint": "A .html file in the site; leave empty unless used.",
+      "spa": "SPA fallback",
+      "spaHint": "A .html file in the site; not together with a not-found page.",
+      "listing": "List directories",
+      "cacheMode": "Caching",
+      "cacheRevalidate": "Revalidate",
+      "cacheNoStore": "No store"
+    },
+    "headers": {
+      "title": "Response headers",
+      "add": "Add a header",
+      "remove": "Remove",
+      "namePlaceholder": "name, e.g. x-robots-tag",
+      "valuePlaceholder": "value",
+      "hint": "Up to 8 rows; the names the instance allows, printable values."
     }
   },
   "waf": {

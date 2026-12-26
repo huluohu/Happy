@@ -642,7 +642,7 @@ function changeText(field: string, value: string): string {
               name="site-name"
               autocomplete="off"
               autocapitalize="off"
-              ::spellcheck="false"
+              :spellcheck="false"
               :described-by="describedBy"
               :invalid="invalid"
             />
@@ -713,7 +713,7 @@ function changeText(field: string, value: string): string {
                 name="site-target-host"
                 autocomplete="off"
                 autocapitalize="off"
-                ::spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
                 :described-by="describedBy"
                 :invalid="invalid"
@@ -762,7 +762,7 @@ function changeText(field: string, value: string): string {
                 v-model="editor.draft.tlsServerName"
                 name="site-tls-server-name"
                 autocomplete="off"
-                ::spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
                 :disabled="editor.draft.upstreamScheme !== 'https'"
                 :described-by="describedBy"
@@ -853,7 +853,7 @@ function changeText(field: string, value: string): string {
               v-model="editor.draft.redirectURL"
               name="site-redirect-url"
               autocomplete="off"
-              ::spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -911,7 +911,7 @@ function changeText(field: string, value: string): string {
                 v-model="editor.draft.targetHost"
                 name="site-redirect-host"
                 autocomplete="off"
-                ::spellcheck="false"
+                :spellcheck="false"
                 class="font-mono"
               />
             </AppField>
@@ -988,12 +988,149 @@ function changeText(field: string, value: string): string {
             name="site-id"
             autocomplete="off"
             autocapitalize="off"
-            ::spellcheck="false"
+            :spellcheck="false"
             class="font-mono"
             :described-by="describedBy"
             :invalid="invalid"
           />
         </AppField>
+
+        <!-- the static site's own policy -->
+        <template v-if="editor.draft.kind === 'static'">
+          <AppCheckbox v-model="editor.draft.staticPolicy.on">
+            {{ t("sites.web.staticPolicy.on") }}
+          </AppCheckbox>
+          <div v-if="editor.draft.staticPolicy.on" class="grid gap-3 pl-1">
+            <AppField
+              v-slot="{ id }"
+              :label="t('sites.web.staticPolicy.indexFiles')"
+              :hint="t('sites.web.staticPolicy.indexHint')"
+              :error="problemOf('staticPolicy')"
+            >
+              <AppInput
+                :id="id"
+                v-model="editor.draft.staticPolicy.indexFiles"
+                name="static-index-files"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.staticPolicy.notFound')"
+                :hint="t('sites.web.staticPolicy.notFoundHint')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.draft.staticPolicy.notFoundFile"
+                  name="static-not-found"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.staticPolicy.spa')"
+                :hint="t('sites.web.staticPolicy.spaHint')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.draft.staticPolicy.spaFallback"
+                  name="static-spa"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+            </div>
+            <p v-if="problemOf('staticPolicy')" class="text-[13px] text-bad">
+              {{ t("sites.web.problem.static_policy_invalid") }}
+            </p>
+            <AppCheckbox v-model="editor.draft.staticPolicy.directoryListing">
+              {{ t("sites.web.staticPolicy.listing") }}
+            </AppCheckbox>
+            <AppField :label="t('sites.web.staticPolicy.cacheMode')">
+              <AppSelect
+                v-model="editor.draft.staticPolicy.cacheMode"
+                name="static-cache-mode"
+                :label="t('sites.web.staticPolicy.cacheMode')"
+                fill
+              >
+                <option value="revalidate">
+                  {{ t("sites.web.staticPolicy.cacheRevalidate") }}
+                </option>
+                <option value="no-store">
+                  {{ t("sites.web.staticPolicy.cacheNoStore") }}
+                </option>
+              </AppSelect>
+            </AppField>
+          </div>
+        </template>
+
+        <!-- the response headers an http service adds -->
+        <template
+          v-if="
+            editor.draft.kind === 'http' &&
+            (editor.draft.action === 'proxy' || editor.draft.action === 'text')
+          "
+        >
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[13px] font-medium">
+              {{ t("sites.web.headers.title") }}
+            </p>
+            <AppButton
+              size="sm"
+              :disabled="editor.draft.responseHeaders.length >= 8"
+              @click="
+                editor.draft.responseHeaders.push({ name: '', value: '' })
+              "
+            >
+              {{ t("sites.web.headers.add") }}
+            </AppButton>
+          </div>
+          <div
+            v-for="(row, index) in editor.draft.responseHeaders"
+            :key="index"
+            class="grid items-start gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto]"
+          >
+            <AppInput
+              v-model="row.name"
+              :name="`header-name-${index}`"
+              autocomplete="off"
+              :spellcheck="false"
+              class="font-mono"
+              :placeholder="t('sites.web.headers.namePlaceholder')"
+            />
+            <AppInput
+              v-model="row.value"
+              :name="`header-value-${index}`"
+              autocomplete="off"
+              :spellcheck="false"
+              class="font-mono"
+              :placeholder="t('sites.web.headers.valuePlaceholder')"
+            />
+            <AppButton
+              size="sm"
+              class="sm:self-start"
+              @click="editor.draft.responseHeaders.splice(index, 1)"
+            >
+              {{ t("sites.web.headers.remove") }}
+            </AppButton>
+          </div>
+          <p
+            class="text-xs text-muted"
+            :class="problemOf('responseHeaders') && 'text-bad'"
+          >
+            {{
+              problemOf("responseHeaders")
+                ? t("sites.web.problem.invalid_response_header_policy")
+                : t("sites.web.headers.hint")
+            }}
+          </p>
+        </template>
 
         <!-- host routing, shared by every shape -->
         <div class="grid gap-4 sm:grid-cols-2">
@@ -1009,7 +1146,7 @@ function changeText(field: string, value: string): string {
               name="site-http-host"
               autocomplete="off"
               autocapitalize="off"
-              ::spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -1025,7 +1162,7 @@ function changeText(field: string, value: string): string {
               v-model="editor.draft.pathPrefix"
               name="site-path-prefix"
               autocomplete="off"
-              ::spellcheck="false"
+              :spellcheck="false"
               class="font-mono"
               :described-by="describedBy"
               :invalid="invalid"
@@ -1103,7 +1240,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.origins"
                   name="adv-cors-origins"
                   autocomplete="off"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1116,7 +1253,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.requestHeaders"
                   name="adv-cors-request"
                   autocomplete="off"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1129,7 +1266,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.cors.exposeHeaders"
                   name="adv-cors-expose"
                   autocomplete="off"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1239,7 +1376,7 @@ function changeText(field: string, value: string): string {
                     v-model="editor.advanced.pool.healthPath"
                     name="adv-pool-health"
                     autocomplete="off"
-                    ::spellcheck="false"
+                    :spellcheck="false"
                     class="font-mono"
                   />
                 </AppField>
@@ -1280,7 +1417,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.pool.targets"
                   name="adv-pool-targets"
                   :rows="3"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1298,7 +1435,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.dns.resolver"
                   name="adv-dns-resolver"
                   autocomplete="off"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1366,7 +1503,7 @@ function changeText(field: string, value: string): string {
                   v-model="editor.advanced.auth.excludedPaths"
                   name="adv-auth-excluded"
                   :rows="2"
-                  ::spellcheck="false"
+                  :spellcheck="false"
                   class="font-mono"
                 />
               </AppField>
@@ -1387,7 +1524,7 @@ function changeText(field: string, value: string): string {
                     v-model="user.username"
                     :name="`adv-auth-user-${index}`"
                     autocomplete="off"
-                    ::spellcheck="false"
+                    :spellcheck="false"
                   />
                 </AppField>
                 <AppField

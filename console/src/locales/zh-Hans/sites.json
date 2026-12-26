@@ -191,7 +191,9 @@
       "text_invalid": "状态码须在白名单内，内容最长 8192 字节。",
       "server_name_invalid": "上游证书名最长 253 个字符。",
       "ws_invalid": "秒数须在 1–3600 之间。",
-      "prefix_invalid": "路径前缀须以 / 开头，不含空格、%、?、#，不带连续斜杠与点段。"
+      "prefix_invalid": "路径前缀须以 / 开头，不含空格、%、?、#，不带连续斜杠与点段。",
+      "static_policy_invalid": "策略不可接受：索引与回退须为不带目录的 .html 文件名，且两种回退只能设其一。",
+      "invalid_response_header_policy": "最多 8 条；名称须为小写、x- 前缀或三个安全名之一，值须为可打印且去空白。"
     },
     "change": {
       "name": "名称",
@@ -209,7 +211,9 @@
       "plaintext": "明文访问",
       "enabled": "启用",
       "on": "开",
-      "off": "关"
+      "off": "关",
+      "staticPolicy": "站点策略",
+      "responseHeaders": "响应头"
     },
     "review": {
       "createTitle": "新建 {name}？",
@@ -286,6 +290,27 @@
       "authAddUser": "添加用户",
       "authRemoveUser": "移除",
       "authNote": "密码只交给实例一次，由其加密保存，此后不可读取；下次修改需重新填写。"
+    },
+    "staticPolicy": {
+      "on": "为该站点单独设置策略",
+      "indexFiles": "索引文件（按序）",
+      "indexHint": "逗号分隔，最多 4 个，.html 文件；命中第一个即返回。",
+      "notFound": "未找到页",
+      "notFoundHint": "站点内的 .html 文件；不用请留空。",
+      "spa": "SPA 回退",
+      "spaHint": "站点内的 .html 文件；与未找到页不可同时设置。",
+      "listing": "列出目录",
+      "cacheMode": "缓存",
+      "cacheRevalidate": "协商复用",
+      "cacheNoStore": "不缓存"
+    },
+    "headers": {
+      "title": "响应头",
+      "add": "添加一条",
+      "remove": "移除",
+      "namePlaceholder": "名称，如 x-robots-tag",
+      "valuePlaceholder": "值",
+      "hint": "最多 8 行；名称须实例允许，值为可打印字符。"
     }
   },
   "waf": {

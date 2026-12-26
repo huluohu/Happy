@@ -1,6 +1,8 @@
 import type { StoredSpec } from "../../services/model";
 import type { AdvancedDraft } from "./advanced/model";
 
+const isText = (value: unknown): value is string => typeof value === "string";
+
 /**
  * The Web services: HTTP kinds that answer business hosts — a proxy to an
  * upstream, a redirect, a fixed text reply, or a static site from disk.
@@ -36,6 +38,10 @@ export interface WebService {
   site: string;
   plaintextMode: "" | "inherit" | "redirect" | "deny";
   plaintextQuery: "preserve" | "drop";
+  /** The static site's own policy; absent when the service keeps none. */
+  staticPolicy?: StaticPolicyView;
+  /** The extra response headers an http proxy or text service sends. */
+  responseHeaders: HeaderRow[];
   /** Advanced fields present in the spec that this page leaves alone. */
   advanced: string[];
   spec: StoredSpec;
@@ -55,6 +61,47 @@ const advancedFields = [
 
 export function isWebService(spec: StoredSpec): boolean {
   return spec.kind === "http" || spec.kind === "static";
+}
+
+export interface HeaderRow {
+  name: string;
+  value: string;
+}
+
+export interface StaticPolicyView {
+  indexFiles: string[];
+  notFoundFile: string;
+  spaFallback: string;
+  directoryListing: boolean;
+  cacheMode: "revalidate" | "no-store";
+}
+
+function parseStaticPolicy(raw: unknown): StaticPolicyView | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const p = raw as Record<string, unknown>;
+  if (p.version !== "rebuild-v1") return undefined;
+  return {
+    indexFiles: Array.isArray(p.indexFiles)
+      ? (p.indexFiles as unknown[]).filter(isText)
+      : [],
+    notFoundFile: typeof p.notFoundFile === "string" ? p.notFoundFile : "",
+    spaFallback: typeof p.spaFallback === "string" ? p.spaFallback : "",
+    directoryListing: p.directoryListing === true,
+    cacheMode: p.cacheMode === "no-store" ? "no-store" : "revalidate",
+  };
+}
+
+function parseHeaderRows(raw: unknown): HeaderRow[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (row): row is Record<string, unknown> =>
+        typeof row === "object" && row !== null,
+    )
+    .map((row) => ({
+      name: isText(row.name) ? row.name : "",
+      value: isText(row.value) ? row.value : "",
+    }));
 }
 
 export function parseWebService(spec: StoredSpec): WebService {
@@ -110,6 +157,8 @@ export function parseWebService(spec: StoredSpec): WebService {
           ? "inherit"
           : "",
     plaintextQuery: plaintext?.query === "drop" ? "drop" : "preserve",
+    staticPolicy: parseStaticPolicy(spec.staticPolicy),
+    responseHeaders: parseHeaderRows(spec.httpResponseHeaders),
     advanced: advancedFields.filter((field) => spec[field] !== undefined),
     spec,
   };
@@ -147,6 +196,19 @@ export interface SiteDraft {
   site: string;
   plaintextMode: "" | "inherit" | "redirect" | "deny";
   plaintextQuery: "preserve" | "drop";
+  /** The static site's policy, as the form holds it while editing. */
+  staticPolicy: StaticPolicyDraft;
+  /** The response header rows, typed as name/value pairs. */
+  responseHeaders: HeaderRow[];
+}
+
+export interface StaticPolicyDraft {
+  on: boolean;
+  indexFiles: string;
+  notFoundFile: string;
+  spaFallback: string;
+  directoryListing: boolean;
+  cacheMode: "revalidate" | "no-store";
 }
 
 export function newSiteDraft(): SiteDraft {
@@ -176,6 +238,15 @@ export function newSiteDraft(): SiteDraft {
     site: "",
     plaintextMode: "",
     plaintextQuery: "preserve",
+    staticPolicy: {
+      on: false,
+      indexFiles: "index.html",
+      notFoundFile: "",
+      spaFallback: "",
+      directoryListing: false,
+      cacheMode: "revalidate",
+    },
+    responseHeaders: [],
   };
 }
 
@@ -217,6 +288,24 @@ export function draftOf(site: WebService): SiteDraft {
     site: site.site,
     plaintextMode: site.plaintextMode,
     plaintextQuery: site.plaintextQuery,
+    staticPolicy: site.staticPolicy
+      ? {
+          on: true,
+          indexFiles: site.staticPolicy.indexFiles.join(", "),
+          notFoundFile: site.staticPolicy.notFoundFile,
+          spaFallback: site.staticPolicy.spaFallback,
+          directoryListing: site.staticPolicy.directoryListing,
+          cacheMode: site.staticPolicy.cacheMode,
+        }
+      : {
+          on: false,
+          indexFiles: "index.html",
+          notFoundFile: "",
+          spaFallback: "",
+          directoryListing: false,
+          cacheMode: "revalidate",
+        },
+    responseHeaders: site.responseHeaders.map((row) => ({ ...row })),
   };
 }
 
@@ -234,9 +323,113 @@ export type Field =
   | "tlsServerName"
   | "wsSeconds"
   | "plaintext"
-  | "form";
+  | "form"
+  | "staticPolicy"
+  | "responseHeaders";
 
 export type DraftProblems = Partial<Record<Field, string>>;
+
+// A static HTML path the instance would accept: no dot segments, no odd
+// characters, and it names an HTML file.
+function staticHTMLPath(value: string): boolean {
+  return (
+    !!value &&
+    !/[%\\:?#\u0000]/u.test(value) &&
+    value.split("/").every((part) => !!part && !part.startsWith(".")) &&
+    /\.html$/.test(value)
+  );
+}
+
+// A header name the instance would accept, or the reason it would not.
+export function headerNameProblem(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower.length < 1 || lower.length > 64 || lower !== name) return true;
+  if (
+    ["x-content-type-options", "x-frame-options", "referrer-policy"].includes(
+      lower,
+    )
+  )
+    return false;
+  if (!lower.startsWith("x-")) return true;
+  const reserved = [
+    "x-happy",
+    "x-forwarded",
+    "x-original",
+    "x-rewrite",
+    "x-real-ip",
+    "x-client-ip",
+    "x-auth",
+    "x-api-key",
+    "x-csrf",
+    "x-xsrf",
+    "x-accel",
+    "x-sendfile",
+    "x-reproxy",
+    "x-xss-protection",
+    "x-cookie",
+    "x-set-cookie",
+    "x-content-length",
+    "x-content-encoding",
+    "x-host",
+    "x-url",
+    "x-redirect",
+  ];
+  if (reserved.some((prefix) => lower.startsWith(prefix))) return true;
+  return lower
+    .slice(2)
+    .split("-")
+    .some((part) => !part || [...part].some((r) => !/[a-z0-9]/.test(r)));
+}
+
+/** What the policy editors would refuse, before the instance ever sees it. */
+export function draftPolicyProblems(draft: SiteDraft): DraftProblems {
+  const found: DraftProblems = {};
+  const staticDraft = draft.staticPolicy;
+  if (draft.kind === "static" && staticDraft.on) {
+    const indexFiles = staticDraft.indexFiles
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean);
+    if (
+      indexFiles.length > 4 ||
+      new Set(indexFiles).size !== indexFiles.length ||
+      indexFiles.some((name) => !staticHTMLPath(name) || name.includes("/"))
+    ) {
+      found.staticPolicy = "static_invalid";
+    }
+    if (staticDraft.notFoundFile.trim() && staticDraft.spaFallback.trim()) {
+      found.staticPolicy = "static_invalid";
+    }
+    for (const name of [
+      staticDraft.notFoundFile.trim(),
+      staticDraft.spaFallback.trim(),
+    ]) {
+      if (name && !staticHTMLPath(name)) found.staticPolicy = "static_invalid";
+    }
+  }
+  const headerRows = draft.responseHeaders.filter((row) => row.name.trim());
+  if (headerRows.length > 8) {
+    found.responseHeaders = "headers_invalid";
+  } else {
+    const seen = new Set<string>();
+    for (const row of headerRows) {
+      const name = row.name.trim();
+      const value = row.value.trim();
+      if (
+        headerNameProblem(name) ||
+        seen.has(name.toLowerCase()) ||
+        value.length > 1024 ||
+        value !== row.value ||
+        [...value].some((r) => r.charCodeAt(0) < 32 || r.charCodeAt(0) > 126)
+      ) {
+        found.responseHeaders = "headers_invalid";
+        break;
+      }
+      seen.add(name.toLowerCase());
+    }
+  }
+  return found;
+}
 
 const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const portOf = (text: string): number | null =>
@@ -319,6 +512,7 @@ export function draftProblems(
   editing?: string,
 ): DraftProblems {
   const found: DraftProblems = {};
+  Object.assign(found, draftPolicyProblems(draft));
   if (!namePattern.test(draft.name)) found.name = "name_invalid";
   else if (draft.name !== editing && taken.includes(draft.name))
     found.name = "name_taken";
@@ -487,6 +681,43 @@ export function payload(
       "tlsRootPEM",
       "tlsServerName",
     );
+  // A static site's own policy, only where a static site keeps one.
+  if (draft.kind === "static" && draft.staticPolicy.on) {
+    const indexFiles = draft.staticPolicy.indexFiles
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean);
+    next.staticPolicy = {
+      version: "rebuild-v1",
+      ...(indexFiles.length ? { indexFiles } : {}),
+      ...(draft.staticPolicy.notFoundFile.trim()
+        ? { notFoundFile: draft.staticPolicy.notFoundFile.trim() }
+        : {}),
+      ...(draft.staticPolicy.spaFallback.trim()
+        ? { spaFallback: draft.staticPolicy.spaFallback.trim() }
+        : {}),
+      ...(draft.staticPolicy.directoryListing
+        ? { directoryListing: true }
+        : {}),
+      cacheMode: draft.staticPolicy.cacheMode,
+    };
+  } else {
+    delete next.staticPolicy;
+    delete spec.staticPolicy;
+  }
+  // The header rows only ride on an http service that answers itself.
+  const headerRows = draft.responseHeaders
+    .map((row) => ({
+      name: row.name.trim(),
+      value: row.value.trim(),
+    }))
+    .filter((row) => row.name);
+  if (!redirect && headerRows.length) {
+    next.httpResponseHeaders = headerRows;
+  } else {
+    delete next.httpResponseHeaders;
+    delete spec.httpResponseHeaders;
+  }
   // Advanced fields the page edited override what the shape stripping left.
   if (advanced) {
     for (const [key, value] of Object.entries(advancedPayload(advanced))) {
@@ -584,6 +815,8 @@ export type ChangeField =
   | "text"
   | "site"
   | "plaintext"
+  | "staticPolicy"
+  | "responseHeaders"
   | "enabled";
 
 export interface SiteChange {
@@ -610,6 +843,20 @@ function shown(site: WebService): Record<ChangeField, string> {
     text: site.action === "text" ? `${site.textStatus} · ${site.textBody}` : "",
     site: site.kind === "static" ? site.site : "",
     plaintext: site.plaintextMode || "",
+    staticPolicy: site.staticPolicy
+      ? [
+          site.staticPolicy.indexFiles.join(", "),
+          site.staticPolicy.notFoundFile,
+          site.staticPolicy.spaFallback,
+          site.staticPolicy.directoryListing ? "listing" : "",
+          site.staticPolicy.cacheMode,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "",
+    responseHeaders: site.responseHeaders
+      .map((row) => `${row.name}: ${row.value}`)
+      .join(" | "),
     enabled: site.enabled ? "on" : "off",
   };
 }
@@ -634,6 +881,8 @@ export function changes(
     "text",
     "site",
     "plaintext",
+    "staticPolicy",
+    "responseHeaders",
     "enabled",
   ];
   const fields = order.filter(
@@ -642,7 +891,10 @@ export function changes(
         !["action", "upstreamTLS", "webSocket", "redirect", "text"].includes(
           field,
         )) &&
-      (after.kind === "static" || field !== "site"),
+      (after.kind === "static" || field !== "site") &&
+      (after.kind === "static" || field !== "staticPolicy") &&
+      (after.kind === "http" || field !== "responseHeaders") &&
+      !(field === "responseHeaders" && after.action === "redirect"),
   );
   return fields
     .filter((field) => {

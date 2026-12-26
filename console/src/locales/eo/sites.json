@@ -191,7 +191,9 @@
       "text_invalid": "La stato estas sur la blanka listo kaj la korpo estas maksimume 8192 bajtoj.",
       "server_name_invalid": "La alflua atestonomo estas maksimume 253 signoj.",
       "ws_invalid": "La sekundoj estas inter 1 kaj 3600.",
-      "prefix_invalid": "La prefikso komenciĝas per / kaj portas nek spacojn, %, ? aŭ #, nek duoblajn strekojn, nek punktsegmentojn."
+      "prefix_invalid": "La prefikso komenciĝas per / kaj portas nek spacojn, %, ? aŭ #, nek duoblajn strekojn, nek punktsegmentojn.",
+      "static_policy_invalid": "La agordo ne akcepteblas: la indeksoj kaj la rutinoj nomu .html-dosierojn sen dosierujoj, kaj nur unu el la du rutinoj metiĝu.",
+      "invalid_response_header_policy": "Ĝis 8 kapoj; la nomoj estas minuskle, kun x- aŭ unu el la tri sekurecaj nomoj, la valoroj preseblaj kaj sen randaj spacoj."
     },
     "change": {
       "name": "Nomo",
@@ -209,7 +211,9 @@
       "plaintext": "Alikodeksa aliro",
       "enabled": "Enŝalti",
       "on": "Jes",
-      "off": "Ne"
+      "off": "Ne",
+      "staticPolicy": "Reteja agordo",
+      "responseHeaders": "Respond-kapoj"
     },
     "review": {
       "createTitle": "Krei {name}?",
@@ -286,6 +290,27 @@
       "authAddUser": "Aldoni uzanton",
       "authRemoveUser": "Forigi",
       "authNote": "Pasvortoj atingas la nodon nur unufoje kaj tie ĉifriĝas; nenio ilin rememoras. Retajpu ilin ĉe la sekva ŝanĝo."
+    },
+    "staticPolicy": {
+      "on": "Doni al ĉi tiu retejo sian propran agordon",
+      "indexFiles": "Indeksoj, laŭ vico",
+      "indexHint": "Per komoj, ĝis 4, .html-dosieroj; la unua trovita serviĝas.",
+      "notFound": "Ne-trovita paĝo",
+      "notFoundHint": ".html-dosiero en la retejo; lasu malplena se ne uzata.",
+      "spa": "SPA-rutino",
+      "spaHint": ".html-dosiero en la retejo; ne kune kun ne-trovita paĝo.",
+      "listing": "Listigi dosierujojn",
+      "cacheMode": "Konservado",
+      "cacheRevalidate": "Revalidigi",
+      "cacheNoStore": "Neniun stokon"
+    },
+    "headers": {
+      "title": "Respond-kapoj",
+      "add": "Aldoni kapon",
+      "remove": "Forigi",
+      "namePlaceholder": "nomo, ekz. x-robots-tag",
+      "valuePlaceholder": "valoro",
+      "hint": "Ĝis 8 linioj; la nomoj, kiujn la nodo permesas, preseblaj valoroj."
     }
   },
   "waf": {

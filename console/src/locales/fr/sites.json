@@ -191,7 +191,9 @@
       "text_invalid": "Le statut est sur la liste blanche et le corps fait 8192 octets au plus.",
       "server_name_invalid": "Le nom du certificat amont fait 253 caractères au plus.",
       "ws_invalid": "Les secondes sont entre 1 et 3600.",
-      "prefix_invalid": "Le préfixe commence par / et ne porte ni espaces, ni %, ? ou #, ni doubles barres, ni segments-points."
+      "prefix_invalid": "Le préfixe commence par / et ne porte ni espaces, ni %, ? ou #, ni doubles barres, ni segments-points.",
+      "static_policy_invalid": "La réglage n'est pas acceptable : les index et les replis nomment des fichiers .html sans dossier, et un seul des deux replis peut être posé.",
+      "invalid_response_header_policy": "8 en-têtes au plus ; les noms sont en minuscules, préfixés x- ou l'un des trois noms de sécurité, les valeurs imprimables et sans espaces aux bouts."
     },
     "change": {
       "name": "Nom",
@@ -209,7 +211,9 @@
       "plaintext": "Accès en clair",
       "enabled": "Activer",
       "on": "Marche",
-      "off": "Arrêt"
+      "off": "Arrêt",
+      "staticPolicy": "Réglage du site",
+      "responseHeaders": "En-têtes de réponse"
     },
     "review": {
       "createTitle": "Créer {name} ?",
@@ -286,6 +290,27 @@
       "authAddUser": "Ajouter un utilisateur",
       "authRemoveUser": "Retirer",
       "authNote": "Les mots de passe parviennent une seule fois à l'instance, qui les hache ; rien ne les relit. Retapez-les à chaque changement."
+    },
+    "staticPolicy": {
+      "on": "Donner à ce site son propre réglage",
+      "indexFiles": "Fichiers d'index, dans l'ordre",
+      "indexHint": "Séparés par des virgules, 4 au plus, fichiers .html ; le premier trouvé est servi.",
+      "notFound": "Page introuvable",
+      "notFoundHint": "Un fichier .html du site ; laissez vide si inutilisé.",
+      "spa": "Repli SPA",
+      "spaHint": "Un fichier .html du site ; pas en même temps qu'une page introuvable.",
+      "listing": "Lister les dossiers",
+      "cacheMode": "Cache",
+      "cacheRevalidate": "Revalider",
+      "cacheNoStore": "Ne pas stocker"
+    },
+    "headers": {
+      "title": "En-têtes de réponse",
+      "add": "Ajouter un en-tête",
+      "remove": "Retirer",
+      "namePlaceholder": "nom, ex. x-robots-tag",
+      "valuePlaceholder": "valeur",
+      "hint": "8 lignes au plus ; les noms que l'instance permet, des valeurs imprimables."
     }
   },
   "waf": {

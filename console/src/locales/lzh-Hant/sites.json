@@ -191,7 +191,9 @@
       "text_invalid": "碼當在白名之內，文至長八千一百九十二字節。",
       "server_name_invalid": "上游證名至長二百五十三字。",
       "ws_invalid": "秒當在一至三千六百之間。",
-      "prefix_invalid": "徑綴當以 / 起，無空格、%、?、#，無連斜與點段。"
+      "prefix_invalid": "徑綴當以 / 起，無空格、%、?、#，無連斜與點段。",
+      "static_policy_invalid": "此制不可受：索引與回退皆為 .html 之名，毋夾目錄，二回退惟設其一。",
+      "invalid_response_header_policy": "至多八條；名皆小寫、x- 之首或三安全名之一，值皆可印且無漫白。"
     },
     "change": {
       "name": "名",
@@ -209,7 +211,9 @@
       "plaintext": "明文",
       "enabled": "啟",
       "on": "啟",
-      "off": "止"
+      "off": "止",
+      "staticPolicy": "站之制",
+      "responseHeaders": "答頭"
     },
     "review": {
       "createTitle": "新立 {name} 乎？",
@@ -286,6 +290,27 @@
       "authAddUser": "增一人",
       "authRemoveUser": "去之",
       "authNote": "密一付於实例，实例藏之，不可復讀；再改則再書。"
+    },
+    "staticPolicy": {
+      "on": "為此站別設其制",
+      "indexFiles": "索引之卷（以序）",
+      "indexHint": "以逗點隔，至多四，皆 .html；中者先得先復。",
+      "notFound": "無所獲之頁",
+      "notFoundHint": "站內 .html 之卷；不用則虛之。",
+      "spa": "SPA 之代",
+      "spaHint": "站內 .html 之卷；與前頁不可並設。",
+      "listing": "陳其目錄",
+      "cacheMode": "所藏",
+      "cacheRevalidate": "商而復用",
+      "cacheNoStore": "勿藏"
+    },
+    "headers": {
+      "title": "答頭",
+      "add": "增一條",
+      "remove": "去之",
+      "namePlaceholder": "名，如 x-robots-tag",
+      "valuePlaceholder": "值",
+      "hint": "至多八行；名須实例所許，值皆可印。"
     }
   },
   "waf": {

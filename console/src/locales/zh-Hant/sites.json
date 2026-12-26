@@ -191,7 +191,9 @@
       "text_invalid": "狀態碼須在白名單內，內容最長 8192 位元組。",
       "server_name_invalid": "上游憑證名最長 253 個字元。",
       "ws_invalid": "秒數須在 1–3600 之間。",
-      "prefix_invalid": "路徑前綴須以 / 開頭，不含空格、%、?、#，不帶連續斜線與點段。"
+      "prefix_invalid": "路徑前綴須以 / 開頭，不含空格、%、?、#，不帶連續斜線與點段。",
+      "static_policy_invalid": "策略不可接受：索引與回退須為不帶目錄的 .html 檔名，且兩種回退只能設其一。",
+      "invalid_response_header_policy": "最多 8 條；名稱須為小寫、x- 前綴或三個安全名之一，值須為可列印且去空白。"
     },
     "change": {
       "name": "名稱",
@@ -209,7 +211,9 @@
       "plaintext": "明文存取",
       "enabled": "啟用",
       "on": "開",
-      "off": "關"
+      "off": "關",
+      "staticPolicy": "站點策略",
+      "responseHeaders": "回應頭"
     },
     "review": {
       "createTitle": "新增 {name}？",
@@ -286,6 +290,27 @@
       "authAddUser": "新增使用者",
       "authRemoveUser": "移除",
       "authNote": "密碼只交給實例一次，由其加密保存，此後不可讀取；下次修改需重新填寫。"
+    },
+    "staticPolicy": {
+      "on": "為該站點單獨設定策略",
+      "indexFiles": "索引檔案（按序）",
+      "indexHint": "逗號分隔，最多 4 個，.html 檔案；命中第一個即回傳。",
+      "notFound": "找不到頁",
+      "notFoundHint": "站點內的 .html 檔案；不用請留空。",
+      "spa": "SPA 回退",
+      "spaHint": "站點內的 .html 檔案；與找不到頁不可同時設定。",
+      "listing": "列出目錄",
+      "cacheMode": "快取",
+      "cacheRevalidate": "協商複用",
+      "cacheNoStore": "不快取"
+    },
+    "headers": {
+      "title": "回應頭",
+      "add": "新增一條",
+      "remove": "移除",
+      "namePlaceholder": "名稱，如 x-robots-tag",
+      "valuePlaceholder": "值",
+      "hint": "最多 8 行；名稱須實例允許，值為可列印字元。"
     }
   },
   "waf": {
