@@ -528,6 +528,7 @@ async function stageReceiver(): Promise<void> {
   try {
     const reply = await manageManagedTLS("managed-receiver", {
       action: "preview",
+      revision: receiver.value?.revision ?? 0,
       endpoint: draft.endpoint.trim(),
       label: draft.label.trim(),
       senderCA: draft.ca,

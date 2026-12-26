@@ -362,6 +362,7 @@ export function tlsProblem(error: unknown): string {
       return "sites.tls.error.file_source";
     case "recovery_required":
       return "services.error.unavailable";
+    case "confirmation_required":
     case "config_conflict":
     case "frontend_tls_revision_conflict":
       return "services.error.plan_expired";
