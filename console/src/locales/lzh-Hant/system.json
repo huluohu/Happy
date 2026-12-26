@@ -105,7 +105,10 @@
     "operation": {
       "add": "增",
       "edit": "纂",
-      "delete": "去"
+      "delete": "去",
+      "import": "增",
+      "update": "纂",
+      "restore": "復之"
     },
     "reviewTitle": "改圖庫乎？",
     "reviewBody": "認後依收據而行。",
@@ -115,11 +118,14 @@
       "not_found": "圖不在庫。",
       "duplicate": "同名之圖既有。",
       "unavailable": "圖庫暫不可得。",
-      "name": "書其名。"
+      "name": "書其名。",
+      "file": "請先擇一圖。"
     },
     "result": {
       "applied": "已行。"
-    }
+    },
+    "trashTitle": "既去之圖",
+    "restore": "復之"
   },
   "passkey": {
     "title": "Passkey",

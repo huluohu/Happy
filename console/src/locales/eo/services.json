@@ -6,7 +6,10 @@
     "after": "Ŝanĝi al",
     "unchanged": "Nenio ŝanĝiĝas.",
     "apply": "Apliki",
-    "cancel": "Nuligi"
+    "cancel": "Nuligi",
+    "enableTitle": "Ŝalti {name}?",
+    "disableTitle": "Malŝalti {name}?",
+    "body": "Post konfirmo ĝi efikiĝas per kvito."
   },
   "error": {
     "invalid_input": "Kampo ne estas akceptebla. Kontrolu ĝin kaj reprovu.",
@@ -45,6 +48,117 @@
     "network_invalid": "La politiko de la privata reto ne validas.",
     "network_management_policy_required": "Ĉi tiu deplojo havas mastruman reton; la privata reta regulo ne agordeblas tiel.",
     "network_management_network_reserved": "La aŭskulta adreso aŭ fonta reto kovras la mastruman reton.",
-    "network_management_port_reserved": "La aŭskulta aŭ cela porto konfliktas kun la mastruma enirejo."
+    "network_management_port_reserved": "La aŭskulta aŭ cela porto konfliktas kun la mastruma enirejo.",
+    "bulk_unavailable": "Haltigi en amaso ne disponeblas ĉi tiu nodo.",
+    "confirmation": "La veto bezonas sian konfirmon.",
+    "bulk_mismatch": "La agordo ŝanĝiĝis post la revizio. Petu denove.",
+    "export_kind": "Kelkaj el la servoj ne elporteblas.",
+    "export_limit": "Elektu maksimume 128 servojn."
+  },
+  "page": {
+    "title": "Ĉiuj servoj",
+    "description": "Ĉio, kion la nodo servas, kia ajn ĝia speco. La specpaĝo prizorgas la redaktadon; de ĉi vi haltigas plurajn samtempe aŭ portas la agordon kun vi.",
+    "search": "Trovi servon laŭ nomo",
+    "kind": "Speco",
+    "state": "Stato",
+    "selectAll": "Elekti ĉiujn haltigeblajn",
+    "selectedCount": "{n} elektitaj",
+    "select": "Elekti {name}",
+    "bulk": "Haltigi servojn",
+    "export": "Elporti agordon",
+    "view": "Vidi",
+    "noMatch": "Nenio kongruas.",
+    "empty": "Ankoraŭ neniuj servoj."
+  },
+  "state": {
+    "running": "Laboranta",
+    "disabled": "Malŝaltita",
+    "failed": "Malsukcesis",
+    "changing": "Ŝanĝiĝanta",
+    "idle": "Ne laboranta",
+    "on": "Ŝaltita",
+    "off": "Malŝaltita"
+  },
+  "kind": {
+    "tcp": "Pordotransigo",
+    "udp": "UDP-transigo",
+    "http": "Retoservo",
+    "static": "Statika retejo",
+    "certificate": "Atesto",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "Veki per reto",
+    "grpc": "gRPC-a peranto",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "Reta terminalo",
+    "waf": "WAF",
+    "ipdb": "IP-datumbazo",
+    "schedule": "Planitaj taskoj",
+    "mcp": "MCP",
+    "files": "Dosieroj",
+    "storage": "Konservejo",
+    "frp": "FRP",
+    "cloudflared": "Cloudflare-tunelo",
+    "other": "Servo"
+  },
+  "filter": {
+    "all": "Ĉiuj",
+    "on": "Ŝaltitaj",
+    "off": "Malŝaltitaj"
+  },
+  "column": {
+    "name": "Nomo",
+    "route": "Aŭskultas → celo",
+    "state": "Stato",
+    "actions": "Agoj"
+  },
+  "result": {
+    "applied": "Efektigita."
+  },
+  "bulk": {
+    "title": "Haltigi servojn",
+    "lead": "{n} servoj haltos, unu post la alia. Tio ne fareblas reen.",
+    "semantics": "La servoj haltas laŭ vico; ĉe malsukceso la restantoj restas — la haltigitaj ne ree startas.",
+    "restart": "Nenio restartas poste; ree ŝalti servon estas aparta paŝo.",
+    "capacity": "Antaŭ la komenco la nodo kontrolas sian kapablon por ĉiu servo.",
+    "until": "Ĉi tiu revizio validas ĝis {until}.",
+    "confirm": "Haltigi {n}",
+    "cancelRequested": "Haltigo de la vetsko estis petita; ĝi finiĝas post la servo nun haltigata.",
+    "stopRun": "Haltigi la veton",
+    "batch": {
+      "prepared": "Preta",
+      "running": "Laboranta",
+      "completed": "Finita",
+      "cancelled": "Nuligita",
+      "expired": "Eksvalidiĝinta",
+      "halted": "Haltigita",
+      "unknown": "Nekonata rezulto"
+    },
+    "item": {
+      "pending": "Atendas",
+      "running": "Haltiĝanta",
+      "succeeded": "Haltigita",
+      "failed": "Malsukcesis",
+      "not_attempted": "Ne provita",
+      "unknown": "Nekonata"
+    },
+    "receipt": {
+      "seen": "konfirmita per kvito",
+      "unresolved": "ne klarigita"
+    }
+  },
+  "export": {
+    "title": "Elporti servan agordon",
+    "body": "La nodo skribas la agordon kiel ĝi ĝin tenas nun — unu JSON-dosieron, kiun la foliumilo konservas.",
+    "scope": " amplekso",
+    "all": "Ĉiuj servoj",
+    "selected": "La elektitaj servoj ({n})",
+    "count": "{n} servoj eniros la dosieron.",
+    "run": "Elporti",
+    "done": "Konservis {filename}."
   }
 }

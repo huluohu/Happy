@@ -71,7 +71,8 @@
       "confirm": "Les deux mots de passe ne correspondent pas.",
       "same": "Le nouveau mot de passe est identique à l’actuel.",
       "your": "Mot de passe actuel"
-    }
+    },
+    "sessionsLink": "Vos sessions actives"
   },
   "sessions": {
     "title": "Sessions",

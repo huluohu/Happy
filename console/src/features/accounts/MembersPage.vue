@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import {
   accountProblem,
+  cancelAccount,
   executeAccount,
   fetchAccounts,
   previewAccount,
@@ -159,9 +160,14 @@ async function applyAccess(): Promise<void> {
       disabled: form.disable,
       currentPassword: form.yourPassword,
     });
-    await executeAccount("access", plan);
-    await refresh();
-    confirmState.value = null;
+    try {
+      await executeAccount("access", plan);
+      await refresh();
+      confirmState.value = null;
+    } catch (e) {
+      await cancelAccount("access", plan.id).catch(() => undefined);
+      throw e;
+    }
   } catch (e) {
     confirmProblem.value = t(accountProblem(e));
   } finally {
@@ -200,9 +206,14 @@ async function submitReset(): Promise<void> {
       newPassword: form.newPassword,
       confirmPassword: form.confirm,
     });
-    await executeAccount("credential", plan);
-    await refresh();
-    resetState.value = null;
+    try {
+      await executeAccount("credential", plan);
+      await refresh();
+      resetState.value = null;
+    } catch (e) {
+      await cancelAccount("credential", plan.id).catch(() => undefined);
+      throw e;
+    }
   } catch (e) {
     resetProblem.value = t(accountProblem(e));
   } finally {

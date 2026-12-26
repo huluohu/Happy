@@ -41,7 +41,8 @@
     "history": "作业与审计",
     "ipdb": "IP 地址库",
     "icons": "图标库",
-    "tls": "HTTPS 管理"
+    "tls": "HTTPS 管理",
+    "services": "全部服务"
   },
   "notFound": {
     "title": "找不到这个页面",

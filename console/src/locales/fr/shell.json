@@ -41,7 +41,8 @@
     "history": "Tâches et audit",
     "ipdb": "Bases IP",
     "icons": "Bibliothèque d’icônes",
-    "tls": "Gestion HTTPS"
+    "tls": "Gestion HTTPS",
+    "services": "Tous les services"
   },
   "notFound": {
     "title": "Page introuvable",

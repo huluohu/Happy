@@ -71,7 +71,8 @@
       "confirm": "两次输入的口令不一致。",
       "same": "新口令与当前口令相同。",
       "your": "当前口令"
-    }
+    },
+    "sessionsLink": "你的活动会话"
   },
   "sessions": {
     "title": "会话",

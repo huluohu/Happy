@@ -6,7 +6,10 @@
     "after": "將改為",
     "unchanged": "無所改。",
     "apply": "施之",
-    "cancel": "作罷"
+    "cancel": "作罷",
+    "enableTitle": "啟 {name} 乎？",
+    "disableTitle": "停 {name} 乎？",
+    "body": "既諾，憑執而生。"
   },
   "error": {
     "invalid_input": "有項未合於法，請察而復試。",
@@ -45,6 +48,117 @@
     "network_invalid": "業務網路之策不合於法。",
     "network_management_policy_required": "部署既掌管理之網，業務網路之規不得如此。",
     "network_management_network_reserved": "聽址或來源網段，與管理之網相疊。",
-    "network_management_port_reserved": "聽埠或標埠，與管理之門相衝。"
+    "network_management_port_reserved": "聽埠或標埠，與管理之門相衝。",
+    "bulk_unavailable": "此例不容眾停。",
+    "confirmation": "行前必諾。",
+    "bulk_mismatch": "審後制變，請再審。",
+    "export_kind": "中有役不可書。",
+    "export_limit": "一取至多百二十八役。"
+  },
+  "page": {
+    "title": "諸役盡列",
+    "description": "實例所掌之役，不分其類。編纂在各頁；此處可眾停，可攜其制而行。",
+    "search": "以名尋役",
+    "kind": "類",
+    "state": "態",
+    "selectAll": "盡選可停者",
+    "selectedCount": "已擇 {n}",
+    "select": "擇 {name}",
+    "bulk": "眾停",
+    "export": "攜制而出",
+    "view": "觀之",
+    "noMatch": "無所合。",
+    "empty": "尚無役。"
+  },
+  "state": {
+    "running": "行中",
+    "disabled": "已停",
+    "failed": "敗",
+    "changing": "易中",
+    "idle": "未行",
+    "on": "啟",
+    "off": "停"
+  },
+  "kind": {
+    "tcp": "埠之轉",
+    "udp": "UDP 之轉",
+    "http": "網役",
+    "static": "靜站",
+    "certificate": "券",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "喚機",
+    "grpc": "gRPC 之代",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "網端",
+    "waf": "WAF",
+    "ipdb": "址庫",
+    "schedule": "時務",
+    "mcp": "MCP",
+    "files": "文卷",
+    "storage": "儲",
+    "frp": "FRP",
+    "cloudflared": "CF 之隧",
+    "other": "役"
+  },
+  "filter": {
+    "all": "凡",
+    "on": "已啟",
+    "off": "已停"
+  },
+  "column": {
+    "name": "名",
+    "route": "聽 → 的",
+    "state": "態",
+    "actions": "事"
+  },
+  "result": {
+    "applied": "已行。"
+  },
+  "bulk": {
+    "title": "眾停諸役",
+    "lead": "役 {n} 將序停。事不可復。",
+    "semantics": "役以序停；一敗，餘者如故——已停者不復自起。",
+    "restart": "畢無自起；復啟別為一事。",
+    "capacity": "未行，先逐役量其力。",
+    "until": "此審至 {until} 而止。",
+    "confirm": "停 {n}",
+    "cancelRequested": "已請止；方停者畢則止。",
+    "stopRun": "止其行",
+    "batch": {
+      "prepared": "待行",
+      "running": "行中",
+      "completed": "已畢",
+      "cancelled": "已罷",
+      "expired": "已逾期",
+      "halted": "已止",
+      "unknown": "果未明"
+    },
+    "item": {
+      "pending": "待",
+      "running": "停中",
+      "succeeded": "已停",
+      "failed": "敗",
+      "not_attempted": "未試",
+      "unknown": "未明"
+    },
+    "receipt": {
+      "seen": "有執可憑",
+      "unresolved": "果未憑"
+    }
+  },
+  "export": {
+    "title": "攜役制而出",
+    "body": "實例書今所制為一 JSON 卷，覽器存之。",
+    "scope": "所取",
+    "all": "凡役",
+    "selected": "所擇之役（{n}）",
+    "count": "入卷者 {n} 役。",
+    "run": "書之",
+    "done": "已存 {filename}。"
   }
 }

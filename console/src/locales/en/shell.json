@@ -41,7 +41,8 @@
     "history": "Jobs & audit",
     "ipdb": "IP databases",
     "icons": "Icon library",
-    "tls": "HTTPS management"
+    "tls": "HTTPS management",
+    "services": "All services"
   },
   "notFound": {
     "title": "Page not found",

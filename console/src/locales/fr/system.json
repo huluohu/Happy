@@ -105,7 +105,10 @@
     "operation": {
       "add": "Ajouter",
       "edit": "Modifier",
-      "delete": "Retirer"
+      "delete": "Retirer",
+      "import": "Ajouter",
+      "update": "Modifier",
+      "restore": "Restaurer"
     },
     "reviewTitle": "Modifier la bibliothèque ?",
     "reviewBody": "Confirmé, cela prend effet par reçu.",
@@ -115,11 +118,14 @@
       "not_found": "L'icône n'est pas dans la bibliothèque.",
       "duplicate": "Une icône de ce nom existe.",
       "unavailable": "La bibliothèque d'icônes est indisponible.",
-      "name": "Nommez d'abord l'icône."
+      "name": "Nommez d'abord l'icône.",
+      "file": "Choisissez d'abord un fichier image."
     },
     "result": {
       "applied": "Appliqué."
-    }
+    },
+    "trashTitle": "Supprimées",
+    "restore": "Restaurer"
   },
   "passkey": {
     "title": "Passkeys",

@@ -6,7 +6,10 @@
     "after": "Remplacer par",
     "unchanged": "Rien ne change.",
     "apply": "Appliquer",
-    "cancel": "Annuler"
+    "cancel": "Annuler",
+    "enableTitle": "Activer {name} ?",
+    "disableTitle": "Désactiver {name} ?",
+    "body": "Une fois confirmé, cela prend effet par reçu."
   },
   "error": {
     "invalid_input": "Un champ n’est pas acceptable. Vérifiez-le et réessayez.",
@@ -45,6 +48,117 @@
     "network_invalid": "La politique de réseau privé n'est pas valide.",
     "network_management_policy_required": "Ce déploiement a un réseau de gestion : la règle de réseau privé ne peut pas être configurée ainsi.",
     "network_management_network_reserved": "L'adresse d'écoute ou un réseau source chevauche le réseau de gestion.",
-    "network_management_port_reserved": "Le port d'écoute ou de cible entre en conflit avec l'entrée de gestion."
+    "network_management_port_reserved": "Le port d'écoute ou de cible entre en conflit avec l'entrée de gestion.",
+    "bulk_unavailable": "L'arrêt par lots n'est pas disponible sur cette instance.",
+    "confirmation": "Le run exige sa confirmation.",
+    "bulk_mismatch": "La configuration a changé depuis la revue. Demandez à nouveau.",
+    "export_kind": "Certains services ne peuvent être exportés.",
+    "export_limit": "Choisissez 128 services au plus."
+  },
+  "page": {
+    "title": "Tous les services",
+    "description": "Tout ce que l'instance sert, quel qu'en soit le genre. La page du genre possède l'édition ; d'ici, arrêtez-en plusieurs d'un coup ou emportez la configuration.",
+    "search": "Trouver un service par son nom",
+    "kind": "Genre",
+    "state": "État",
+    "selectAll": "Tout sélectionner d'arrêtable",
+    "selectedCount": "{n} sélectionnés",
+    "select": "Sélectionner {name}",
+    "bulk": "Arrêter des services",
+    "export": "Exporter la config",
+    "view": "Voir",
+    "noMatch": "Rien ne correspond.",
+    "empty": "Aucun service pour l'instant."
+  },
+  "state": {
+    "running": "En marche",
+    "disabled": "Désactivé",
+    "failed": "En échec",
+    "changing": "En changement",
+    "idle": "À l'arrêt",
+    "on": "Activé",
+    "off": "Désactivé"
+  },
+  "kind": {
+    "tcp": "Redirection de ports",
+    "udp": "Redirection UDP",
+    "http": "Service web",
+    "static": "Site statique",
+    "certificate": "Certificat",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "Réveil réseau",
+    "grpc": "Proxy gRPC",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "Terminal web",
+    "waf": "WAF",
+    "ipdb": "Base IP",
+    "schedule": "Tâches planifiées",
+    "mcp": "MCP",
+    "files": "Fichiers",
+    "storage": "Stockage",
+    "frp": "FRP",
+    "cloudflared": "Tunnel Cloudflare",
+    "other": "Service"
+  },
+  "filter": {
+    "all": "Tous",
+    "on": "Activés",
+    "off": "Désactivés"
+  },
+  "column": {
+    "name": "Nom",
+    "route": "Écoute → cible",
+    "state": "État",
+    "actions": "Actions"
+  },
+  "result": {
+    "applied": "Appliqué."
+  },
+  "bulk": {
+    "title": "Arrêter des services",
+    "lead": "{n} services s'arrêtent, l'un après l'autre. Cela ne se défait pas.",
+    "semantics": "Les services s'arrêtent dans l'ordre ; en cas d'échec, les autres restent en l'état — ceux déjà arrêtés le restent.",
+    "restart": "Rien ne redémarre ensuite ; remettre un service en route est une autre étape.",
+    "capacity": "Avant de commencer, l'instance vérifie sa capacité pour chaque service.",
+    "until": "Cette revue est valable jusqu'à {until}.",
+    "confirm": "Arrêter {n}",
+    "cancelRequested": "Un arrêt du run a été demandé ; il finit après le service en cours.",
+    "stopRun": "Arrêter le run",
+    "batch": {
+      "prepared": "Prêt",
+      "running": "En cours",
+      "completed": "Terminé",
+      "cancelled": "Annulé",
+      "expired": "Expiré",
+      "halted": "Interrompu",
+      "unknown": "Résultat inconnu"
+    },
+    "item": {
+      "pending": "En attente",
+      "running": "En arrêt",
+      "succeeded": "Arrêté",
+      "failed": "En échec",
+      "not_attempted": "Non tenté",
+      "unknown": "Inconnu"
+    },
+    "receipt": {
+      "seen": "confirmé par reçu",
+      "unresolved": "non élucidé"
+    }
+  },
+  "export": {
+    "title": "Exporter la configuration des services",
+    "body": "L'instance écrit la configuration telle qu'elle la détient — un fichier JSON que le navigateur enregistre.",
+    "scope": "Portée",
+    "all": "Tous les services",
+    "selected": "Les services sélectionnés ({n})",
+    "count": "{n} services entreront dans le fichier.",
+    "run": "Exporter",
+    "done": "{filename} enregistré."
   }
 }

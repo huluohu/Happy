@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import {
   accountProblem,
+  cancelAccount,
   executeAccount,
   fetchOwnProfile,
   previewAccount,
@@ -61,9 +62,15 @@ async function submitName(): Promise<void> {
       displayName,
       currentPassword: nameForm.currentPassword,
     });
-    await executeAccount("profile", plan);
+    try {
+      await executeAccount("profile", plan);
+    } catch (e) {
+      await cancelAccount("profile", plan.id).catch(() => undefined);
+      throw e;
+    }
     await queryClient.invalidateQueries({ queryKey: ["own-profile"] });
     await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    await session.refresh();
     Object.assign(nameForm, { displayName: "", currentPassword: "" });
     nameDone.value = true;
   } catch (e) {
@@ -92,7 +99,12 @@ async function submitPassword(): Promise<void> {
       newPassword: passwordForm.newPassword,
       confirmPassword: passwordForm.confirm,
     });
-    await executeAccount("credential", plan);
+    try {
+      await executeAccount("credential", plan);
+    } catch (e) {
+      await cancelAccount("credential", plan.id).catch(() => undefined);
+      throw e;
+    }
     await session.refresh();
     Object.assign(passwordForm, {
       currentPassword: "",
@@ -219,6 +231,22 @@ async function submitPassword(): Promise<void> {
           }}</AppButton>
         </div>
       </form>
+      <p class="border-t border-hair px-5 py-3 text-[13px]">
+        <RouterLink class="link" :to="{ name: 'own-sessions' }">{{
+          t("accounts.profile.sessionsLink")
+        }}</RouterLink>
+      </p>
     </AppCard>
   </template>
 </template>
+
+<style scoped>
+.link {
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: none;
+}
+.link:hover {
+  text-decoration: underline;
+}
+</style>

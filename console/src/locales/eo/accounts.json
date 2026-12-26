@@ -71,7 +71,8 @@
       "confirm": "La du pasvortoj ne kongruas.",
       "same": "La nova pasvorto estas la sama kiel la nuna.",
       "your": "Nuna pasvorto"
-    }
+    },
+    "sessionsLink": "Viaj aktivaj seancoj"
   },
   "sessions": {
     "title": "Sesioj",

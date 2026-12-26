@@ -6,7 +6,10 @@
     "after": "改为",
     "unchanged": "没有改动。",
     "apply": "应用",
-    "cancel": "取消"
+    "cancel": "取消",
+    "enableTitle": "启用 {name}？",
+    "disableTitle": "停用 {name}？",
+    "body": "确认后凭回执生效。"
   },
   "error": {
     "invalid_input": "有字段不符合要求，请检查后重试。",
@@ -45,6 +48,117 @@
     "network_invalid": "业务网络策略不合法。",
     "network_management_policy_required": "此部署划定了管理网络，业务网络规则不能这样配置。",
     "network_management_network_reserved": "监听地址或来源网段与管理网络重叠。",
-    "network_management_port_reserved": "监听或目标端口与管理入口冲突。"
+    "network_management_port_reserved": "监听或目标端口与管理入口冲突。",
+    "bulk_unavailable": "此实例不支持批量停止。",
+    "confirmation": "执行需要先经确认。",
+    "bulk_mismatch": "配置在审查后发生了变化，请重新审查。",
+    "export_kind": "其中有些服务无法导出。",
+    "export_limit": "一次最多选择 128 个服务。"
+  },
+  "page": {
+    "title": "全部服务",
+    "description": "本实例对外的一切，不分种类。各页负责自己的编辑；这里一次停多个，或把配置带走。",
+    "search": "按名称查找服务",
+    "kind": "种类",
+    "state": "状态",
+    "selectAll": "选中所有可停服务",
+    "selectedCount": "已选 {n} 个",
+    "select": "选择 {name}",
+    "bulk": "批量停止",
+    "export": "导出配置",
+    "view": "查看",
+    "noMatch": "没有匹配的服务。",
+    "empty": "还没有服务。"
+  },
+  "state": {
+    "running": "运行中",
+    "disabled": "已停用",
+    "failed": "失败",
+    "changing": "变更中",
+    "idle": "未运行",
+    "on": "启用",
+    "off": "停用"
+  },
+  "kind": {
+    "tcp": "端口转发",
+    "udp": "UDP 转发",
+    "http": "Web 服务",
+    "static": "静态站点",
+    "certificate": "证书",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "网络唤醒",
+    "grpc": "gRPC 代理",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "网页终端",
+    "waf": "WAF",
+    "ipdb": "IP 数据库",
+    "schedule": "计划任务",
+    "mcp": "MCP",
+    "files": "文件",
+    "storage": "存储",
+    "frp": "FRP",
+    "cloudflared": "Cloudflare 隧道",
+    "other": "服务"
+  },
+  "filter": {
+    "all": "全部",
+    "on": "已启用",
+    "off": "已停用"
+  },
+  "column": {
+    "name": "名称",
+    "route": "监听 → 目标",
+    "state": "状态",
+    "actions": "操作"
+  },
+  "result": {
+    "applied": "已生效。"
+  },
+  "bulk": {
+    "title": "批量停止服务",
+    "lead": "{n} 个服务将依次停止。此操作不可回滚。",
+    "semantics": "服务按顺序停止；某一项失败时，其余保持原状——已停的不会恢复。",
+    "restart": "完成后不会自动重启；重新启用是另一步操作。",
+    "capacity": "开始前实例会逐项检查自身容量。",
+    "until": "本次审查有效期至 {until}。",
+    "confirm": "停止 {n} 个",
+    "cancelRequested": "已请求中止；正在停的服务结束后即停。",
+    "stopRun": "中止执行",
+    "batch": {
+      "prepared": "待执行",
+      "running": "执行中",
+      "completed": "已完成",
+      "cancelled": "已取消",
+      "expired": "已过期",
+      "halted": "已中止",
+      "unknown": "结果未知"
+    },
+    "item": {
+      "pending": "等待",
+      "running": "停止中",
+      "succeeded": "已停止",
+      "failed": "失败",
+      "not_attempted": "未尝试",
+      "unknown": "未知"
+    },
+    "receipt": {
+      "seen": "有回执确认",
+      "unresolved": "结果未确认"
+    }
+  },
+  "export": {
+    "title": "导出服务配置",
+    "body": "实例把当前持有的配置写成一个 JSON 文件，由浏览器保存。",
+    "scope": "范围",
+    "all": "全部服务",
+    "selected": "选中的服务（{n}）",
+    "count": "将有 {n} 个服务写入文件。",
+    "run": "导出",
+    "done": "已保存 {filename}。"
   }
 }

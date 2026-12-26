@@ -105,7 +105,10 @@
     "operation": {
       "add": "新增",
       "edit": "編輯",
-      "delete": "移除"
+      "delete": "移除",
+      "import": "新增",
+      "update": "修改",
+      "restore": "還原"
     },
     "reviewTitle": "改動圖示庫？",
     "reviewBody": "確認後按收據生效。",
@@ -115,11 +118,14 @@
       "not_found": "圖示不在庫裡。",
       "duplicate": "同名圖示已存在。",
       "unavailable": "圖示庫暫不可用。",
-      "name": "請填寫名稱。"
+      "name": "請填寫名稱。",
+      "file": "請先選擇圖片檔案。"
     },
     "result": {
       "applied": "已應用。"
-    }
+    },
+    "trashTitle": "已移除",
+    "restore": "還原"
   },
   "passkey": {
     "title": "Passkey",

@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, executionKey, request } from "../../../app/api";
 
 /**
  * The icon library: named images the services' favicons come from. Items are
@@ -58,12 +58,25 @@ export interface IconPlan {
   version: number;
 }
 
+/** The verbs the instance reads: bring in, revise, remove, bring back. */
+export type IconOperation = "import" | "update" | "delete" | "restore";
+
 export interface IconDraft {
-  operation: "add" | "edit" | "delete";
+  operation: IconOperation;
   id?: string;
   name?: string;
   tags?: string[];
   data?: ArrayBuffer;
+}
+
+// The envelope carries the bytes as base64, built in chunks so a whole
+// image never becomes one giant string append.
+function encodeData(data: ArrayBuffer): string {
+  const bytes = new Uint8Array(data);
+  const parts: string[] = [];
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    parts.push(String.fromCharCode(...bytes.subarray(at, at + 0x8000)));
+  return btoa(parts.join(""));
 }
 
 /** Asks what one icon change would do. */
@@ -78,7 +91,7 @@ export function previewIcon(
   if (draft.id) body.id = draft.id;
   if (draft.name !== undefined) body.name = draft.name;
   if (draft.tags) body.tags = draft.tags;
-  if (draft.data) body.data = new Uint8Array(draft.data);
+  if (draft.data) body.data = encodeData(draft.data);
   return request<unknown>("/api/icons/preview", {
     method: "POST",
     body,
@@ -92,11 +105,7 @@ export function previewIcon(
 export function executeIcon(planId: string): Promise<unknown> {
   return request<unknown>("/api/icons/execute", {
     method: "POST",
-    body: {
-      planId,
-      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
-      confirm: true,
-    },
+    body: { planId, key: executionKey(), confirm: true },
   });
 }
 

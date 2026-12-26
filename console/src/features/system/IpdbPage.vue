@@ -11,6 +11,7 @@ import AppInput from "../../components/ui/AppInput.vue";
 import AppStatus from "../../components/ui/AppStatus.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
+import { useQueryClient } from "@tanstack/vue-query";
 import { useServices } from "../services/useServices";
 import {
   cancelIPDatabase,
@@ -22,6 +23,7 @@ import {
 } from "./ipdb/model";
 
 const { t } = useI18n();
+const queryClient = useQueryClient();
 const { data: services } = useServices();
 const writable = computed(
   () => !!services.value?.canWrite && !services.value.writeBlocked,
@@ -150,6 +152,8 @@ async function applyReview(): Promise<void> {
     await executeIPDatabase(current.planId);
     review.value = null;
     notice.value = { tone: "notice", text: t("system.ipdb.result.applied") };
+    // The upload replaces a service; every reader of the services view redraws.
+    await queryClient.invalidateQueries({ queryKey: ["services"] });
   } catch (e) {
     reviewProblem.value = t(ipdbProblem(e));
   } finally {

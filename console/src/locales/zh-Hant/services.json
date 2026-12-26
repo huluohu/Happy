@@ -6,7 +6,10 @@
     "after": "改為",
     "unchanged": "沒有變更。",
     "apply": "套用",
-    "cancel": "取消"
+    "cancel": "取消",
+    "enableTitle": "啟用 {name}？",
+    "disableTitle": "停用 {name}？",
+    "body": "確認後憑回執生效。"
   },
   "error": {
     "invalid_input": "有欄位不符合要求，請檢查後重試。",
@@ -45,6 +48,117 @@
     "network_invalid": "業務網路之策不合法。",
     "network_management_policy_required": "此部署劃定了管理網路，業務網路規則不能如此配置。",
     "network_management_network_reserved": "聽址或來源網段與管理網路重疊。",
-    "network_management_port_reserved": "聽埠或標埠與管理之門相衝。"
+    "network_management_port_reserved": "聽埠或標埠與管理之門相衝。",
+    "bulk_unavailable": "此實例不支援批次停止。",
+    "confirmation": "執行需先經確認。",
+    "bulk_mismatch": "設定在審查後發生了變化，請重新審查。",
+    "export_kind": "其中有些服務無法匯出。",
+    "export_limit": "一次最多選取 128 個服務。"
+  },
+  "page": {
+    "title": "全部服務",
+    "description": "本實例對外的一切，不分種類。各頁負責自己的編輯；這裡一次停多個，或把設定帶走。",
+    "search": "按名稱尋找服務",
+    "kind": "種類",
+    "state": "狀態",
+    "selectAll": "選取所有可停服務",
+    "selectedCount": "已選 {n} 個",
+    "select": "選取 {name}",
+    "bulk": "批次停止",
+    "export": "匯出設定",
+    "view": "檢視",
+    "noMatch": "沒有符合的服務。",
+    "empty": "還沒有服務。"
+  },
+  "state": {
+    "running": "執行中",
+    "disabled": "已停用",
+    "failed": "失敗",
+    "changing": "變更中",
+    "idle": "未執行",
+    "on": "啟用",
+    "off": "停用"
+  },
+  "kind": {
+    "tcp": "連接埠轉發",
+    "udp": "UDP 轉發",
+    "http": "Web 服務",
+    "static": "靜態網站",
+    "certificate": "憑證",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "網路喚醒",
+    "grpc": "gRPC 代理",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "網頁終端",
+    "waf": "WAF",
+    "ipdb": "IP 資料庫",
+    "schedule": "排程任務",
+    "mcp": "MCP",
+    "files": "檔案",
+    "storage": "儲存",
+    "frp": "FRP",
+    "cloudflared": "Cloudflare 隧道",
+    "other": "服務"
+  },
+  "filter": {
+    "all": "全部",
+    "on": "已啟用",
+    "off": "已停用"
+  },
+  "column": {
+    "name": "名稱",
+    "route": "監聽 → 目標",
+    "state": "狀態",
+    "actions": "操作"
+  },
+  "result": {
+    "applied": "已生效。"
+  },
+  "bulk": {
+    "title": "批次停止服務",
+    "lead": "{n} 個服務將依次停止。此操作無法復原。",
+    "semantics": "服務按順序停止；某項失敗時，其餘保持原狀——已停的不會恢復。",
+    "restart": "完成後不會自動重啟；重新啟用是另一步操作。",
+    "capacity": "開始前實例會逐項檢查自身容量。",
+    "until": "本次審查有效期至 {until}。",
+    "confirm": "停止 {n} 個",
+    "cancelRequested": "已要求中止；正在停的服務結束後即停。",
+    "stopRun": "中止執行",
+    "batch": {
+      "prepared": "待執行",
+      "running": "執行中",
+      "completed": "已完成",
+      "cancelled": "已取消",
+      "expired": "已過期",
+      "halted": "已中止",
+      "unknown": "結果未知"
+    },
+    "item": {
+      "pending": "等待",
+      "running": "停止中",
+      "succeeded": "已停止",
+      "failed": "失敗",
+      "not_attempted": "未嘗試",
+      "unknown": "未知"
+    },
+    "receipt": {
+      "seen": "有回執確認",
+      "unresolved": "結果未確認"
+    }
+  },
+  "export": {
+    "title": "匯出服務設定",
+    "body": "實例把目前持有的設定寫成一個 JSON 檔，由瀏覽器保存。",
+    "scope": "範圍",
+    "all": "全部服務",
+    "selected": "選取的服務（{n}）",
+    "count": "將有 {n} 個服務寫入檔案。",
+    "run": "匯出",
+    "done": "已保存 {filename}。"
   }
 }

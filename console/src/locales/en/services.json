@@ -6,7 +6,10 @@
     "after": "Change to",
     "unchanged": "Nothing changes.",
     "apply": "Apply",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "enableTitle": "Enable {name}?",
+    "disableTitle": "Disable {name}?",
+    "body": "Once confirmed it takes effect by receipt."
   },
   "error": {
     "invalid_input": "A field is not acceptable. Check it and try again.",
@@ -45,6 +48,117 @@
     "network_invalid": "The private-network policy is not valid.",
     "network_management_policy_required": "This deployment has a management network, so the private-network rule cannot be configured this way.",
     "network_management_network_reserved": "The listen address or a source network overlaps the management network.",
-    "network_management_port_reserved": "The listen or target port conflicts with the management entry."
+    "network_management_port_reserved": "The listen or target port conflicts with the management entry.",
+    "bulk_unavailable": "Stopping in batches is unavailable on this instance.",
+    "confirmation": "The run needs its confirmation to start.",
+    "bulk_mismatch": "The configuration moved since the review. Ask again.",
+    "export_kind": "One of the services cannot be exported.",
+    "export_limit": "Choose at most 128 services."
+  },
+  "page": {
+    "title": "All services",
+    "description": "Everything this instance serves, whatever kind. The kind's page owns the editing; from here you stop many at once or carry the configuration out.",
+    "search": "Find a service by name",
+    "kind": "Kind",
+    "state": "State",
+    "selectAll": "Select every stoppable service",
+    "selectedCount": "{n} selected",
+    "select": "Select {name}",
+    "bulk": "Stop services",
+    "export": "Export config",
+    "view": "View",
+    "noMatch": "Nothing matches.",
+    "empty": "No services yet."
+  },
+  "state": {
+    "running": "Running",
+    "disabled": "Disabled",
+    "failed": "Failed",
+    "changing": "Changing",
+    "idle": "Idle",
+    "on": "On",
+    "off": "Off"
+  },
+  "kind": {
+    "tcp": "Port forwarding",
+    "udp": "UDP forwarding",
+    "http": "Web service",
+    "static": "Static site",
+    "certificate": "Certificate",
+    "ddns": "DDNS",
+    "stun": "STUN",
+    "wol": "Wake-on-LAN",
+    "grpc": "gRPC proxy",
+    "webdav": "WebDAV",
+    "ftp": "FTP",
+    "rclone": "Rclone",
+    "docker": "Docker",
+    "dlna": "DLNA",
+    "terminal": "Web terminal",
+    "waf": "WAF",
+    "ipdb": "IP database",
+    "schedule": "Scheduled task",
+    "mcp": "MCP",
+    "files": "Files",
+    "storage": "Storage",
+    "frp": "FRP",
+    "cloudflared": "Cloudflare Tunnel",
+    "other": "Service"
+  },
+  "filter": {
+    "all": "All",
+    "on": "Enabled",
+    "off": "Disabled"
+  },
+  "column": {
+    "name": "Name",
+    "route": "Listen → target",
+    "state": "State",
+    "actions": "Actions"
+  },
+  "result": {
+    "applied": "Applied."
+  },
+  "bulk": {
+    "title": "Stop services",
+    "lead": "{n} services stop, one after another. This cannot be rolled back.",
+    "semantics": "The services stop in order; a failure leaves the rest as they are — the ones already stopped stay stopped.",
+    "restart": "Nothing restarts afterwards; bringing a service back is its own step.",
+    "capacity": "The instance checks its capacity for each service before it starts.",
+    "until": "This review is good until {until}.",
+    "confirm": "Stop {n}",
+    "cancelRequested": "A stop was asked for; the run ends after the service it is on.",
+    "stopRun": "Stop the run",
+    "batch": {
+      "prepared": "Ready to run",
+      "running": "Running",
+      "completed": "Completed",
+      "cancelled": "Cancelled",
+      "expired": "Expired",
+      "halted": "Halted",
+      "unknown": "Outcome unknown"
+    },
+    "item": {
+      "pending": "Waiting",
+      "running": "Stopping",
+      "succeeded": "Stopped",
+      "failed": "Failed",
+      "not_attempted": "Not attempted",
+      "unknown": "Unknown"
+    },
+    "receipt": {
+      "seen": "confirmed by receipt",
+      "unresolved": "unresolved"
+    }
+  },
+  "export": {
+    "title": "Export service configuration",
+    "body": "The instance writes the configuration as it holds it now — one JSON file the browser saves.",
+    "scope": "Scope",
+    "all": "Every service",
+    "selected": "The selected services ({n})",
+    "count": "{n} services go into the file.",
+    "run": "Export",
+    "done": "Saved {filename}."
   }
 }

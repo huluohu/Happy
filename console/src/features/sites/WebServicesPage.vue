@@ -29,7 +29,11 @@ import ChangeReviewDialog from "../services/ChangeReviewDialog.vue";
 import { useServices } from "../services/useServices";
 import {
   advancedProblems,
+  discardAuthStage,
+  newAuthUser,
   parseAdvanced,
+  previewWithAuthStage,
+  stageAuthUsers,
   type AdvancedDraft,
 } from "./web/advanced/model";
 import {
@@ -186,6 +190,8 @@ const review = ref<{
   plan: ServicePlan;
   name: string;
   kind: "create" | "edit";
+  /** The credential stage the plan was bound to; dropped once the change ends. */
+  stageId?: string;
 } | null>(null);
 const reviewProblem = ref("");
 const reviewChanges = ref<{ field: string; before: string; after: string }[]>(
@@ -198,25 +204,49 @@ async function reviewChange(
   advanced?: AdvancedDraft,
 ): Promise<string> {
   try {
-    const plan = await previewService(
-      payload(draft, original ?? undefined, advanced),
-    );
-    const after = parseWebService(plan.after);
-    const before = plan.before ? parseWebService(plan.before) : null;
-    reviewChanges.value = changes(before, after).map((change) => ({
-      field: t(`sites.web.change.${change.field}`, change.field),
-      before: changeText(change.field, change.before),
-      after: changeText(change.field, change.after),
-    }));
-    review.value = {
-      plan,
-      kind: before ? "edit" : "create",
-      name: after.name,
-    };
-    return "";
+    const spec = payload(draft, original ?? undefined, advanced);
+    // An enabled service that checks credentials needs them staged first; the
+    // plan is then bound to that stage. A disabled one keeps its policy
+    // without credentials, so the plain review still answers.
+    if (advanced?.auth.enabled && draft.enabled) {
+      const users = advanced.auth.users.filter(
+        (u) => u.username.trim() && u.password,
+      );
+      const stageId = await stageAuthUsers(draft.name, users);
+      try {
+        return await reviewPlan(
+          await previewWithAuthStage(spec, stageId),
+          stageId,
+        );
+      } catch (e) {
+        await discardAuthStage(stageId).catch(() => undefined);
+        return serviceProblem(e);
+      }
+    }
+    return await reviewPlan(await previewService(spec));
   } catch (e) {
     return serviceProblem(e);
   }
+}
+
+async function reviewPlan(
+  plan: ServicePlan,
+  stageId?: string,
+): Promise<string> {
+  const after = parseWebService(plan.after);
+  const before = plan.before ? parseWebService(plan.before) : null;
+  reviewChanges.value = changes(before, after).map((change) => ({
+    field: t(`sites.web.change.${change.field}`, change.field),
+    before: changeText(change.field, change.before),
+    after: changeText(change.field, change.after),
+  }));
+  review.value = {
+    plan,
+    kind: before ? "edit" : "create",
+    name: after.name,
+    ...(stageId ? { stageId } : {}),
+  };
+  return "";
 }
 
 async function applyReview(): Promise<void> {
@@ -227,6 +257,8 @@ async function applyReview(): Promise<void> {
   try {
     const job = await executeService(current.plan);
     review.value = null;
+    if (current.stageId)
+      void discardAuthStage(current.stageId).catch(() => undefined);
     notice.value = {
       tone: "notice",
       text: t("sites.web.result.applied"),
@@ -245,11 +277,18 @@ function dismissReview(): void {
   const current = review.value;
   if (!current) return;
   review.value = null;
+  if (current.stageId)
+    void discardAuthStage(current.stageId).catch(() => undefined);
   if (!busy.value) void cancelService(current.plan.id).catch(() => undefined);
 }
 
 async function toggle(site: WebService, enabled: boolean): Promise<void> {
   if (busy.value || enabled === site.enabled) return;
+  // Turning credentials on needs the users typed in the editor first.
+  if (enabled && site.spec.httpAuth) {
+    notice.value = { tone: "error", text: t("sites.web.authNeedsEditor") };
+    return;
+  }
   busy.value = true;
   notice.value = null;
   try {
@@ -304,6 +343,16 @@ const shownProblems = computed(() =>
       )
     : {},
 );
+function addAuthUser(): void {
+  const users = editor.value?.advanced.auth.users;
+  if (users && users.length < 8) users.push(newAuthUser());
+}
+
+function removeAuthUser(at: number): void {
+  const users = editor.value?.advanced.auth.users;
+  if (users && users.length > 1) users.splice(at, 1);
+}
+
 function toggleCorsMethod(method: string, checked: boolean): void {
   if (!editor.value) return;
   const set = new Set(editor.value.advanced.cors.methods);
@@ -1038,21 +1087,47 @@ function changeText(field: string, value: string): string {
           <summary class="text-[13px] font-medium cursor-pointer">
             {{ t("sites.web.advanced.title") }}
           </summary>
-          <div class="grid gap-4 pt-4">
-            <AppField :label="t('sites.web.advanced.cors')">
-              <AppCheckbox v-model="editor.advanced.cors.enabled">
-                {{ t("sites.web.advanced.corsOn") }}
-              </AppCheckbox>
-            </AppField>
-            <template v-if="editor.advanced.cors.enabled">
+          <div class="grid gap-5 pt-4">
+            <!-- cross-origin requests -->
+            <AppCheckbox v-model="editor.advanced.cors.enabled">
+              {{ t("sites.web.advanced.corsOn") }}
+            </AppCheckbox>
+            <div v-if="editor.advanced.cors.enabled" class="grid gap-3 pl-1">
               <AppField
                 v-slot="{ id }"
                 :label="t('sites.web.advanced.corsOrigins')"
+                :hint="t('sites.web.advanced.corsOriginsHint')"
               >
                 <AppInput
                   :id="id"
                   v-model="editor.advanced.cors.origins"
                   name="adv-cors-origins"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.corsRequest')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.cors.requestHeaders"
+                  name="adv-cors-request"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.corsExpose')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.cors.exposeHeaders"
+                  name="adv-cors-expose"
                   autocomplete="off"
                   spellcheck="false"
                   class="font-mono"
@@ -1080,35 +1155,274 @@ function changeText(field: string, value: string): string {
                   </AppCheckbox>
                 </div>
               </AppField>
-            </template>
-            <AppField v-slot="{ id }" :label="t('sites.web.advanced.transfer')">
-              <AppInput
-                :id="id"
-                v-model="editor.advanced.transfer.totalSeconds"
-                name="adv-transfer-total"
-                inputmode="numeric"
-                autocomplete="off"
-                class="tnum font-mono"
-                :placeholder="t('sites.web.advanced.transferHint')"
-              />
-            </AppField>
-            <AppField
-              v-slot="{ id }"
-              :label="t('sites.web.advanced.dnsResolver')"
-            >
-              <AppInput
-                :id="id"
-                v-model="editor.advanced.dns.resolver"
-                name="adv-dns-resolver"
-                autocomplete="off"
-                spellcheck="false"
-                class="font-mono"
-              />
-            </AppField>
-            <div class="flex items-center gap-3">
-              <AppCheckbox v-model="editor.advanced.auth.enabled">
-                {{ t("sites.web.advanced.authOn") }}
-              </AppCheckbox>
+            </div>
+
+            <!-- how long one transfer may take -->
+            <div class="grid gap-3 sm:grid-cols-3 sm:gap-3">
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.transfer')"
+                :hint="t('sites.web.advanced.transferHint')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.transfer.totalSeconds"
+                  name="adv-transfer-total"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  class="tnum font-mono"
+                  :placeholder="t('sites.web.advanced.transferHint')"
+                />
+              </AppField>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.transferUpload')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.transfer.uploadSeconds"
+                  name="adv-transfer-upload"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  class="tnum font-mono"
+                />
+              </AppField>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.transferHeader')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.transfer.responseHeaderSeconds"
+                  name="adv-transfer-header"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  class="tnum font-mono"
+                />
+              </AppField>
+            </div>
+
+            <!-- several targets behind one listen -->
+            <AppCheckbox v-model="editor.advanced.pool.enabled">
+              {{ t("sites.web.advanced.poolOn") }}
+            </AppCheckbox>
+            <div v-if="editor.advanced.pool.enabled" class="grid gap-3 pl-1">
+              <div class="grid gap-3 sm:grid-cols-2 sm:gap-3">
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.poolMode')"
+                >
+                  <AppSelect
+                    :id="id"
+                    v-model="editor.advanced.pool.mode"
+                    name="adv-pool-mode"
+                    :label="t('sites.web.advanced.poolMode')"
+                    fill
+                  >
+                    <option value="primary">
+                      {{ t("sites.web.advanced.poolPrimary") }}
+                    </option>
+                    <option value="priority">
+                      {{ t("sites.web.advanced.poolPriority") }}
+                    </option>
+                    <option value="round-robin">
+                      {{ t("sites.web.advanced.poolRoundRobin") }}
+                    </option>
+                  </AppSelect>
+                </AppField>
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.poolHealth')"
+                >
+                  <AppInput
+                    :id="id"
+                    v-model="editor.advanced.pool.healthPath"
+                    name="adv-pool-health"
+                    autocomplete="off"
+                    spellcheck="false"
+                    class="font-mono"
+                  />
+                </AppField>
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.poolInterval')"
+                >
+                  <AppInput
+                    :id="id"
+                    v-model="editor.advanced.pool.intervalSeconds"
+                    name="adv-pool-interval"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    class="tnum font-mono"
+                  />
+                </AppField>
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.poolTimeout')"
+                >
+                  <AppInput
+                    :id="id"
+                    v-model="editor.advanced.pool.timeoutMillis"
+                    name="adv-pool-timeout"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    class="tnum font-mono"
+                  />
+                </AppField>
+              </div>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.poolTargets')"
+                :hint="t('sites.web.advanced.poolTargetsHint')"
+              >
+                <AppTextarea
+                  :id="id"
+                  v-model="editor.advanced.pool.targets"
+                  name="adv-pool-targets"
+                  :rows="3"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+            </div>
+
+            <!-- the resolver the target's name is looked up with -->
+            <div class="grid gap-3 sm:grid-cols-2 sm:gap-3">
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.dnsResolver')"
+                :hint="t('sites.web.advanced.dnsHint')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="editor.advanced.dns.resolver"
+                  name="adv-dns-resolver"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField
+                v-if="editor.advanced.dns.resolver"
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.dnsFamily')"
+              >
+                <AppSelect
+                  :id="id"
+                  v-model="editor.advanced.dns.family"
+                  name="adv-dns-family"
+                  :label="t('sites.web.advanced.dnsFamily')"
+                  fill
+                >
+                  <option value="">
+                    {{ t("sites.web.advanced.dnsAuto") }}
+                  </option>
+                  <option value="ipv4">
+                    {{ t("sites.web.advanced.dnsIPv4") }}
+                  </option>
+                  <option value="ipv6">
+                    {{ t("sites.web.advanced.dnsIPv6") }}
+                  </option>
+                  <option value="dual">
+                    {{ t("sites.web.advanced.dnsDual") }}
+                  </option>
+                </AppSelect>
+              </AppField>
+            </div>
+
+            <!-- the service's own users, checked before the route answers -->
+            <AppCheckbox v-model="editor.advanced.auth.enabled">
+              {{ t("sites.web.advanced.authOn") }}
+            </AppCheckbox>
+            <div v-if="editor.advanced.auth.enabled" class="grid gap-3 pl-1">
+              <div class="grid gap-3 sm:grid-cols-2 sm:gap-3">
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.authMode')"
+                >
+                  <AppSelect
+                    :id="id"
+                    v-model="editor.advanced.auth.mode"
+                    name="adv-auth-mode"
+                    :label="t('sites.web.advanced.authMode')"
+                    fill
+                  >
+                    <option value="basic">
+                      {{ t("sites.web.advanced.authBasic") }}
+                    </option>
+                    <option value="session">
+                      {{ t("sites.web.advanced.authSession") }}
+                    </option>
+                  </AppSelect>
+                </AppField>
+              </div>
+              <AppField
+                v-slot="{ id }"
+                :label="t('sites.web.advanced.authExcluded')"
+                :hint="t('sites.web.advanced.authExcludedHint')"
+              >
+                <AppTextarea
+                  :id="id"
+                  v-model="editor.advanced.auth.excludedPaths"
+                  name="adv-auth-excluded"
+                  :rows="2"
+                  spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <p class="text-[13px] font-medium">
+                {{ t("sites.web.advanced.authUsers") }}
+              </p>
+              <div
+                v-for="(user, index) in editor.advanced.auth.users"
+                :key="index"
+                class="grid items-start gap-2 sm:grid-cols-[1fr_1fr_auto]"
+              >
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.authUsername')"
+                >
+                  <AppInput
+                    :id="id"
+                    v-model="user.username"
+                    :name="`adv-auth-user-${index}`"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </AppField>
+                <AppField
+                  v-slot="{ id }"
+                  :label="t('sites.web.advanced.authPassword')"
+                >
+                  <AppInput
+                    :id="id"
+                    v-model="user.password"
+                    :name="`adv-auth-pass-${index}`"
+                    type="password"
+                    autocomplete="new-password"
+                  />
+                </AppField>
+                <AppButton
+                  class="sm:self-end"
+                  size="sm"
+                  :disabled="editor.advanced.auth.users.length <= 1"
+                  @click="removeAuthUser(index)"
+                >
+                  {{ t("sites.web.advanced.authRemoveUser") }}
+                </AppButton>
+              </div>
+              <div>
+                <AppButton
+                  size="sm"
+                  :disabled="editor.advanced.auth.users.length >= 8"
+                  @click="addAuthUser"
+                >
+                  {{ t("sites.web.advanced.authAddUser") }}
+                </AppButton>
+              </div>
+              <p class="text-xs text-muted">
+                {{ t("sites.web.advanced.authNote") }}
+              </p>
             </div>
           </div>
         </details>

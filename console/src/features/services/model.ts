@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../app/api";
+import { ApiError, download, request } from "../../app/api";
 
 /**
  * A service as the instance stores it, whatever its kind. A page edits the
@@ -273,4 +273,298 @@ export function serviceProblem(error: unknown): string {
     idempotency_conflict: "services.error.outcome_unknown",
   };
   return reasons[error.code] ?? "common.error.generic";
+}
+
+// ---- stopping many services at once ---------------------------------------------
+
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** The kinds a bulk stop may touch; everything else keeps its own page. */
+export function bulkStoppable(kind: unknown): boolean {
+  return (
+    kind === "" ||
+    kind === "tcp" ||
+    kind === "udp" ||
+    kind === "http" ||
+    kind === "static"
+  );
+}
+
+export interface BulkStopReviewItem {
+  name: string;
+  kind: string;
+  childPlanId: string;
+  beforeDigest: string;
+  afterDigest: string;
+}
+
+/** What stopping these services together would do, as the instance explains it. */
+export interface BulkStopReview {
+  batchId: string;
+  digest: string;
+  baseVersion: number;
+  expiresAt: string;
+  items: BulkStopReviewItem[];
+  /** Words the instance uses for its own guarantees, shown as they are. */
+  semantics: string;
+  restart: string;
+  capacityGuarantee: string;
+}
+
+const bulkStopItem = (value: unknown): BulkStopReviewItem => {
+  const v = record(value);
+  return {
+    name: isText(v.name) ? v.name : "",
+    kind: isText(v.kind) ? v.kind : "",
+    childPlanId: isText(v.childPlanId) ? v.childPlanId : "",
+    beforeDigest: isText(v.beforeDigest) ? v.beforeDigest : "",
+    afterDigest: isText(v.afterDigest) ? v.afterDigest : "",
+  };
+};
+
+export function previewBulkStop(
+  names: string[],
+  version: number,
+): Promise<BulkStopReview> {
+  return request<unknown>("/api/services/bulk-stop/preview", {
+    method: "POST",
+    body: { names: [...names].sort(), version },
+  }).then((value) => {
+    const v = record(value);
+    if (
+      !isText(v.batchId) ||
+      !isText(v.digest) ||
+      !isCount(v.baseVersion) ||
+      !isText(v.expiresAt) ||
+      !Array.isArray(v.items) ||
+      v.items.length === 0
+    ) {
+      throw new Error("bulk_stop_invalid");
+    }
+    return {
+      batchId: v.batchId,
+      digest: v.digest,
+      baseVersion: v.baseVersion,
+      expiresAt: v.expiresAt,
+      items: v.items.map(bulkStopItem),
+      semantics: isText(v.semantics) ? v.semantics : "",
+      restart: isText(v.restart) ? v.restart : "",
+      capacityGuarantee: isText(v.capacityGuarantee) ? v.capacityGuarantee : "",
+    };
+  });
+}
+
+export interface BulkStopItemStatus {
+  name: string;
+  kind: string;
+  childPlanId: string;
+  state: string;
+  jobId: string;
+  code: string;
+}
+
+export interface BulkStopStatus {
+  batchId: string;
+  state: string;
+  cancelRequested: boolean;
+  code: string;
+  items: BulkStopItemStatus[];
+  finishedAt?: string;
+}
+
+/** A batch that will not change again; the polling stops here. */
+const bulkStopEnded = new Set([
+  "completed",
+  "cancelled",
+  "expired",
+  "halted",
+  "unknown",
+]);
+
+export function bulkStopOver(state: string): boolean {
+  return bulkStopEnded.has(state);
+}
+
+function parseBulkStopStatus(value: unknown): BulkStopStatus {
+  const v = record(value);
+  if (!isText(v.batchId) || !isText(v.state) || !Array.isArray(v.items))
+    throw new Error("bulk_stop_invalid");
+  return {
+    batchId: v.batchId,
+    state: v.state,
+    cancelRequested: v.cancelRequested === true,
+    code: isText(v.code) ? v.code : "",
+    items: v.items.map((row) => {
+      const r = record(row);
+      return {
+        name: isText(r.name) ? r.name : "",
+        kind: isText(r.kind) ? r.kind : "",
+        childPlanId: isText(r.childPlanId) ? r.childPlanId : "",
+        state: isText(r.state) ? r.state : "",
+        jobId: isText(r.jobId) ? r.jobId : "",
+        code: isText(r.code) ? r.code : "",
+      };
+    }),
+    ...(isText(v.finishedAt) ? { finishedAt: v.finishedAt } : {}),
+  };
+}
+
+export function startBulkStop(
+  batchId: string,
+  digest: string,
+): Promise<BulkStopStatus> {
+  return request<unknown>("/api/services/bulk-stop/execute", {
+    method: "POST",
+    body: { batchId, digest, confirm: true },
+  }).then(parseBulkStopStatus);
+}
+
+export function readBulkStop(batchId: string): Promise<BulkStopStatus> {
+  return request<unknown>("/api/services/bulk-stop/status", {
+    method: "POST",
+    body: { batchId },
+  }).then(parseBulkStopStatus);
+}
+
+export function cancelBulkStop(batchId: string): Promise<unknown> {
+  return request<unknown>("/api/services/bulk-stop/cancel", {
+    method: "POST",
+    body: { batchId },
+  });
+}
+
+export interface BulkStopReceipt {
+  name: string;
+  childPlanId: string;
+  /** `receipt` when the instance saw the stop end, else `unresolved`. */
+  observation: string;
+  status?: string;
+  code?: string;
+}
+
+/** Asks what became of each stop, for the ones the page missed. */
+export function bulkStopReceipts(
+  items: { name: string; childPlanId: string }[],
+): Promise<BulkStopReceipt[]> {
+  return request<unknown>("/api/services/bulk-stop/receipts", {
+    method: "POST",
+    body: { items },
+  }).then((value) => {
+    const v = record(value);
+    if (!Array.isArray(v.items)) throw new Error("bulk_stop_invalid");
+    return v.items.map((row: unknown) => {
+      const r = record(row);
+      const job = record(r.job);
+      return {
+        name: isText(r.name) ? r.name : "",
+        childPlanId: isText(r.childPlanId) ? r.childPlanId : "",
+        observation: isText(r.observation) ? r.observation : "unresolved",
+        ...(isText(job.status) ? { status: job.status } : {}),
+        ...(isText(job.code) ? { code: job.code } : {}),
+      };
+    });
+  });
+}
+
+/** What a refused bulk stop says, in the interface's own words. */
+export function bulkStopProblem(error: unknown): string {
+  if (!(error instanceof ApiError)) return "common.error.generic";
+  switch (error.code) {
+    case "network_error":
+      return "common.error.network";
+    case "bulk_stop_busy":
+    case "rate_limited":
+      return "common.error.busy";
+    case "bulk_stop_unavailable":
+      return "services.error.bulk_unavailable";
+    case "confirmation_required":
+      return "services.error.confirmation";
+    case "bulk_stop_mismatch":
+      return "services.error.bulk_mismatch";
+    case "capacity":
+      return "services.error.capacity";
+    case "config_conflict":
+      return "services.error.plan_expired";
+    case "invalid_input":
+      return "services.error.invalid_input";
+    case "forbidden":
+      return "services.error.forbidden";
+    case "recovery_required":
+    case "write_blocked":
+      return "services.error.unavailable";
+  }
+  return "common.error.generic";
+}
+
+// ---- carrying the configuration out --------------------------------------------
+
+/**
+ * Writes one service configuration file with what the instance holds now.
+ * The server names the file; the browser saves it as-is.
+ */
+export function exportServiceConfig(
+  version: number,
+  names: string[],
+): Promise<{ filename: string; content: string }> {
+  return download("/api/services/export", {
+    version,
+    names: [...names].sort(),
+  });
+}
+
+/** What a refused export says, in the interface's own words. */
+export function exportProblem(error: unknown): string {
+  if (!(error instanceof ApiError)) return "common.error.generic";
+  switch (error.code) {
+    case "network_error":
+      return "common.error.network";
+    case "service_export_busy":
+    case "rate_limited":
+      return "common.error.busy";
+    case "service_export_unsupported_kind":
+      return "services.error.export_kind";
+    case "service_export_limit":
+      return "services.error.export_limit";
+    case "invalid_input":
+      return "services.error.invalid_input";
+    case "config_conflict":
+      return "services.error.plan_expired";
+    case "forbidden":
+      return "services.error.forbidden";
+  }
+  return "common.error.generic";
+}
+
+/** Where each kind of service is managed in this console. */
+export const kindRoutes: Record<string, string> = {
+  tcp: "forwarding",
+  udp: "forwarding",
+  http: "web",
+  static: "web",
+  certificate: "certificates",
+  ddns: "ddns",
+  stun: "stun",
+  wol: "wol",
+  grpc: "grpc",
+  webdav: "webdav",
+  ftp: "ftp",
+  rclone: "rclone",
+  docker: "docker",
+  dlna: "dlna",
+  terminal: "terminal",
+  waf: "waf",
+  ipdb: "ipdb",
+  schedule: "schedules",
+  mcp: "mcp",
+  files: "files",
+  storage: "storage",
+  frp: "frp",
+  cloudflared: "cloudflare-tunnel",
+};
+
+export function kindRoute(kind: unknown): string | undefined {
+  return typeof kind === "string" ? kindRoutes[kind] : undefined;
 }

@@ -19,6 +19,7 @@ export async function routesAt(path: string): Promise<Router> {
       { path: "/login", name: "login", component: stub },
       { path: "/setup", name: "setup", component: stub },
       { path: "/recovery", name: "recovery", component: stub },
+      { path: "/services", name: "services", component: stub },
       { path: "/network/ddns", name: "ddns", component: stub },
       {
         path: "/network/cloudflare-tunnel",

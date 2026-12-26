@@ -71,7 +71,8 @@
       "confirm": "兩次輸入的口令不一致。",
       "same": "新口令與目前口令相同。",
       "your": "目前口令"
-    }
+    },
+    "sessionsLink": "你的活動工作階段"
   },
   "sessions": {
     "title": "會話",

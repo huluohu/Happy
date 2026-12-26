@@ -71,7 +71,8 @@
       "confirm": "The two passwords do not match.",
       "same": "The new password is the same as the current one.",
       "your": "Current password"
-    }
+    },
+    "sessionsLink": "Your active sessions"
   },
   "sessions": {
     "title": "Sessions",

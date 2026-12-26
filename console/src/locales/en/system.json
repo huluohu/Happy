@@ -105,7 +105,10 @@
     "operation": {
       "add": "Add",
       "edit": "Edit",
-      "delete": "Remove"
+      "delete": "Remove",
+      "import": "Add",
+      "update": "Change",
+      "restore": "Restore"
     },
     "reviewTitle": "Change the icon library?",
     "reviewBody": "Once confirmed it takes effect by receipt.",
@@ -115,11 +118,14 @@
       "not_found": "The icon is not in the library.",
       "duplicate": "An icon with that name exists.",
       "unavailable": "The icon library is unavailable right now.",
-      "name": "Name the icon first."
+      "name": "Name the icon first.",
+      "file": "Choose an image file first."
     },
     "result": {
       "applied": "Applied."
-    }
+    },
+    "trashTitle": "Removed",
+    "restore": "Restore"
   },
   "passkey": {
     "title": "Passkeys",

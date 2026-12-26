@@ -1,4 +1,4 @@
-import { ApiError, request } from "../../../app/api";
+import { ApiError, executionKey, request } from "../../../app/api";
 
 /**
  * The IP address database: one service per database file, queried by an
@@ -120,28 +120,27 @@ export function previewIPDatabase(input: {
   });
 }
 
+// The envelope carries the bytes as base64, built in chunks so a whole
+// database file never becomes one giant string append.
 function encodeData(data: ArrayBuffer): Record<string, string> {
   const bytes = new Uint8Array(data);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++)
-    binary += String.fromCharCode(bytes[i]!);
-  const encoded = btoa(binary);
-  return { data: encoded };
+  const parts: string[] = [];
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    parts.push(String.fromCharCode(...bytes.subarray(at, at + 0x8000)));
+  return { data: btoa(parts.join("")) };
 }
 
+// Uploading follows the instance's one change contract: a plan reviewed
+// here, committed through the shared execute, dropped by the shared cancel.
 export function executeIPDatabase(planId: string): Promise<unknown> {
-  return request<unknown>("/api/ipdb/execute", {
+  return request<unknown>("/api/execute", {
     method: "POST",
-    body: {
-      planId,
-      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
-      confirm: true,
-    },
+    body: { planId, key: executionKey(), confirm: true },
   });
 }
 
 export function cancelIPDatabase(planId: string): Promise<void> {
-  return request("/api/ipdb/cancel", {
+  return request("/api/cancel", {
     method: "POST",
     body: { planId },
   }).then(() => undefined);

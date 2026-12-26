@@ -41,7 +41,8 @@
     "history": "Taskoj kaj revizio",
     "ipdb": "IP-datumbazoj",
     "icons": "Bildsimbola biblioteko",
-    "tls": "HTTPS-administro"
+    "tls": "HTTPS-administro",
+    "services": "Ĉiuj servoj"
   },
   "notFound": {
     "title": "Paĝo ne trovita",

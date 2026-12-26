@@ -1,13 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import { afterEach } from "vitest";
 import {
+  bulkStoppable,
+  bulkStopOver,
+  bulkStopReceipts,
+  cancelBulkStop,
   cancelService,
   executeService,
+  exportServiceConfig,
+  kindRoute,
   parseServiceJob,
   parseServicePlan,
   parseServicesState,
+  previewBulkStop,
   previewService,
+  readBulkStop,
   serviceProblem,
+  startBulkStop,
 } from "../../../src/features/services/model";
 import { ApiError } from "../../../src/app/api";
 import { sentTo, serveRoutes } from "../../support/harness";
@@ -203,5 +212,119 @@ describe("what a refused change says", () => {
     expect(serviceProblem(new TypeError("not a response"))).toBe(
       "common.error.generic",
     );
+  });
+});
+
+describe("stopping many at once", () => {
+  const review = {
+    batchId: "b-1",
+    digest: "d".repeat(48),
+    baseVersion: 7,
+    expiresAt: "2026-12-26T00:02:00Z",
+    items: [
+      {
+        name: "web",
+        kind: "http",
+        childPlanId: "c-1",
+        beforeDigest: "a",
+        afterDigest: "b",
+      },
+    ],
+    semantics: "sequential-stop-no-rollback",
+    restart: "unresolved-no-resume",
+    capacityGuarantee: "counts-only-per-item-byte-check",
+  };
+
+  it("asks sorted names and reads what the instance answers", async () => {
+    const server = serveRoutes({
+      "/api/services/bulk-stop/preview": review,
+    });
+    const got = await previewBulkStop(["web", "api"], 7);
+    expect(got.items[0]!.name).toBe("web");
+    expect(sentTo(server, "/api/services/bulk-stop/preview")).toEqual({
+      names: ["api", "web"],
+      version: 7,
+    });
+  });
+
+  it("runs with its digest, tells how it goes, and takes a stop back", async () => {
+    const server = serveRoutes({
+      "/api/services/bulk-stop/execute": {
+        batchId: "b-1",
+        state: "running",
+        items: [{ name: "web", kind: "http", state: "running" }],
+      },
+      "/api/services/bulk-stop/status": {
+        batchId: "b-1",
+        state: "completed",
+        items: [
+          { name: "web", kind: "http", childPlanId: "c-1", state: "succeeded" },
+        ],
+      },
+      "/api/services/bulk-stop/cancel": { cancelled: true },
+      "/api/services/bulk-stop/receipts": {
+        items: [{ name: "web", childPlanId: "c-1", observation: "receipt" }],
+      },
+    });
+    const running = await startBulkStop("b-1", review.digest);
+    expect(running.state).toBe("running");
+    expect(sentTo(server, "/api/services/bulk-stop/execute", "POST")).toEqual({
+      batchId: "b-1",
+      digest: review.digest,
+      confirm: true,
+    });
+    expect(bulkStopOver(running.state)).toBe(false);
+    const done = await readBulkStop("b-1");
+    expect(bulkStopOver(done.state)).toBe(true);
+    expect(done.finishedAt).toBeUndefined();
+    await cancelBulkStop("b-1");
+    const receipts = await bulkStopReceipts([
+      { name: "web", childPlanId: "c-1" },
+    ]);
+    expect(receipts[0]!.observation).toBe("receipt");
+  });
+
+  it("only offers the kinds the instance stops in batches", () => {
+    expect(bulkStoppable("tcp")).toBe(true);
+    expect(bulkStoppable("static")).toBe(true);
+    expect(bulkStoppable("")).toBe(true);
+    expect(bulkStoppable("docker")).toBe(false);
+    expect(bulkStoppable(undefined)).toBe(false);
+  });
+});
+
+describe("carrying the configuration out", () => {
+  it("hands the version and the sorted names to the download", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response("{}", {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Disposition":
+                'attachment; filename="happy-services-v7.json"',
+            },
+          }),
+      ),
+    );
+    const file = await exportServiceConfig(7, ["web", "api"]);
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+    expect(String(url)).toContain("/api/services/export");
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      version: 7,
+      names: ["api", "web"],
+    });
+    expect(file.filename).toBe("happy-services-v7.json");
+  });
+});
+
+describe("where each kind lives", () => {
+  it("names the page that owns it, or nothing", () => {
+    expect(kindRoute("tcp")).toBe("forwarding");
+    expect(kindRoute("http")).toBe("web");
+    expect(kindRoute("cloudflared")).toBe("cloudflare-tunnel");
+    expect(kindRoute("made-up")).toBeUndefined();
   });
 });

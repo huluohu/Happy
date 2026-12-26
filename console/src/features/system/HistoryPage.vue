@@ -44,6 +44,7 @@ const state = computed(() => stateQuery.data.value);
 const stateError = computed(() => stateQuery.error.value);
 
 async function refresh(): Promise<void> {
+  await queryClient.invalidateQueries({ queryKey: ["access-log-state"] });
   await queryClient.invalidateQueries({ queryKey: ["access-log"] });
 }
 

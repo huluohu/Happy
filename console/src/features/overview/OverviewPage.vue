@@ -26,6 +26,7 @@ import {
   type OverviewService,
 } from "./model";
 import { useOverview } from "./useOverview";
+import { kindRoute } from "../services/model";
 
 const { t, te, locale } = useI18n();
 const { data, isPending, error, refetch } = useOverview();
@@ -129,10 +130,24 @@ const quickActions = computed<
     label: t("overview.quick.portForwarding"),
     to: { name: "forwarding" },
   },
-  { icon: "shieldCheck", label: t("overview.quick.certificate") },
-  { icon: "terminal", label: t("overview.quick.terminal") },
-  { icon: "calendarClock", label: t("overview.quick.schedule") },
+  {
+    icon: "shieldCheck",
+    label: t("overview.quick.certificate"),
+    to: { name: "certificates" },
+  },
+  {
+    icon: "terminal",
+    label: t("overview.quick.terminal"),
+    to: { name: "terminal" },
+  },
+  {
+    icon: "calendarClock",
+    label: t("overview.quick.schedule"),
+    to: { name: "schedules" },
+  },
 ]);
+
+const routeOf = kindRoute;
 </script>
 
 <template>
@@ -142,7 +157,9 @@ const quickActions = computed<
       {{ t("overview.lastChecked", { time: checkedAt }) }}
     </template>
     <template #actions>
-      <AppButton href="/legacy/">{{ t("overview.openTerminal") }}</AppButton>
+      <AppButton :to="{ name: 'terminal' }">{{
+        t("overview.openTerminal")
+      }}</AppButton>
     </template>
   </PageHeader>
 
@@ -280,9 +297,9 @@ const quickActions = computed<
             <span class="count">{{ data.services.length }}</span>
           </template>
           <template v-if="data.services.length" #actions>
-            <a class="linkbtn" href="/legacy/">{{
+            <RouterLink class="linkbtn" :to="{ name: 'services' }">{{
               t("overview.services.all")
-            }}</a>
+            }}</RouterLink>
           </template>
           <AppTable
             v-if="data.services.length"
@@ -302,11 +319,11 @@ const quickActions = computed<
             </template>
             <template #cell-details="{ row }">{{ detailsOf(row) }}</template>
             <template #cell-view="{ row }">
-              <!-- A forwarding rule has its page here now. -->
+              <!-- Most kinds have their page here now. -->
               <RouterLink
-                v-if="row.kind === 'tcp' || row.kind === 'udp'"
+                v-if="routeOf(row.kind)"
                 class="linkbtn"
-                :to="{ name: 'forwarding' }"
+                :to="{ name: routeOf(row.kind) }"
                 >{{ t("overview.services.view") }}</RouterLink
               >
               <a v-else class="linkbtn" href="/legacy/">{{

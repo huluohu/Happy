@@ -71,7 +71,8 @@
       "confirm": "所覆不合。",
       "same": "新密語同於當前。",
       "your": "當前密語"
-    }
+    },
+    "sessionsLink": "爾今之會"
   },
   "sessions": {
     "title": "會期",

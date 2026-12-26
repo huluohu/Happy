@@ -105,7 +105,10 @@
     "operation": {
       "add": "Aldoni",
       "edit": "Redakti",
-      "delete": "Forigi"
+      "delete": "Forigi",
+      "import": "Aldoni",
+      "update": "Ŝanĝi",
+      "restore": "Restaŭri"
     },
     "reviewTitle": "Ŝanĝi la iconan bibliotekon?",
     "reviewBody": "Konfirmita, ĝi efektiviĝas per ricevilo.",
@@ -115,11 +118,14 @@
       "not_found": "La icono ne estas en la biblioteko.",
       "duplicate": "Icono de tiu nomo jam ekzistas.",
       "unavailable": "La icona biblioteko ne disponeblas nun.",
-      "name": "Unue nomu la iconon."
+      "name": "Unue nomu la iconon.",
+      "file": "Unue elektu bildan dosieron."
     },
     "result": {
       "applied": "Aplikita."
-    }
+    },
+    "trashTitle": "Forigitaj",
+    "restore": "Restaŭri"
   },
   "passkey": {
     "title": "Passkey",

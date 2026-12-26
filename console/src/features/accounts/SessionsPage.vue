@@ -6,6 +6,7 @@ import { useRoute, useRouter } from "vue-router";
 import { clockFor, formatMoment } from "../overview/model";
 import {
   accountProblem,
+  cancelAccount,
   executeAccount,
   fetchSessions,
   previewAccount,
@@ -94,7 +95,12 @@ async function revoke(target: SessionView | "others"): Promise<void> {
             sessionId: target.id,
             currentPassword: revokePassword.value,
           });
-    await executeAccount("sessions-selective", plan);
+    try {
+      await executeAccount("sessions-selective", plan);
+    } catch (e) {
+      await cancelAccount("sessions-selective", plan.id).catch(() => undefined);
+      throw e;
+    }
     confirming.value = null;
     await queryClient.invalidateQueries({
       queryKey: ["member-sessions", memberId.value],

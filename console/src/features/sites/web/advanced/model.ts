@@ -1,3 +1,5 @@
+import { request } from "../../../../app/api";
+import type { ServicePlan } from "../../../services/model";
 import type { StoredSpec } from "../../../services/model";
 
 /**
@@ -36,10 +38,18 @@ export interface BackendDNSDraft {
   resolver: string;
 }
 
+/** One business-auth credential row. The password lives only in the form. */
+export interface AuthUserDraft {
+  username: string;
+  password: string;
+}
+
 export interface BusinessAuthDraft {
   enabled: boolean;
   mode: "basic" | "session";
   excludedPaths: string;
+  /** Typed here, staged once, never read back: the server keeps only hashes. */
+  users: AuthUserDraft[];
 }
 
 export interface AdvancedDraft {
@@ -156,7 +166,12 @@ function parseDNS(spec: StoredSpec): BackendDNSDraft {
 function parseAuth(spec: StoredSpec): BusinessAuthDraft {
   const auth = spec.httpAuth as Record<string, unknown> | undefined;
   if (!auth || typeof auth !== "object") {
-    return { enabled: false, mode: "basic", excludedPaths: "" };
+    return {
+      enabled: false,
+      mode: "basic",
+      excludedPaths: "",
+      users: [newAuthUser()],
+    };
   }
   return {
     enabled: true,
@@ -164,8 +179,15 @@ function parseAuth(spec: StoredSpec): BusinessAuthDraft {
     excludedPaths: Array.isArray(auth.excludedPaths)
       ? (auth.excludedPaths as string[]).join("\n")
       : "",
+    // The stored policy holds no credentials; rows are typed fresh each time.
+    users: [newAuthUser()],
   };
 }
+
+export const newAuthUser = (): AuthUserDraft => ({
+  username: "",
+  password: "",
+});
 
 export function parseAdvanced(spec: StoredSpec): AdvancedDraft {
   return {
@@ -187,6 +209,7 @@ export interface AdvancedProblems {
   poolTargets?: string;
   poolInterval?: string;
   dnsResolver?: string;
+  authUsers?: string;
 }
 
 export function advancedProblems(draft: AdvancedDraft): AdvancedProblems {
@@ -225,5 +248,58 @@ export function advancedProblems(draft: AdvancedDraft): AdvancedProblems {
     if (!Number.isInteger(interval) || interval < 2 || interval > 60)
       found.poolInterval = "interval";
   }
+  if (draft.auth.enabled) {
+    const users = draft.auth.users.filter(
+      (u) => u.username.trim() && u.password,
+    );
+    const names = new Set(users.map((u) => u.username.trim().toLowerCase()));
+    if (users.length < 1 || users.length > 8 || names.size !== users.length)
+      found.authUsers = "users";
+  }
   return found;
+}
+
+// ---- staging credentials -------------------------------------------------------
+
+/**
+ * The credentials for one service, handed over once: the server hashes them
+ * and answers with a stage id that the next preview binds to the change.
+ */
+export function stageAuthUsers(
+  service: string,
+  users: AuthUserDraft[],
+): Promise<string> {
+  return request<{ id: string }>("/api/http/auth/stage", {
+    method: "POST",
+    body: {
+      service,
+      users: users.map((u) => ({
+        username: u.username.trim(),
+        password: u.password,
+      })),
+    },
+  }).then((stage: { id?: unknown }) => {
+    if (!stage || typeof stage.id !== "string" || !stage.id)
+      throw new Error("business_auth_invalid");
+    return stage.id;
+  });
+}
+
+/** Drops a stage that was made and not bound to a review. */
+export function discardAuthStage(stageId: string): Promise<void> {
+  return request("/api/http/auth/discard", {
+    method: "POST",
+    body: { stageId },
+  }).then(() => undefined);
+}
+
+/** Asks what this change would do, with credentials already staged. */
+export function previewWithAuthStage(
+  spec: StoredSpec,
+  stageId: string,
+): Promise<ServicePlan> {
+  return request<ServicePlan>("/api/http/auth/preview", {
+    method: "POST",
+    body: { spec, stageId },
+  });
 }

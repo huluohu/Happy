@@ -43,6 +43,10 @@ const icons = computed(() => iconsQuery.data.value);
 const live = computed(() =>
   (icons.value?.items ?? []).filter((i) => !i.deleted),
 );
+// Removed icons stay restorable until the storage really drops them.
+const removed = computed(() =>
+  (icons.value?.items ?? []).filter((i) => i.deleted),
+);
 
 async function refresh(): Promise<void> {
   await queryClient.invalidateQueries({ queryKey: ["icons"] });
@@ -54,7 +58,7 @@ const busy = ref(false);
 // ---- the editor -----------------------------------------------------------------
 
 const editor = ref<{
-  operation: "add" | "edit" | "delete";
+  operation: "import" | "update" | "delete";
   id?: string;
   name: string;
   tags: string;
@@ -68,13 +72,13 @@ const review = ref<{
 const reviewProblem = ref("");
 
 function openAdd(): void {
-  editor.value = { operation: "add", name: "", tags: "", file: null };
+  editor.value = { operation: "import", name: "", tags: "", file: null };
   editProblem.value = "";
 }
 
 function openEdit(item: IconItem): void {
   editor.value = {
-    operation: "edit",
+    operation: "update",
     id: item.id,
     name: item.name,
     tags: item.tags.join(", "),
@@ -94,6 +98,34 @@ function openDelete(item: IconItem): void {
   editProblem.value = "";
 }
 
+// Bringing a removed icon back skips the editor: it is one review.
+async function openRestore(item: IconItem): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  editProblem.value = "";
+  try {
+    const plan = await previewIcon(
+      { operation: "restore", id: item.id },
+      icons.value?.version ?? 0,
+    );
+    review.value = {
+      planId: plan.id,
+      changes: [
+        {
+          field: "operation",
+          before: "",
+          after: t("system.icons.operation.restore"),
+        },
+        { field: "name", before: "", after: item.name },
+      ],
+    };
+  } catch (e) {
+    notice.value = { tone: "error", text: t(iconsProblem(e)) };
+  } finally {
+    busy.value = false;
+  }
+}
+
 function pickFile(event: Event): void {
   const input = event.target as HTMLInputElement;
   const d = editor.value;
@@ -110,6 +142,11 @@ async function submitEditor(): Promise<void> {
     if (d.file) data = await d.file.arrayBuffer();
     if (d.operation !== "delete" && !d.name.trim()) {
       editProblem.value = t("system.icons.error.name");
+      busy.value = false;
+      return;
+    }
+    if (d.operation === "import" && !data) {
+      editProblem.value = t("system.icons.error.file");
       busy.value = false;
       return;
     }
@@ -242,6 +279,32 @@ function dismissReview(): void {
       </li>
     </ul>
     <AppEmptyState v-else>{{ t("system.icons.empty") }}</AppEmptyState>
+
+    <template v-if="removed.length">
+      <p
+        class="mt-4 border-t border-hair px-5 pt-4 text-xs font-medium uppercase tracking-wide text-muted"
+      >
+        {{ t("system.icons.trashTitle") }}
+      </p>
+      <ul class="grid">
+        <li
+          v-for="item in removed"
+          :key="item.id"
+          class="flex flex-wrap items-center gap-3 border-b border-hair px-5 py-3 text-[13px] text-muted last:border-b-0"
+        >
+          <span class="font-medium line-through">{{ item.name }}</span>
+          <span class="flex-1" />
+          <button
+            type="button"
+            class="linkbtn"
+            :disabled="busy"
+            @click="openRestore(item)"
+          >
+            {{ t("system.icons.restore") }}
+          </button>
+        </li>
+      </ul>
+    </template>
   </AppCard>
 
   <!-- the editor -->
@@ -251,7 +314,7 @@ function dismissReview(): void {
     :title="
       editor.operation === 'delete'
         ? t('system.icons.deleteTitle')
-        : editor.operation === 'edit'
+        : editor.operation === 'update'
           ? t('system.icons.editTitle')
           : t('system.icons.addTitle')
     "

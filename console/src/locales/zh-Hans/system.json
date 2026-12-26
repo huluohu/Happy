@@ -105,7 +105,10 @@
     "operation": {
       "add": "添加",
       "edit": "编辑",
-      "delete": "移除"
+      "delete": "移除",
+      "import": "添加",
+      "update": "修改",
+      "restore": "恢复"
     },
     "reviewTitle": "改动图标库？",
     "reviewBody": "确认后按收据生效。",
@@ -115,11 +118,14 @@
       "not_found": "图标不在库里。",
       "duplicate": "同名图标已存在。",
       "unavailable": "图标库暂不可用。",
-      "name": "请填写名称。"
+      "name": "请填写名称。",
+      "file": "请先选择图片文件。"
     },
     "result": {
       "applied": "已应用。"
-    }
+    },
+    "trashTitle": "已移除",
+    "restore": "恢复"
   },
   "passkey": {
     "title": "Passkey",
