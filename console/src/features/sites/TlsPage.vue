@@ -716,9 +716,13 @@ async function renewalAction(action: "enable" | "pause"): Promise<void> {
 
 // The pair's state is read once the page may write; before that the
 // services view itself is still on its way.
-watch(writable, (allowed) => {
-  if (allowed && !receiver.value && !sender.value) void readPair();
-}, { immediate: true });
+watch(
+  writable,
+  (allowed) => {
+    if (allowed && !receiver.value && !sender.value) void readPair();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
