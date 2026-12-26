@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Web 終端",
-    "description": "本機的終端會話：查看當前會話與剩餘容量。會話的啟動與互動在舊版控制台的終端面板裡。",
-    "readonly": "你只能查看；會話管理需要管理員。",
-    "sessions": "當前會話",
-    "remaining": "剩餘 {count} 個會話槽位。",
+    "description": "本機的 shell。工作階段在這裡啟動，與其他變更一樣先經審查，也以同樣方式關閉；頁面離開即結束。",
+    "readonly": "你只能檢視；執行 shell 需要管理員。",
+    "sessions": "工作階段",
+    "remaining": "還剩 {count} 個工作階段槽位。",
     "column": {
-      "profile": "配置",
-      "id": "會話 ID",
-      "state": "狀態"
+      "profile": "設定",
+      "id": "工作階段",
+      "state": "狀態",
+      "actions": "操作"
     },
     "phase": {
       "starting": "啟動中",
@@ -205,7 +206,47 @@
     "empty": "沒有活動的會話。",
     "httpsRequired": "Web 終端只在 HTTPS 下可用。",
     "error": {
-      "tls_required": "Web 終端只在 HTTPS 下開放。"
+      "tls_required": "Web 終端只在 HTTPS 下開放。",
+      "transport": "shell 只能在 HTTPS 下、從本頁所在來源開啟。",
+      "unavailable": "shell 目前不可用。",
+      "invalid": "無法按所請啟動終端。",
+      "ticket": "該工作階段的一次性票券已失效，請重新取得。",
+      "form": "請選擇設定，尺寸為 2–300 列、2–500 欄。",
+      "forbidden": "執行 shell 需要管理員。",
+      "unauthorized": "請重新登入後使用 shell。"
+    },
+    "start": "啟動工作階段",
+    "shell": "Shell",
+    "explainer": "shell 以實例自備的程式執行（{isolation}），其設定由實例固定。",
+    "profile": "設定",
+    "rows": "列數",
+    "cols": "欄數",
+    "prepare": "審查並啟動",
+    "resize": "調整大小",
+    "connect": "連線",
+    "disconnect": "斷線",
+    "stop": "停止",
+    "connecting": "正在接入…",
+    "closed": "工作階段已關閉。",
+    "unavailable": "實例目前不提供 shell。",
+    "runtime": {
+      "ready": "就緒",
+      "starting": "啟動中",
+      "closed": "已關閉",
+      "stopping": "停止中"
+    },
+    "review": {
+      "startTitle": "啟動這個 shell？",
+      "startBody": "實例將準備設定所屬的程式，並把 shell 交給本頁。",
+      "stopTitle": "停止這個工作階段？",
+      "stopBody": "工作階段及其程式一併結束；其中正在執行的東西隨之結束。",
+      "binding": "執行身分：{binding}",
+      "until": "本次審查有效期至 {until}。",
+      "apply": "確認"
+    },
+    "result": {
+      "applied": "已生效。",
+      "failed": "變更未生效（{code}）。"
     }
   }
 }

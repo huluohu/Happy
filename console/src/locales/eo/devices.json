@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Web-terminalo",
-    "description": "La terminaj sesioj de \\u0109i tiu ma\\u015dino: vidu la aktualajn kaj la restantan kapaciton. Sesioj startas kaj interagas en la malnova konsola terminala panelo.",
-    "readonly": "Vi nur povas rigardi; sesia mastrumado bezonas administranton.",
-    "sessions": "Aktualaj sesioj",
-    "remaining": "{count} sesiaj lokoj restas.",
+    "description": " Ŝelo sur ĉi tiu maŝino. Seancoj startas ĉi tie, reviziataj kiel ĉiu ŝanĝo, kaj fermataj same; nenio pluvivas la paĝon.",
+    "readonly": "Vi nur rigardas; ruli ŝelon bezonas administranton.",
+    "sessions": "Seancoj",
+    "remaining": "{count} seancliberaj lokoj restas.",
     "column": {
-      "profile": "Profilo",
-      "id": "Sesia ID",
-      "state": "Stato"
+      "profile": "Agordo",
+      "id": "Seanco",
+      "state": "Stato",
+      "actions": "Agoj"
     },
     "phase": {
       "starting": "Startanta",
@@ -205,7 +206,47 @@
     "empty": "Neniuj aktivaj sesioj.",
     "httpsRequired": "La web-terminalo funkcias nur per HTTPS.",
     "error": {
-      "tls_required": "La termino disponeblas nur per HTTPS."
+      "tls_required": "La termino disponeblas nur per HTTPS.",
+      "transport": "La ŝelo malfermiĝas nur per HTTPS, el la sama origino de ĉi tiu paĝo.",
+      "unavailable": "La ŝelo nun ne disponeblas.",
+      "invalid": "La terminalo ne starteblas tiel petite.",
+      "ticket": "La uzunua bileto de ĉi tiu seanco malvalidiĝis. Petu denove.",
+      "form": "Elektu agordon kaj grandecon de 2–300 linioj je 2–500 kolumnoj.",
+      "forbidden": "Ruli ŝelon bezonas administranton.",
+      "unauthorized": "Reensalutu por uzi la ŝelon."
+    },
+    "start": "Startigi seancon",
+    "shell": "Ŝelo",
+    "explainer": "La ŝelo ruliĝas per la propra programo de la nodo ({isolation}); ĝia agordo estas fiksita de la nodo.",
+    "profile": "Agordo",
+    "rows": "Linioj",
+    "cols": "Kolumnoj",
+    "prepare": "Revizii kaj startigi",
+    "resize": "Regrandigi",
+    "connect": "Konekti",
+    "disconnect": "Malkonekti",
+    "stop": "Haltigi",
+    "connecting": "Konektante…",
+    "closed": "La seanco fermiĝis.",
+    "unavailable": "La nodo nun ne ofertas ŝelon.",
+    "runtime": {
+      "ready": "Preta",
+      "starting": "Startanta",
+      "closed": "Fermata",
+      "stopping": "Haltanta"
+    },
+    "review": {
+      "startTitle": "Startigi ĉi tiun ŝelon?",
+      "startBody": "La nodo preparas la programon de la agordo kaj donas la ŝelon al ĉi tiu paĝo.",
+      "stopTitle": "Haltigi ĉi tiun seancon?",
+      "stopBody": "La seanco kaj ĝia procezo finiĝas; ĉio, kio en ĝi ruliĝas, finiĝas kun ĝi.",
+      "binding": "Ruliĝas kiel: {binding}",
+      "until": "Ĉi tiu revizio validas ĝis {until}.",
+      "apply": "Konfirmi"
+    },
+    "result": {
+      "applied": "Efektigita.",
+      "failed": "La ŝanĝo ne efikis ({code})."
     }
   }
 }

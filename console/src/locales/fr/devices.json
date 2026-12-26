@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Terminal Web",
-    "description": "Les sessions terminales de la machine : voir les actuelles et la capacité restante. Le démarrage et l'interaction se font dans le panneau terminal de l'ancienne console.",
-    "readonly": "Vous ne pouvez que consulter ; la gestion des sessions demande un administrateur.",
-    "sessions": "Sessions actuelles",
+    "description": "Un shell sur cette machine. Les sessions démarrent ici, revues comme chaque changement, et se ferment de même ; rien ne survit à la page.",
+    "readonly": "Vous ne pouvez que regarder ; lancer un shell exige un administrateur.",
+    "sessions": "Sessions",
     "remaining": "{count} emplacements de session restants.",
     "column": {
       "profile": "Profil",
-      "id": "ID de session",
-      "state": "État"
+      "id": "Session",
+      "state": "État",
+      "actions": "Actions"
     },
     "phase": {
       "starting": "Démarre",
@@ -205,7 +206,47 @@
     "empty": "Aucune session active.",
     "httpsRequired": "Le terminal Web ne fonctionne qu'en HTTPS.",
     "error": {
-      "tls_required": "Le terminal web est disponible en HTTPS uniquement."
+      "tls_required": "Le terminal web est disponible en HTTPS uniquement.",
+      "transport": "Le shell ne s'ouvre qu'en HTTPS, depuis l'origine même de cette page.",
+      "unavailable": "Le shell est indisponible pour l'instant.",
+      "invalid": "Le terminal ne peut démarrer comme demandé.",
+      "ticket": "Le ticket à usage unique de cette session n'est plus bon. Redemandez.",
+      "form": "Choisissez un profil et une taille de 2–300 lignes par 2–500 colonnes.",
+      "forbidden": "Lancer un shell exige un administrateur.",
+      "unauthorized": "Reconnectez-vous pour utiliser le shell."
+    },
+    "start": "Démarrer une session",
+    "shell": "Shell",
+    "explainer": "Le shell tourne avec le programme propre de l'instance ({isolation}) ; son réglage est fixé par l'instance.",
+    "profile": "Profil",
+    "rows": "Lignes",
+    "cols": "Colonnes",
+    "prepare": "Revoir et démarrer",
+    "resize": "Redimensionner",
+    "connect": "Connecter",
+    "disconnect": "Déconnecter",
+    "stop": "Arrêter",
+    "connecting": "Connexion…",
+    "closed": "La session s'est fermée.",
+    "unavailable": "L'instance n'offre pas de shell pour l'instant.",
+    "runtime": {
+      "ready": "Prêt",
+      "starting": "Démarre",
+      "closed": "Fermée",
+      "stopping": "S'arrête"
+    },
+    "review": {
+      "startTitle": "Démarrer ce shell ?",
+      "startBody": "L'instance prépare le programme du profil et remet le shell à cette page.",
+      "stopTitle": "Arrêter cette session ?",
+      "stopBody": "La session et son processus s'arrêtent ; tout ce qui tourne dedans s'arrête avec.",
+      "binding": "Tourne comme : {binding}",
+      "until": "Cette revue est valable jusqu'à {until}.",
+      "apply": "Confirmer"
+    },
+    "result": {
+      "applied": "Appliqué.",
+      "failed": "Le changement n'a pas pris ({code})."
     }
   }
 }

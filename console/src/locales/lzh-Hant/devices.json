@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Web 之端",
-    "description": "本機終端之會：觀其當前與餘量。其啟與互，在舊版之臺。",
-    "readonly": "惟得觀之；掌之須管理之員。",
-    "sessions": "當前之會",
-    "remaining": "餘 {count} 會之位。",
+    "description": "本機之 shell。會於此啟，如眾事先審而後行，罷亦如之；頁去則息。",
+    "readonly": "爾惟觀之；行 shell 須執事。",
+    "sessions": "會話",
+    "remaining": "尚餘 {count} 槽。",
     "column": {
       "profile": "設",
-      "id": "會之號",
-      "state": "況"
+      "id": "會",
+      "state": "態",
+      "actions": "事"
     },
     "phase": {
       "starting": "啟中",
@@ -205,7 +206,47 @@
     "empty": "無活動之會。",
     "httpsRequired": "Web 之端惟 HTTPS 可用。",
     "error": {
-      "tls_required": "Web 終端之管唯於 HTTPS 開。"
+      "tls_required": "Web 終端之管唯於 HTTPS 開。",
+      "transport": "shell 惟 HTTPS、自本頁之源可開。",
+      "unavailable": "shell 今不可得。",
+      "invalid": "所請之端不可啟。",
+      "ticket": "此會一用之券已失效，請再取之。",
+      "form": "擇一設，度取二至三百行、二至五百列。",
+      "forbidden": "行 shell 須執事。",
+      "unauthorized": "再入而後用 shell。"
+    },
+    "start": "啟一會",
+    "shell": "Shell",
+    "explainer": "shell 以實例自具之程式行（{isolation}），其設由實例定之。",
+    "profile": "其設",
+    "rows": "行",
+    "cols": "列",
+    "prepare": "審而啟之",
+    "resize": "易其度",
+    "connect": "接之",
+    "disconnect": "斷之",
+    "stop": "止之",
+    "connecting": "方接…",
+    "closed": "會已閉。",
+    "unavailable": "實例今不施 shell。",
+    "runtime": {
+      "ready": "備",
+      "starting": "啟中",
+      "closed": "已閉",
+      "stopping": "止中"
+    },
+    "review": {
+      "startTitle": "啟此 shell 乎？",
+      "startBody": "實例備其程式，以 shell 授此頁。",
+      "stopTitle": "止此會乎？",
+      "stopBody": "會與其程式俱息；中所有者，隨之而息。",
+      "binding": "所行者：{binding}",
+      "until": "此審至 {until} 而止。",
+      "apply": "諾"
+    },
+    "result": {
+      "applied": "已行。",
+      "failed": "事未成（{code}）。"
     }
   }
 }

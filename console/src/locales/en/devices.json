@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Web terminal",
-    "description": "The machine's terminal sessions: see the current ones and the remaining capacity. Sessions start and interact in the legacy console's terminal panel.",
-    "readonly": "You can only look; session management takes an administrator.",
-    "sessions": "Current sessions",
-    "remaining": "{count} session slots remaining.",
+    "description": "A shell on this machine. Sessions are started here, reviewed like every change, and closed the same way; nothing survives the page.",
+    "readonly": "You can look; running a shell needs an administrator.",
+    "sessions": "Sessions",
+    "remaining": "{count} session slots left.",
     "column": {
       "profile": "Profile",
-      "id": "Session ID",
-      "state": "State"
+      "id": "Session",
+      "state": "State",
+      "actions": "Actions"
     },
     "phase": {
       "starting": "Starting",
@@ -205,7 +206,47 @@
     "empty": "No active sessions.",
     "httpsRequired": "The web terminal works only over HTTPS.",
     "error": {
-      "tls_required": "The web terminal is available over HTTPS only."
+      "tls_required": "The web terminal is available over HTTPS only.",
+      "transport": "The shell opens only over HTTPS, from this same page's origin.",
+      "unavailable": "The shell is unavailable right now.",
+      "invalid": "The terminal cannot be started as asked.",
+      "ticket": "The one-use ticket for this session is not good any more. Ask again.",
+      "form": "Pick a profile and a size of 2–300 rows by 2–500 columns.",
+      "forbidden": "Running a shell needs an administrator.",
+      "unauthorized": "Sign in again to use the shell."
+    },
+    "start": "Start a session",
+    "shell": "Shell",
+    "explainer": "The shell runs as the instance's own program, {isolation}. Its profile's program is fixed by the instance.",
+    "profile": "Profile",
+    "rows": "Rows",
+    "cols": "Columns",
+    "prepare": "Review the start",
+    "resize": "Resize",
+    "connect": "Connect",
+    "disconnect": "Disconnect",
+    "stop": "Stop",
+    "connecting": "Attaching…",
+    "closed": "The session closed.",
+    "unavailable": "The instance does not offer a shell right now.",
+    "runtime": {
+      "ready": "Ready",
+      "starting": "Starting",
+      "closed": "Closed",
+      "stopping": "Stopping"
+    },
+    "review": {
+      "startTitle": "Start this shell?",
+      "startBody": "The instance prepares the profile's own program and hands this page the shell.",
+      "stopTitle": "Stop this session?",
+      "stopBody": "The session and its process end; anything running inside it ends with it.",
+      "binding": "Runs as: {binding}",
+      "until": "This review is good until {until}.",
+      "apply": "Confirm"
+    },
+    "result": {
+      "applied": "Applied.",
+      "failed": "The change did not take ({code})."
     }
   }
 }

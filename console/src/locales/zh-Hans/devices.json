@@ -188,14 +188,15 @@
   },
   "terminal": {
     "title": "Web 终端",
-    "description": "本机的终端会话：查看当前会话与剩余容量。会话的启动与交互在旧版控制台的终端面板里。",
-    "readonly": "你只能查看；会话管理需要管理员。",
-    "sessions": "当前会话",
-    "remaining": "剩余 {count} 个会话槽位。",
+    "description": "本机的 shell。会话在这里启动，与其他变更一样先经审查，也以同样方式关闭；页面离开即结束。",
+    "readonly": "你只能查看；运行 shell 需要管理员。",
+    "sessions": "会话",
+    "remaining": "还剩 {count} 个会话槽位。",
     "column": {
       "profile": "配置",
-      "id": "会话 ID",
-      "state": "状态"
+      "id": "会话",
+      "state": "状态",
+      "actions": "操作"
     },
     "phase": {
       "starting": "启动中",
@@ -205,7 +206,47 @@
     "empty": "没有活动的会话。",
     "httpsRequired": "Web 终端只在 HTTPS 下可用。",
     "error": {
-      "tls_required": "Web 终端只在 HTTPS 下开放。"
+      "tls_required": "Web 终端只在 HTTPS 下开放。",
+      "transport": "shell 只能在 HTTPS 下、从本页所在源打开。",
+      "unavailable": "shell 当前不可用。",
+      "invalid": "无法按所请启动终端。",
+      "ticket": "该会话的一次性票据已失效，请重新获取。",
+      "form": "请选择配置，尺寸为 2–300 行、2–500 列。",
+      "forbidden": "运行 shell 需要管理员。",
+      "unauthorized": "请重新登录后使用 shell。"
+    },
+    "start": "启动会话",
+    "shell": "Shell",
+    "explainer": "shell 以实例自备的程序运行（{isolation}），其配置由实例固定。",
+    "profile": "配置",
+    "rows": "行数",
+    "cols": "列数",
+    "prepare": "审查并启动",
+    "resize": "调整大小",
+    "connect": "连接",
+    "disconnect": "断开",
+    "stop": "停止",
+    "connecting": "正在接入…",
+    "closed": "会话已关闭。",
+    "unavailable": "实例当前不提供 shell。",
+    "runtime": {
+      "ready": "就绪",
+      "starting": "启动中",
+      "closed": "已关闭",
+      "stopping": "停止中"
+    },
+    "review": {
+      "startTitle": "启动这个 shell？",
+      "startBody": "实例将准备配置所属的程序，并把 shell 交给本页。",
+      "stopTitle": "停止这个会话？",
+      "stopBody": "会话及其进程一并结束；其中正在运行的东西随之结束。",
+      "binding": "运行身份：{binding}",
+      "until": "本次审查有效期至 {until}。",
+      "apply": "确认"
+    },
+    "result": {
+      "applied": "已生效。",
+      "failed": "变更未生效（{code}）。"
     }
   }
 }
