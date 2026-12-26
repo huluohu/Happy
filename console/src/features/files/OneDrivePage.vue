@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
+import AppDialog from "../../components/ui/AppDialog.vue";
 import AppEmptyState from "../../components/ui/AppEmptyState.vue";
 import AppField from "../../components/ui/AppField.vue";
 import AppInput from "../../components/ui/AppInput.vue";
@@ -102,7 +103,7 @@ async function startConnectFlow(): Promise<void> {
     // finishes when the callback lands.
     window.open(link, "_blank", "noopener");
     await queryClient.invalidateQueries({ queryKey: ["onedrive-status"] });
-  } catch (e) {
+  } catch {
     connectError.value = t("files.onedrive.error.connect");
   } finally {
     connectBusy.value = false;
