@@ -256,7 +256,7 @@ function writeFail(e: unknown, fallback: string): void {
         "dav_write_disabled",
         "dav_delete_unconfirmed",
       ].includes(e.message)
-      ? `files.davwrite.error.${e.message}`
+      ? `files.davsource.davwrite.error.${e.message}`
       : fallback,
   );
 }
@@ -273,7 +273,7 @@ async function makeFolder(): Promise<void> {
     writeNotice.value = t("files.davsource.davwrite.made");
     mkdirName.value = "";
   } catch (e) {
-    writeFail(e, "files.davwrite.error.failed");
+    writeFail(e, "files.davsource.davwrite.error.failed");
   } finally {
     writeBusy.value = false;
   }
@@ -301,7 +301,7 @@ async function upload(): Promise<void> {
     writeNotice.value = t("files.davsource.davwrite.pushed");
     picked.value = null;
   } catch (e) {
-    writeFail(e, "files.davwrite.error.failed");
+    writeFail(e, "files.davsource.davwrite.error.failed");
   } finally {
     writeBusy.value = false;
   }
@@ -325,7 +325,7 @@ async function renameEntryHere(): Promise<void> {
     renameFrom.value = "";
     renameTo.value = "";
   } catch (e) {
-    writeFail(e, "files.davwrite.error.failed");
+    writeFail(e, "files.davsource.davwrite.error.failed");
   } finally {
     writeBusy.value = false;
   }
@@ -346,7 +346,7 @@ async function removeEntry(): Promise<void> {
     writeNotice.value = t("files.davsource.davwrite.deleted");
     deleteName.value = "";
   } catch (e) {
-    writeFail(e, "files.davwrite.error.failed");
+    writeFail(e, "files.davsource.davwrite.error.failed");
   } finally {
     writeBusy.value = false;
   }
@@ -512,8 +512,15 @@ async function restoreHere(): Promise<void> {
     </p>
 
     <template v-else-if="writable">
-      <!-- the instance was started without the source registry -->
-      <p v-if="notEnabled" class="px-5 py-4 text-[13px] text-muted">
+      <!-- The instance was started without the source registry. That alone
+           is not the whole answer: where it binds its writers offline (the
+           registered source), the writing, sync and recovery cards below
+           still stand; only a registry-off instance with no writer shows
+           the plain note. -->
+      <p
+        v-if="notEnabled && !writeStatus?.bound"
+        class="px-5 py-4 text-[13px] text-muted"
+      >
         {{ t("files.davsource.notEnabled") }}
       </p>
 
@@ -585,311 +592,311 @@ async function restoreHere(): Promise<void> {
             </button>
           </li>
         </ul>
+      </template>
 
-        <!-- writing into the bound source -->
-        <div
-          v-if="writeStatus"
-          class="grid gap-3 border-t border-hair px-5 pt-4"
-        >
-          <div class="flex flex-wrap items-center gap-2">
-            <AppStatus :tone="writeStatus.bound ? 'ok' : 'muted'">
-              {{
-                writeStatus.bound
-                  ? t("files.davsource.davwrite.bound")
-                  : t("files.davsource.davwrite.disabled")
-              }}
-            </AppStatus>
-            <span v-if="writeStatus.bound" class="tnum text-xs text-muted">
-              {{
-                t("files.davsource.davwrite.limit", {
-                  bytes: writeStatus.maxBytes,
-                })
-              }}
-            </span>
-          </div>
-          <AppAlert v-if="writeProblem" tone="error">{{
-            writeProblem
-          }}</AppAlert>
-          <AppAlert v-if="writeNotice" tone="notice">{{
-            writeNotice
-          }}</AppAlert>
-          <template v-if="writeStatus.bound">
-            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-              <AppField v-slot="{ id }" :label="t('files.davwrite.newFolder')">
-                <AppInput
-                  :id="id"
-                  v-model="mkdirName"
-                  name="dav-mkdir-name"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <AppButton
-                class="sm:w-fit"
-                :disabled="writeBusy || !mkdirName.trim()"
-                @click="makeFolder"
-              >
-                {{ t("files.davsource.davwrite.mkdir") }}
-              </AppButton>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-              <AppField v-slot="{ id }" :label="t('files.davwrite.file')">
-                <input
-                  :id="id"
-                  type="file"
-                  class="text-[13px]"
-                  @change="pickFile"
-                />
-              </AppField>
-              <AppButton
-                class="sm:w-fit"
-                :disabled="writeBusy || !picked"
-                @click="upload"
-              >
-                {{ t("files.davsource.davwrite.upload") }}
-              </AppButton>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-3 sm:items-end">
-              <AppField v-slot="{ id }" :label="t('files.davwrite.etag')">
-                <AppInput
-                  :id="id"
-                  v-model="ifMatch"
-                  name="dav-etag"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <AppField v-slot="{ id }" :label="t('files.davwrite.renameFrom')">
-                <AppInput
-                  :id="id"
-                  v-model="renameFrom"
-                  name="dav-rename-from"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <AppField v-slot="{ id }" :label="t('files.davwrite.renameTo')">
-                <AppInput
-                  :id="id"
-                  v-model="renameTo"
-                  name="dav-rename-to"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-            </div>
-            <div class="flex justify-end">
-              <AppButton
-                :disabled="writeBusy || !renameFrom.trim() || !renameTo.trim()"
-                @click="renameEntryHere"
-              >
-                {{ t("files.davsource.davwrite.rename") }}
-              </AppButton>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-              <AppField v-slot="{ id }" :label="t('files.davwrite.deleteName')">
-                <AppInput
-                  :id="id"
-                  v-model="deleteName"
-                  name="dav-delete-name"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <AppButton
-                class="sm:w-fit"
-                :disabled="writeBusy || !deleteName.trim()"
-                @click="removeEntry"
-              >
-                {{ t("files.davsource.davwrite.delete") }}
-              </AppButton>
-            </div>
-            <p class="text-xs text-muted">
-              {{ t("files.davsource.davwrite.explain") }}
-            </p>
-          </template>
-          <p v-else class="text-xs text-muted">
-            {{ t("files.davsource.davwrite.disabledNote") }}
-          </p>
+      <!-- writing into the bound source -->
+      <div
+        v-if="writeStatus"
+        class="grid gap-3 border-t border-hair px-5 pt-4"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <AppStatus :tone="writeStatus.bound ? 'ok' : 'muted'">
+            {{
+              writeStatus.bound
+                ? t("files.davsource.davwrite.bound")
+                : t("files.davsource.davwrite.disabled")
+            }}
+          </AppStatus>
+          <span v-if="writeStatus.bound" class="tnum text-xs text-muted">
+            {{
+              t("files.davsource.davwrite.limit", {
+                bytes: writeStatus.maxBytes,
+              })
+            }}
+          </span>
         </div>
-
-        <!-- the sync between two collections -->
-        <div
-          v-if="writeStatus?.bound"
-          class="grid gap-3 border-t border-hair px-5 pt-4"
-        >
-          <p class="text-[13px] font-medium">
-            {{ t("files.davsource.sync.title") }}
-          </p>
-          <AppAlert v-if="syncProblem" tone="error">{{ syncProblem }}</AppAlert>
-          <AppAlert v-if="syncNotice" tone="notice">{{ syncNotice }}</AppAlert>
-          <template v-if="!syncPlan">
-            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-              <AppField v-slot="{ id }" :label="t('files.davsource.sync.from')">
-                <AppInput
-                  :id="id"
-                  v-model="syncForm.from"
-                  name="sync-from"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <AppField v-slot="{ id }" :label="t('files.davsource.sync.to')">
-                <AppInput
-                  :id="id"
-                  v-model="syncForm.to"
-                  name="sync-to"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
-              <AppField
-                v-slot="{ id }"
-                :label="t('files.davsource.sync.folder')"
-                :hint="t('files.davsource.sync.folderHint')"
-              >
-                <AppInput
-                  :id="id"
-                  v-model="syncForm.folder"
-                  name="sync-folder"
-                  autocomplete="off"
-                  :spellcheck="false"
-                  class="font-mono"
-                />
-              </AppField>
-              <div class="flex flex-wrap items-center gap-4 pb-1">
-                <AppCheckbox v-model="syncForm.bidirectional">
-                  {{ t("files.davsource.sync.bidirectional") }}
-                </AppCheckbox>
-                <AppCheckbox v-model="syncForm.recursive">
-                  {{ t("files.davsource.sync.recursive") }}
-                </AppCheckbox>
-              </div>
-            </div>
-            <div class="flex justify-end">
-              <AppButton
-                :disabled="
-                  syncBusy || !syncForm.from.trim() || !syncForm.to.trim()
-                "
-                :loading="syncBusy"
-                @click="runSyncPreview"
-              >
-                {{ t("files.davsource.sync.preview") }}
-              </AppButton>
-            </div>
-          </template>
-          <template v-else>
-            <p class="text-[13px]">
-              {{
-                t("files.davsource.sync.planBody", {
-                  missing: syncPlan.missing,
-                  dirs: syncPlan.subdirectories,
-                  conflicts: syncPlan.conflicts,
-                })
-              }}
-            </p>
-            <div class="flex justify-end gap-2">
-              <AppButton :disabled="syncBusy" @click="dismissSync">{{
-                t("common.cancel")
-              }}</AppButton>
-              <AppButton
-                variant="primary"
-                :loading="syncBusy"
-                @click="runSyncApply"
-              >
-                {{ t("files.davsource.sync.apply") }}
-              </AppButton>
-            </div>
-          </template>
-        </div>
-
-        <!-- the recovery of a deleted file -->
-        <div
-          v-if="writeStatus?.bound"
-          class="grid gap-3 border-t border-hair px-5 pt-4"
-        >
-          <p class="text-[13px] font-medium">
-            {{ t("files.davsource.recovery.title") }}
-          </p>
-          <AppAlert v-if="recoveryProblem" tone="error">{{
-            recoveryProblem
-          }}</AppAlert>
-          <AppAlert v-if="recoveryNotice" tone="notice">{{
-            recoveryNotice
-          }}</AppAlert>
-          <div
-            class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
-          >
-            <AppField
-              v-slot="{ id }"
-              :label="t('files.davsource.recovery.id')"
-              :hint="t('files.davsource.recovery.idHint')"
-            >
+        <AppAlert v-if="writeProblem" tone="error">{{
+          writeProblem
+        }}</AppAlert>
+        <AppAlert v-if="writeNotice" tone="notice">{{
+          writeNotice
+        }}</AppAlert>
+        <template v-if="writeStatus.bound">
+          <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.newFolder')">
               <AppInput
                 :id="id"
-                v-model="recoveryId"
-                name="recovery-id"
+                v-model="mkdirName"
+                name="dav-mkdir-name"
                 autocomplete="off"
                 :spellcheck="false"
                 class="font-mono"
               />
             </AppField>
             <AppButton
-              :disabled="recoveryBusy || !recoveryId.trim()"
-              :loading="recoveryBusy"
-              @click="openRecovery"
+              class="sm:w-fit"
+              :disabled="writeBusy || !mkdirName.trim()"
+              @click="makeFolder"
             >
-              {{ t("files.davsource.recovery.open") }}
+              {{ t("files.davsource.davwrite.mkdir") }}
             </AppButton>
           </div>
-          <div
-            v-if="recoveryPreview"
-            class="grid gap-2 rounded-card bg-raised px-4 py-3 text-[13px]"
-          >
-            <p class="font-medium">{{ recoveryPreview.name }}</p>
-            <p class="tnum text-xs text-muted">
-              {{
-                t("files.davsource.recovery.bytes", {
-                  bytes: recoveryPreview.bytes,
-                })
-              }}
-            </p>
-            <p class="break-all font-mono text-xs text-muted">
-              {{ recoveryPreview.sha256 }}
-            </p>
-            <div class="flex flex-wrap justify-end gap-2">
-              <AppButton
-                size="sm"
-                :disabled="recoveryBusy"
-                @click="downloadRecoveryFile"
-              >
-                {{ t("files.davsource.recovery.download") }}
-              </AppButton>
-              <AppButton
-                v-if="recoveryPreview.canRestore"
-                size="sm"
-                variant="primary"
-                :disabled="recoveryBusy"
-                @click="restoreHere"
-              >
-                {{ t("files.davsource.recovery.restore") }}
-              </AppButton>
-              <AppStatus v-else tone="muted">
-                {{ t("files.davsource.recovery.notRestorable") }}
-              </AppStatus>
+          <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.file')">
+              <input
+                :id="id"
+                type="file"
+                class="text-[13px]"
+                @change="pickFile"
+              />
+            </AppField>
+            <AppButton
+              class="sm:w-fit"
+              :disabled="writeBusy || !picked"
+              @click="upload"
+            >
+              {{ t("files.davsource.davwrite.upload") }}
+            </AppButton>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-3 sm:items-end">
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.etag')">
+              <AppInput
+                :id="id"
+                v-model="ifMatch"
+                name="dav-etag"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.renameFrom')">
+              <AppInput
+                :id="id"
+                v-model="renameFrom"
+                name="dav-rename-from"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.renameTo')">
+              <AppInput
+                :id="id"
+                v-model="renameTo"
+                name="dav-rename-to"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+          </div>
+          <div class="flex justify-end">
+            <AppButton
+              :disabled="writeBusy || !renameFrom.trim() || !renameTo.trim()"
+              @click="renameEntryHere"
+            >
+              {{ t("files.davsource.davwrite.rename") }}
+            </AppButton>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+            <AppField v-slot="{ id }" :label="t('files.davsource.davwrite.deleteName')">
+              <AppInput
+                :id="id"
+                v-model="deleteName"
+                name="dav-delete-name"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <AppButton
+              class="sm:w-fit"
+              :disabled="writeBusy || !deleteName.trim()"
+              @click="removeEntry"
+            >
+              {{ t("files.davsource.davwrite.delete") }}
+            </AppButton>
+          </div>
+          <p class="text-xs text-muted">
+            {{ t("files.davsource.davwrite.explain") }}
+          </p>
+        </template>
+        <p v-else class="text-xs text-muted">
+          {{ t("files.davsource.davwrite.disabledNote") }}
+        </p>
+      </div>
+
+      <!-- the sync between two collections -->
+      <div
+        v-if="writeStatus?.bound"
+        class="grid gap-3 border-t border-hair px-5 pt-4"
+      >
+        <p class="text-[13px] font-medium">
+          {{ t("files.davsource.sync.title") }}
+        </p>
+        <AppAlert v-if="syncProblem" tone="error">{{ syncProblem }}</AppAlert>
+        <AppAlert v-if="syncNotice" tone="notice">{{ syncNotice }}</AppAlert>
+        <template v-if="!syncPlan">
+          <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+            <AppField v-slot="{ id }" :label="t('files.davsource.sync.from')">
+              <AppInput
+                :id="id"
+                v-model="syncForm.from"
+                name="sync-from"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <AppField v-slot="{ id }" :label="t('files.davsource.sync.to')">
+              <AppInput
+                :id="id"
+                v-model="syncForm.to"
+                name="sync-to"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.sync.folder')"
+              :hint="t('files.davsource.sync.folderHint')"
+            >
+              <AppInput
+                :id="id"
+                v-model="syncForm.folder"
+                name="sync-folder"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <div class="flex flex-wrap items-center gap-4 pb-1">
+              <AppCheckbox v-model="syncForm.bidirectional">
+                {{ t("files.davsource.sync.bidirectional") }}
+              </AppCheckbox>
+              <AppCheckbox v-model="syncForm.recursive">
+                {{ t("files.davsource.sync.recursive") }}
+              </AppCheckbox>
             </div>
           </div>
+          <div class="flex justify-end">
+            <AppButton
+              :disabled="
+                syncBusy || !syncForm.from.trim() || !syncForm.to.trim()
+              "
+              :loading="syncBusy"
+              @click="runSyncPreview"
+            >
+              {{ t("files.davsource.sync.preview") }}
+            </AppButton>
+          </div>
+        </template>
+        <template v-else>
+          <p class="text-[13px]">
+            {{
+              t("files.davsource.sync.planBody", {
+                missing: syncPlan.missing,
+                dirs: syncPlan.subdirectories,
+                conflicts: syncPlan.conflicts,
+              })
+            }}
+          </p>
+          <div class="flex justify-end gap-2">
+            <AppButton :disabled="syncBusy" @click="dismissSync">{{
+              t("common.cancel")
+            }}</AppButton>
+            <AppButton
+              variant="primary"
+              :loading="syncBusy"
+              @click="runSyncApply"
+            >
+              {{ t("files.davsource.sync.apply") }}
+            </AppButton>
+          </div>
+        </template>
+      </div>
+
+      <!-- the recovery of a deleted file -->
+      <div
+        v-if="writeStatus?.bound"
+        class="grid gap-3 border-t border-hair px-5 pt-4"
+      >
+        <p class="text-[13px] font-medium">
+          {{ t("files.davsource.recovery.title") }}
+        </p>
+        <AppAlert v-if="recoveryProblem" tone="error">{{
+          recoveryProblem
+        }}</AppAlert>
+        <AppAlert v-if="recoveryNotice" tone="notice">{{
+          recoveryNotice
+        }}</AppAlert>
+        <div
+          class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+        >
+          <AppField
+            v-slot="{ id }"
+            :label="t('files.davsource.recovery.id')"
+            :hint="t('files.davsource.recovery.idHint')"
+          >
+            <AppInput
+              :id="id"
+              v-model="recoveryId"
+              name="recovery-id"
+              autocomplete="off"
+              :spellcheck="false"
+              class="font-mono"
+            />
+          </AppField>
+          <AppButton
+            :disabled="recoveryBusy || !recoveryId.trim()"
+            :loading="recoveryBusy"
+            @click="openRecovery"
+          >
+            {{ t("files.davsource.recovery.open") }}
+          </AppButton>
         </div>
-      </template>
+        <div
+          v-if="recoveryPreview"
+          class="grid gap-2 rounded-card bg-raised px-4 py-3 text-[13px]"
+        >
+          <p class="font-medium">{{ recoveryPreview.name }}</p>
+          <p class="tnum text-xs text-muted">
+            {{
+              t("files.davsource.recovery.bytes", {
+                bytes: recoveryPreview.bytes,
+              })
+            }}
+          </p>
+          <p class="break-all font-mono text-xs text-muted">
+            {{ recoveryPreview.sha256 }}
+          </p>
+          <div class="flex flex-wrap justify-end gap-2">
+            <AppButton
+              size="sm"
+              :disabled="recoveryBusy"
+              @click="downloadRecoveryFile"
+            >
+              {{ t("files.davsource.recovery.download") }}
+            </AppButton>
+            <AppButton
+              v-if="recoveryPreview.canRestore"
+              size="sm"
+              variant="primary"
+              :disabled="recoveryBusy"
+              @click="restoreHere"
+            >
+              {{ t("files.davsource.recovery.restore") }}
+            </AppButton>
+            <AppStatus v-else tone="muted">
+              {{ t("files.davsource.recovery.notRestorable") }}
+            </AppStatus>
+          </div>
+        </div>
+      </div>
     </template>
   </AppCard>
 

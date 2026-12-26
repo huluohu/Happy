@@ -150,13 +150,16 @@ const failure = (action: WriteAction) => (status: number, code: string) => {
   throw new Error(code || `dav_${action}_failed`);
 };
 
-/** Asks whether a writer is bound; a disabled source answers 404 here. */
+/** Asks whether a writer is bound; a disabled source answers 404 here.
+ * The availability probe reads the create writer's own status — the upload
+ * it bounds is the widest of the write capabilities, and its answer carries
+ * the byte limit the upload obeys. */
 export async function loadWrite(): Promise<{
   sourceId: string;
   maxBytes: number;
 }> {
   const authority = writeAuthority();
-  const response = await writeFetch("", authority);
+  const response = await writeFetch("/create", authority);
   if (response.status === 404) throw new Error("dav_write_disabled");
   if (!response.ok) throw new Error("files_forbidden");
   const value = await reply(response, 2);
@@ -203,9 +206,10 @@ export async function makeFolder(
     fail(409, "dav_mkdir_failed");
   }
   if (response.status !== 201) fail(response.status, "dav_mkdir_failed");
-  await reply(response, 2).catch(() => {
+  const made = await reply(response, 1).catch(() => {
     throw new Error("dav_mkdir_unconfirmed");
   });
+  if (made.created !== true) throw new Error("dav_mkdir_unconfirmed");
 }
 
 /** Carries one file in, up to the bound writer's stated limit. */
@@ -234,12 +238,33 @@ export async function uploadFile(
   const stamps = sessionStamps();
   if (!stamps || stamps.session !== authority.session)
     throw new Error("files_forbidden");
-  const response = await rawPost(`/api/files/dav-source/write/create`, file, {
-    "X-Happy-Session": authority.session,
-    "X-Happy-Owner": authority.owner,
-    "X-Happy-DAV-Source": sourceId,
-    "X-Happy-DAV-Folder": folder.length ? folder.join("\n") : "",
-    "Content-Type": file.type || "application/octet-stream",
+  // The instance takes the upload's metadata in one base64url header —
+  // the file's own digest binds what the browser read to what the source
+  // must hold — and the body travels as bare octets.
+  let sha256: string;
+  let bytes: Blob;
+  try {
+    const raw = await file.arrayBuffer();
+    if (raw.byteLength !== file.size) throw new Error("files_invalid");
+    const digest = await crypto.subtle.digest("SHA-256", raw);
+    sha256 = Array.from(new Uint8Array(digest), (part) =>
+      part.toString(16).padStart(2, "0"),
+    ).join("");
+    bytes = new Blob([raw], { type: "application/octet-stream" });
+  } catch {
+    throw new Error("files_invalid");
+  }
+  const envelope = new TextEncoder().encode(
+    JSON.stringify({ sourceId, folder, name: file.name, sha256, confirm: true }),
+  );
+  if (envelope.length > 4608) throw new Error("files_invalid");
+  const metadata = btoa(String.fromCharCode(...envelope))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+  const response = await rawPost(`/api/files/dav-source/write/create`, bytes, {
+    "Content-Type": "application/octet-stream",
+    "X-Happy-DAV-Create": metadata,
     "Content-Length": String(file.size),
   });
   const fail = failure("create");
@@ -252,12 +277,17 @@ export async function uploadFile(
     fail(409, "dav_upload_failed");
   }
   if (response.status !== 201) fail(response.status, "dav_upload_failed");
-  await reply(response, 2).catch(() => {
+  const value = await reply(response, 2).catch(() => {
     throw new Error("dav_upload_unconfirmed");
   });
+  if (value.created !== true || value.sha256 !== sha256)
+    throw new Error("dav_upload_unconfirmed");
 }
 
-/** Reads the file back, digesting it for the rename/delete confirmations. */
+/** Reads the file back, digesting it for the rename/delete confirmations.
+ * The read rides the source's download route — a reviewed POST whose body
+ * carries the ETag the browser saw — and the digest binds this version to
+ * the change about to happen. */
 async function versionDigest(
   action: "rename" | "delete",
   authority: WriteAuthority,
@@ -265,17 +295,18 @@ async function versionDigest(
   folder: string[],
   ifMatch: string,
 ): Promise<string> {
-  const response = await writeFetch("", authority).catch(() => {
-    throw new Error("files_forbidden");
-  });
-  if (!response.ok) throw new Error("files_forbidden");
-  void response;
-  // The digest comes from the file itself, read through the source's read
-  // route with the ETag the browser saw.
-  const read = await fetch(
-    `/api/files/dav-source/download?folder=${encodeURIComponent(folder.join("/"))}&name=${encodeURIComponent(name)}`,
-    { headers: { "X-Happy-Session": authority.session, "If-Match": ifMatch } },
-  ).catch(() => {
+  void action;
+  const read = await fetch("/api/files/dav-source/download", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: {
+      "X-Happy-Session": authority.session,
+      "X-Happy-Owner": authority.owner,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ folder, name, ifMatch }),
+  }).catch(() => {
     throw new Error("files_invalid");
   });
   if (!read.ok) throw new Error("files_invalid");
@@ -284,7 +315,6 @@ async function versionDigest(
   });
   if (bytes.byteLength > UPLOAD_LIMIT) throw new Error("files_invalid");
   const digest = await crypto.subtle.digest("SHA-256", bytes);
-  void action;
   return Array.from(new Uint8Array(digest), (part) =>
     part.toString(16).padStart(2, "0"),
   ).join("");
