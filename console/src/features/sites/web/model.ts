@@ -334,9 +334,10 @@ export type DraftProblems = Partial<Record<Field, string>>;
 function staticHTMLPath(value: string): boolean {
   return (
     !!value &&
-    !/[%\\:?#\u0000]/u.test(value) &&
+    !value.includes("\u0000") &&
+    !/[%\\:?#]/u.test(value) &&
     value.split("/").every((part) => !!part && !part.startsWith(".")) &&
-    /\.html$/.test(value)
+    /\\.html$/.test(value)
   );
 }
 
