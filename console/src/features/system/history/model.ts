@@ -111,14 +111,30 @@ export function previewPolicy(
   });
 }
 
-export function executePolicy(planId: string): Promise<unknown> {
+export function executePolicy(
+  planId: string,
+  key: string,
+): Promise<{ status: string }> {
   return request<unknown>("/api/access-log/execute", {
     method: "POST",
-    body: {
-      planId,
-      key: `k-${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
-      confirm: true,
-    },
+    body: { planId, key, confirm: true },
+  }).then((value) => {
+    const v = (value ?? {}) as Record<string, unknown>;
+    return { status: typeof v.status === "string" ? v.status : "unknown" };
+  });
+}
+
+/** Reads the policy change back, when the answer to confirming it was lost. */
+export function policyReceipt(
+  planId: string,
+  key: string,
+): Promise<{ status: string }> {
+  return request<unknown>("/api/access-log/receipt", {
+    method: "POST",
+    body: { planId, key },
+  }).then((value) => {
+    const v = (value ?? {}) as Record<string, unknown>;
+    return { status: typeof v.status === "string" ? v.status : "unknown" };
   });
 }
 

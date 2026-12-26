@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { executionKey } from "../../app/api";
 import AppAlert from "../../components/ui/AppAlert.vue";
 import AppButton from "../../components/ui/AppButton.vue";
 import AppCard from "../../components/ui/AppCard.vue";
@@ -26,6 +27,7 @@ import {
   cancelPolicy,
   executePolicy,
   fetchAccessLogState,
+  policyReceipt,
   previewPolicy,
   queryAccessLog,
   type AccessLogEntry,
@@ -254,6 +256,7 @@ async function restoreSnapshot(
     reviewKind.value = "restore";
     review.value = {
       planId: plan.id,
+      key: executionKey(),
       changes: [
         {
           field: t("system.history.column.action"),
@@ -361,6 +364,8 @@ const editProblem = ref("");
 const reviewKind = ref<"policy" | "restore">("policy");
 const review = ref<{
   planId: string;
+  /** The key the ask will be confirmed with. */
+  key: string;
   changes: { field: string; before: string; after: string }[];
 } | null>(null);
 const reviewProblem = ref("");
@@ -402,6 +407,7 @@ async function submitPolicy(): Promise<void> {
     });
     review.value = {
       planId: plan.id,
+      key: executionKey(),
       changes: [
         {
           field: "enabled",
@@ -434,14 +440,29 @@ async function applyReview(): Promise<void> {
   busy.value = true;
   reviewProblem.value = "";
   try {
-    if (reviewKind.value === "restore")
+    if (reviewKind.value === "restore") {
       await executeService({ id: current.planId } as never);
-    else await executePolicy(current.planId);
-    review.value = null;
-    notice.value = { tone: "notice", text: t("system.history.result.applied") };
-    if (reviewKind.value === "restore")
+      review.value = null;
+      notice.value = {
+        tone: "notice",
+        text: t("system.history.result.applied"),
+      };
       await queryClient.invalidateQueries({ queryKey: ["history-state"] });
-    await refresh();
+      await refresh();
+    } else {
+      const job = await executePolicy(current.planId, current.key);
+      // An answer that went missing is read back by the key it was asked with.
+      const settled =
+        job.status === "unknown"
+          ? await policyReceipt(current.planId, current.key)
+          : job;
+      review.value = null;
+      notice.value =
+        settled.status === "succeeded"
+          ? { tone: "notice", text: t("system.history.result.applied") }
+          : { tone: "error", text: t("common.error.generic") };
+      await refresh();
+    }
   } catch (e) {
     reviewProblem.value = t(
       reviewKind.value === "restore" ? serviceProblem(e) : accessLogProblem(e),
