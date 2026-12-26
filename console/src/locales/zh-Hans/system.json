@@ -21,24 +21,58 @@
       "service": "服务名",
       "status": "状态类",
       "retentionHours": "保留小时数",
-      "maxEntries": "最大条数"
+      "maxEntries": "最大条数",
+      "action": "动作",
+      "from": "起",
+      "until": "止",
+      "limit": "每页条数"
     },
     "column": {
       "at": "时间",
       "service": "服务",
       "method": "方法",
       "status": "状态",
-      "duration": "耗时"
+      "duration": "耗时",
+      "action": "动作",
+      "result": "结果",
+      "actor": "操作者"
     },
     "error": {
       "blocked": "审计记录暂被阻塞。",
       "unknown": "审计记录结果未知。",
       "invalid": "审计查询无法接受。",
-      "numbers": "小时数与条数须为正整数。"
+      "numbers": "小时数与条数须为正整数。",
+      "query": "查询不可接受。请检查时间与动作名称。",
+      "forbidden": "读取记录需要管理员。"
     },
     "result": {
       "applied": "已应用。"
-    }
+    },
+    "tab": {
+      "access": "访问日志",
+      "audit": "审计日志",
+      "jobs": "作业与快照"
+    },
+    "auditTitle": "实例自己的记录",
+    "auditEmpty": "记录中没有匹配的条目。",
+    "jobsTitle": "作业",
+    "jobsEmpty": "还没有作业。",
+    "snapshotsTitle": "配置快照",
+    "snapshotsBody": "实例提交的每个版本都会留下当时的各服务；此处列出最近十个。载入即是把该服务的存量形态放回评审，与其他变更一样。",
+    "snapshotServices": "{n} 个服务",
+    "snapshotEmpty": "该快照没有服务。",
+    "load": "展开",
+    "hide": "收起",
+    "restore": "恢复",
+    "snapshotNow": "服务现在的形态",
+    "snapshotRestore": "版本 {version} 中的形态",
+    "back": "上一页",
+    "exportMd": "本页（Markdown）",
+    "exportCsv": "本页（CSV）",
+    "exportAllMd": "全部（Markdown）",
+    "exportAllCsv": "全部（CSV）",
+    "snapshotAt": "记录截至 {time}",
+    "restoreTitle": "把该服务恢复为该版本中的形态？"
   },
   "ipdb": {
     "title": "IP 地址库",

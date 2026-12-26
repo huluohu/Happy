@@ -21,24 +21,58 @@
       "service": "Service",
       "status": "Classe d'état",
       "retentionHours": "Heures de rétention",
-      "maxEntries": "Entrées max"
+      "maxEntries": "Entrées max",
+      "action": "Action",
+      "from": "Du",
+      "until": "Au",
+      "limit": "Taille de page"
     },
     "column": {
-      "at": "Heure",
+      "at": "Quand",
       "service": "Service",
       "method": "Méthode",
       "status": "État",
-      "duration": "Durée"
+      "duration": "Durée",
+      "action": "Action",
+      "result": "Résultat",
+      "actor": "Par"
     },
     "error": {
       "blocked": "Le journal d'audit est temporairement bloqué.",
       "unknown": "Le résultat du journal d'audit est inconnu.",
       "invalid": "La requête d'audit ne peut être acceptée.",
-      "numbers": "Heures et entrées doivent être des entiers positifs."
+      "numbers": "Heures et entrées doivent être des entiers positifs.",
+      "query": "La requête n'est pas acceptable. Vérifiez les heures et le nom de l'action.",
+      "forbidden": "Lire le registre exige un administrateur."
     },
     "result": {
       "applied": "Appliqué."
-    }
+    },
+    "tab": {
+      "access": "Journal d'accès",
+      "audit": "Journal d'audit",
+      "jobs": "Tâches et instantanés"
+    },
+    "auditTitle": "Le propre registre de l'instance",
+    "auditEmpty": "Rien dans le registre ne correspond.",
+    "jobsTitle": "Tâches",
+    "jobsEmpty": "Aucune tâche pour l'instant.",
+    "snapshotsTitle": "Instantanés de configuration",
+    "snapshotsBody": "Chaque version que l'instance a validée laisse ses services derrière ; les dix dernières sont listées. Charger l'une remet la forme stockée de ce service en revue, comme tout changement.",
+    "snapshotServices": "{n} services",
+    "snapshotEmpty": "Cet instantané ne tient aucun service.",
+    "load": "Afficher",
+    "hide": "Replier",
+    "restore": "Restaurer",
+    "snapshotNow": "Le service tel qu'il est maintenant",
+    "snapshotRestore": "Le service tel que la version {version} le tenait",
+    "back": "Retour",
+    "exportMd": "Cette page (Markdown)",
+    "exportCsv": "Cette page (CSV)",
+    "exportAllMd": "Tout (Markdown)",
+    "exportAllCsv": "Tout (CSV)",
+    "snapshotAt": "Le registre au {time}",
+    "restoreTitle": "Remettre ce service comme la version le tenait ?"
   },
   "ipdb": {
     "title": "Base IP",

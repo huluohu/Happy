@@ -21,24 +21,58 @@
       "service": "服名",
       "status": "態類",
       "retentionHours": "存之時數",
-      "maxEntries": "至多條數"
+      "maxEntries": "至多條數",
+      "action": "所為",
+      "from": "始",
+      "until": "訖",
+      "limit": "每頁之數"
     },
     "column": {
       "at": "時",
-      "service": "服",
+      "service": "役",
       "method": "法",
       "status": "態",
-      "duration": "耗"
+      "duration": "耗",
+      "action": "所為",
+      "result": "果",
+      "actor": "行者"
     },
     "error": {
       "blocked": "察錄暫塞。",
       "unknown": "察錄之果未卜。",
       "invalid": "察之問不可受。",
-      "numbers": "時數與條數須正整。"
+      "numbers": "時數與條數須正整。",
+      "query": "所問不可受。察其時與所為之名。",
+      "forbidden": "讀籍須執事。"
     },
     "result": {
       "applied": "已行。"
-    }
+    },
+    "tab": {
+      "access": "存取之籍",
+      "audit": "稽核之籍",
+      "jobs": "務與舊制"
+    },
+    "auditTitle": "實例自記之籍",
+    "auditEmpty": "籍中無所合。",
+    "jobsTitle": "諸務",
+    "jobsEmpty": "尚無務。",
+    "snapshotsTitle": "制之舊本",
+    "snapshotsBody": "實例所行之制，各留其本；列最近之十。取之者，復其役之舊形，審而後行，如眾事。",
+    "snapshotServices": "役 {n}",
+    "snapshotEmpty": "此本無役。",
+    "load": "展之",
+    "hide": "斂之",
+    "restore": "復之",
+    "snapshotNow": "役今之形",
+    "snapshotRestore": "本 {version} 之形",
+    "back": "前頁",
+    "exportMd": "此頁（Markdown）",
+    "exportCsv": "此頁（CSV）",
+    "exportAllMd": "凡（Markdown）",
+    "exportAllCsv": "凡（CSV）",
+    "snapshotAt": "籍至 {time}",
+    "restoreTitle": "復此役如舊本之形乎？"
   },
   "ipdb": {
     "title": "IP 址庫",

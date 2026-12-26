@@ -21,24 +21,58 @@
       "service": "Service",
       "status": "Status class",
       "retentionHours": "Retention hours",
-      "maxEntries": "Max entries"
+      "maxEntries": "Max entries",
+      "action": "Action",
+      "from": "From",
+      "until": "Until",
+      "limit": "Page size"
     },
     "column": {
-      "at": "Time",
+      "at": "When",
       "service": "Service",
       "method": "Method",
       "status": "Status",
-      "duration": "Duration"
+      "duration": "Duration",
+      "action": "Action",
+      "result": "Result",
+      "actor": "By"
     },
     "error": {
       "blocked": "The audit log is temporarily blocked.",
       "unknown": "The audit log outcome is unknown.",
       "invalid": "The audit query cannot be accepted.",
-      "numbers": "Hours and entries must be positive integers."
+      "numbers": "Hours and entries must be positive integers.",
+      "query": "The query is not acceptable. Check the times and the action's name.",
+      "forbidden": "Reading the record needs an administrator."
     },
     "result": {
       "applied": "Applied."
-    }
+    },
+    "tab": {
+      "access": "Access log",
+      "audit": "Audit log",
+      "jobs": "Jobs & snapshots"
+    },
+    "auditTitle": "The instance's own record",
+    "auditEmpty": "Nothing in the record matches.",
+    "jobsTitle": "Jobs",
+    "jobsEmpty": "No jobs yet.",
+    "snapshotsTitle": "Configuration snapshots",
+    "snapshotsBody": "Each version the instance committed leaves its services behind; the last ten are listed. Loading one puts that service's stored form back, reviewed like any change.",
+    "snapshotServices": "{n} services",
+    "snapshotEmpty": "This snapshot holds no services.",
+    "load": "Show",
+    "hide": "Hide",
+    "restore": "Restore",
+    "snapshotNow": "The service as it is now",
+    "snapshotRestore": "The service as version {version} kept it",
+    "back": "Back",
+    "exportMd": "This page (Markdown)",
+    "exportCsv": "This page (CSV)",
+    "exportAllMd": "Everything (Markdown)",
+    "exportAllCsv": "Everything (CSV)",
+    "snapshotAt": "The record as of {time}",
+    "restoreTitle": "Put this service back the way the version kept it?"
   },
   "ipdb": {
     "title": "IP database",

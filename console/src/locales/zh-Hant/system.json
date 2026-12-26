@@ -21,24 +21,58 @@
       "service": "服務名",
       "status": "狀態類",
       "retentionHours": "保留小時數",
-      "maxEntries": "最大條數"
+      "maxEntries": "最大條數",
+      "action": "動作",
+      "from": "起",
+      "until": "迄",
+      "limit": "每頁筆數"
     },
     "column": {
       "at": "時間",
       "service": "服務",
       "method": "方法",
       "status": "狀態",
-      "duration": "耗時"
+      "duration": "耗時",
+      "action": "動作",
+      "result": "結果",
+      "actor": "操作者"
     },
     "error": {
       "blocked": "審計記錄暫被阻塞。",
       "unknown": "審計記錄結果未知。",
       "invalid": "審計查詢無法接受。",
-      "numbers": "小時數與條數須為正整數。"
+      "numbers": "小時數與條數須為正整數。",
+      "query": "查詢不可接受。請檢查時間與動作名稱。",
+      "forbidden": "讀取記錄需要管理員。"
     },
     "result": {
       "applied": "已應用。"
-    }
+    },
+    "tab": {
+      "access": "存取日誌",
+      "audit": "稽核日誌",
+      "jobs": "作業與快照"
+    },
+    "auditTitle": "實例自己的記錄",
+    "auditEmpty": "記錄中沒有符合的項目。",
+    "jobsTitle": "作業",
+    "jobsEmpty": "還沒有作業。",
+    "snapshotsTitle": "設定快照",
+    "snapshotsBody": "實例提交的每個版本都會留下當時的各服務；此處列出最近十個。載入即是把該服務的存量形態放回審查，與其他變更一樣。",
+    "snapshotServices": "{n} 個服務",
+    "snapshotEmpty": "該快照沒有服務。",
+    "load": "展開",
+    "hide": "收合",
+    "restore": "還原",
+    "snapshotNow": "服務現在的形態",
+    "snapshotRestore": "版本 {version} 中的形態",
+    "back": "上一頁",
+    "exportMd": "本頁（Markdown）",
+    "exportCsv": "本頁（CSV）",
+    "exportAllMd": "全部（Markdown）",
+    "exportAllCsv": "全部（CSV）",
+    "snapshotAt": "記錄截至 {time}",
+    "restoreTitle": "把該服務還原為該版本中的形態？"
   },
   "ipdb": {
     "title": "IP 位址庫",

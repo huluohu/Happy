@@ -21,24 +21,58 @@
       "service": "Servo",
       "status": "Stata klaso",
       "retentionHours": "Konservaj horoj",
-      "maxEntries": "Maks eniroj"
+      "maxEntries": "Maks eniroj",
+      "action": "Ago",
+      "from": "De",
+      "until": "Ĝis",
+      "limit": "Paĝa grandeco"
     },
     "column": {
-      "at": "Tempo",
+      "at": "Kiam",
       "service": "Servo",
       "method": "Metodo",
       "status": "Stato",
-      "duration": "Daŭro"
+      "duration": "Daŭro",
+      "action": "Ago",
+      "result": "Rezulto",
+      "actor": "Farinto"
     },
     "error": {
       "blocked": "La analiza registro estas provizore blokita.",
       "unknown": "La rezulto de la analiza registro estas nekonata.",
       "invalid": "La analiza demando ne akcepteblas.",
-      "numbers": "Horoj kaj eniroj devas esti pozitivaj entjeroj."
+      "numbers": "Horoj kaj eniroj devas esti pozitivaj entjeroj.",
+      "query": "La demando ne akcepteblas. Kontrolu la tempojn kaj la nomon de la ago.",
+      "forbidden": " legi la registron bezonas administranton."
     },
     "result": {
       "applied": "Aplikita."
-    }
+    },
+    "tab": {
+      "access": "Alira protokolo",
+      "audit": "Kontrola protokolo",
+      "jobs": "Taskoj kaj momentfotoj"
+    },
+    "auditTitle": "La propra registro de la nodo",
+    "auditEmpty": "Nenio en la registro kongruas.",
+    "jobsTitle": "Taskoj",
+    "jobsEmpty": "Ankaŭ neniuj taskoj.",
+    "snapshotsTitle": "Momentfotoj de la agordo",
+    "snapshotsBody": " Ĉiu versio, kiun la nodo efektivigis, lasas siajn servojn; la lastaj dekoj listiĝas. Ŝargi unu metas la konservitan formon de tiu servo reen en la revizion, kiel ĉiu ŝanĝo.",
+    "snapshotServices": "{n} servoj",
+    "snapshotEmpty": "Ĉi tiu momentfoto tenas neniun servon.",
+    "load": "Malkaŝi",
+    "hide": "Kaŝi",
+    "restore": "Restaŭri",
+    "snapshotNow": "La servo kiel ĝi estas nun",
+    "snapshotRestore": "La servo kiel versio {version} ĝin tenis",
+    "back": "Reen",
+    "exportMd": "Ĉi tiu paĝo (Markdown)",
+    "exportCsv": "Ĉi tiu paĝo (CSV)",
+    "exportAllMd": "Ĉio (Markdown)",
+    "exportAllCsv": "Ĉio (CSV)",
+    "snapshotAt": "La registro je {time}",
+    "restoreTitle": "Meti ĉi tiun servon reen kiel la versio ĝin tenis?"
   },
   "ipdb": {
     "title": "IP-datumbazo",
