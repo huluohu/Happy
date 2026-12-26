@@ -474,6 +474,35 @@
         "dav_source_recovery_unavailable": "復原區不可用；未刪除。",
         "dav_delete_unconfirmed": "刪除未能確認；實例保留了備份 id。"
       }
+    },
+    "sync": {
+      "title": "兩個集合之間的純增同步",
+      "from": "源（集合 id）",
+      "to": "目標（集合 id）",
+      "folder": "源內資料夾",
+      "folderHint": "以 / 連接的路徑段；留空即根目錄。",
+      "bidirectional": "同時反向複製",
+      "recursive": "包含子資料夾",
+      "preview": "預覽同步",
+      "planBody": "將複製 {missing} 個檔案，建立 {dirs} 個子資料夾，{conflicts} 個衝突需命名。",
+      "apply": "執行",
+      "applied": "已同步 {n} 個檔案。",
+      "state": "執行結束：{state}。",
+      "disabled": "本實例未綁定同步寫入器。",
+      "error": "同步未能完成。"
+    },
+    "recovery": {
+      "title": "已刪檔案的復原",
+      "id": "備份 id",
+      "idHint": "確認刪除時應答給出的 id。",
+      "open": "開啟備份",
+      "bytes": "{bytes} 位元組",
+      "download": "下載原始檔",
+      "restore": "放回源",
+      "notRestorable": "能放回它的寫入器目前未綁定。",
+      "restored": "{name} 已回到源中。",
+      "rejected": "還原被拒絕；請檢查寫入器後重試。",
+      "unavailable": "沒有備份對應此 id。"
     }
   },
   "onedrive": {

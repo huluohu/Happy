@@ -474,6 +474,35 @@
         "dav_source_recovery_unavailable": "La récupération est indisponible ; rien n'a été supprimé.",
         "dav_delete_unconfirmed": "La suppression n'a pu être confirmée ; l'instance garde un id de secours."
       }
+    },
+    "sync": {
+      "title": "Synchronisation ajout-seule entre deux collections",
+      "from": "De (id de la collection source)",
+      "to": "Vers (id de la collection cible)",
+      "folder": "Dossier dans la source",
+      "folderHint": "Segments de chemin joints par / ; laissez vide pour la racine.",
+      "bidirectional": "Copier aussi dans l'autre sens",
+      "recursive": "Inclure les sous-dossiers",
+      "preview": "Prévisualiser la synchronisation",
+      "planBody": "{missing} fichiers seraient copiés, {dirs} sous-dossier(s) créé(s), {conflicts} conflit(s) à nommer.",
+      "apply": "Lancer",
+      "applied": "{n} fichier(s) synchronisé(s).",
+      "state": "Le run s'est terminé : {state}.",
+      "disabled": "L'écrivain de synchronisation n'est pas lié sur cette instance.",
+      "error": "La synchronisation n'est pas passée."
+    },
+    "recovery": {
+      "title": "Récupération d'un fichier supprimé",
+      "id": "id de secours",
+      "idHint": "L'id auquel la suppression confirmée a répondu.",
+      "open": "Ouvrir la sauvegarde",
+      "bytes": "{bytes} octets",
+      "download": "Télécharger l'original",
+      "restore": "Le remettre",
+      "notRestorable": "L'écrivain qui pourrait le remettre n'est pas lié maintenant.",
+      "restored": "{name} est de retour dans la source.",
+      "rejected": "La remise a été refusée ; vérifiez l'écrivain et réessayez.",
+      "unavailable": "Aucune sauvegarde ne répond à cet id."
     }
   },
   "onedrive": {

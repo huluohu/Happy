@@ -474,6 +474,35 @@
         "dav_source_recovery_unavailable": "The recovery is unavailable; nothing was deleted.",
         "dav_delete_unconfirmed": "The deletion could not be confirmed; the instance keeps a backup id."
       }
+    },
+    "sync": {
+      "title": "Add-only sync between two collections",
+      "from": "From (source collection id)",
+      "to": "To (target collection id)",
+      "folder": "Folder inside the source",
+      "folderHint": "Path segments joined with /; leave empty for the root.",
+      "bidirectional": "Copy the other way, too",
+      "recursive": "Include subfolders",
+      "preview": "Preview the sync",
+      "planBody": "{missing} files would be copied, {dirs} subfolder(s) created, {conflicts} conflict(s) to name.",
+      "apply": "Run it",
+      "applied": "Synced {n} file(s).",
+      "state": "The run ended: {state}.",
+      "disabled": "The sync writer is not bound on this instance.",
+      "error": "The sync did not go through."
+    },
+    "recovery": {
+      "title": "Recovery of a deleted file",
+      "id": "Backup id",
+      "idHint": "The id a confirmed deletion answered with.",
+      "open": "Open the backup",
+      "bytes": "{bytes} bytes",
+      "download": "Download the original",
+      "restore": "Put it back",
+      "notRestorable": "The writer that could put it back is not bound now.",
+      "restored": "{name} is back in the source.",
+      "rejected": "The restore was refused; check the writer and try again.",
+      "unavailable": "No backup answers to that id."
     }
   },
   "onedrive": {

@@ -474,6 +474,35 @@
         "dav_source_recovery_unavailable": "復區不可得；未刪。",
         "dav_delete_unconfirmed": "刪未能確；实例存備份 id。"
       }
+    },
+    "sync": {
+      "title": "兩集之純增同步",
+      "from": "源（集 id）",
+      "to": "的（集 id）",
+      "folder": "源內之夾",
+      "folderHint": "以 / 連之徑段；虛之即根。",
+      "bidirectional": "亦反向錄",
+      "recursive": "兼子夾",
+      "preview": "覽此同步",
+      "planBody": "將錄卷 {missing}，創子夾 {dirs}，衝 {conflicts} 待名。",
+      "apply": "行之",
+      "applied": "已同步 {n} 卷。",
+      "state": "行畢：{state}。",
+      "disabled": "此实例未繫同步寫者。",
+      "error": "同步未成。"
+    },
+    "recovery": {
+      "title": "已刪卷之復",
+      "id": "備份 id",
+      "idHint": "確刪所應之 id。",
+      "open": "啟其備份",
+      "bytes": "{bytes} 位元組",
+      "download": "取原本",
+      "restore": "歸於源",
+      "notRestorable": "能歸之寫者今未繫。",
+      "restored": "{name} 已歸源。",
+      "rejected": "歸被卻；察寫者而再試。",
+      "unavailable": "無備份應此 id。"
     }
   },
   "onedrive": {

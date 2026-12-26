@@ -474,6 +474,35 @@
         "dav_source_recovery_unavailable": "La restaŭro nedisponeblas; nenio foriĝis.",
         "dav_delete_unconfirmed": "La forigo ne konfirmiĝis; la nodo tenas savan id."
       }
+    },
+    "sync": {
+      "title": "Nur-aldona sinkronigo inter du kolektoj",
+      "from": "De (id de la fontkolekto)",
+      "to": "Al (id de la celkolekto)",
+      "folder": "Dosierujo en la fonto",
+      "folderHint": "Vojsegmentoj kunigitaj per /; lasu malplena por la radiko.",
+      "bidirectional": "Copy ankaŭ la alian direkton",
+      "recursive": "Inkluzivi subdosierujojn",
+      "preview": "Antaŭvidi la sinkronigon",
+      "planBody": "{missing} dosieroj kopiĝus, {dirs} subdosierujo(j) kreota(j), {conflicts} konflikt(oj) nomenda(j).",
+      "apply": "Fari ĝin",
+      "applied": "Sinkronigis {n} dosiero(j)n.",
+      "state": "La vetko finiĝis: {state}.",
+      "disabled": "La sinkroniga skribanto ne estas ligita sur ĉi tiu nodo.",
+      "error": "La sinkronigo ne sukcesis."
+    },
+    "recovery": {
+      "title": "Restaŭro de forigita dosiero",
+      "id": "Sava id",
+      "idHint": "La id, kiun la konfirmita forigo respondis.",
+      "open": "Malfermi la savon",
+      "bytes": "{bytes} bajtoj",
+      "download": "Elŝuti la originalon",
+      "restore": "Redoni ĝin",
+      "notRestorable": "La skribanto, kiu povus redoni ĝin, ne estas ligita nun.",
+      "restored": "{name} estas reen en la fonton.",
+      "rejected": "La restaŭro estis rifuzita; kontrolu la skribanton kaj provu denove.",
+      "unavailable": "Neniu savo respondas al tiu id."
     }
   },
   "onedrive": {

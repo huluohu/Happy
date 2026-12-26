@@ -23,6 +23,14 @@ import {
   fetchWriteStatus,
 } from "./write";
 import {
+  applySync,
+  downloadRecovery,
+  previewRecovery,
+  previewSync,
+  restoreRecovery,
+  saveBlob,
+} from "./sync";
+import {
   activateSource,
   cancelSourcePlan,
   commitSource,
@@ -342,6 +350,150 @@ async function removeEntry(): Promise<void> {
     writeBusy.value = false;
   }
 }
+
+// ---- the sync between two collections ---------------------------------------
+
+const syncForm = ref({
+  from: "",
+  to: "",
+  folder: "",
+  bidirectional: false,
+  recursive: true,
+});
+const syncPlan = ref<{
+  id: string;
+  missing: number;
+  subdirectories: number;
+  conflicts: number;
+} | null>(null);
+const syncBusy = ref(false);
+const syncProblem = ref("");
+const syncNotice = ref("");
+
+async function runSyncPreview(): Promise<void> {
+  if (syncBusy.value) return;
+  const f = syncForm.value;
+  if (!f.from.trim() || !f.to.trim()) return;
+  syncBusy.value = true;
+  syncProblem.value = "";
+  syncNotice.value = "";
+  try {
+    const folder = f.folder.trim()
+      ? f.folder.trim().split("/").filter(Boolean)
+      : [];
+    const plan = await previewSync({
+      from: f.from.trim(),
+      to: f.to.trim(),
+      sourceFolder: folder,
+      targetFolder: [],
+      bidirectional: f.bidirectional,
+      recursive: f.recursive,
+      preserveConflict: false,
+      conflictName: "",
+      conflictIntoTarget: "",
+      conflictIntoSource: "",
+    });
+    syncPlan.value = {
+      id: plan.id,
+      missing: plan.missing.length,
+      subdirectories: plan.subdirectories,
+      conflicts: plan.conflicts,
+    };
+  } catch (e) {
+    syncProblem.value =
+      e instanceof Error && e.message === "dav_sync_disabled"
+        ? t("files.davsource.sync.disabled")
+        : t("files.davsource.sync.error");
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
+async function runSyncApply(): Promise<void> {
+  const plan = syncPlan.value;
+  if (!plan || syncBusy.value) return;
+  syncBusy.value = true;
+  syncProblem.value = "";
+  try {
+    const receipt = await applySync(plan.id);
+    syncNotice.value =
+      receipt.state === "applied"
+        ? t("files.davsource.sync.applied", { n: receipt.copied.length })
+        : t("files.davsource.sync.state", { state: receipt.state });
+    syncPlan.value = null;
+  } catch (e) {
+    syncProblem.value =
+      e instanceof Error && e.message.startsWith("dav_sync_")
+        ? t("files.davsource.sync.state", { state: e.message.slice(9) })
+        : t("files.davsource.sync.error");
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
+function dismissSync(): void {
+  syncPlan.value = null;
+}
+
+// ---- the recovery of a deleted file -------------------------------------------
+
+const recoveryId = ref("");
+const recoveryBusy = ref(false);
+const recoveryPreview = ref<Awaited<ReturnType<typeof previewRecovery>> | null>(
+  null,
+);
+const recoveryProblem = ref("");
+const recoveryNotice = ref("");
+
+async function openRecovery(): Promise<void> {
+  if (recoveryBusy.value || !recoveryId.value.trim()) return;
+  recoveryBusy.value = true;
+  recoveryProblem.value = "";
+  recoveryPreview.value = null;
+  try {
+    recoveryPreview.value = await previewRecovery(recoveryId.value.trim());
+  } catch (e) {
+    recoveryProblem.value =
+      e instanceof Error && e.message === "dav_source_recovery_unavailable"
+        ? t("files.davsource.recovery.unavailable")
+        : t("files.davsource.sync.error");
+  } finally {
+    recoveryBusy.value = false;
+  }
+}
+
+async function downloadRecoveryFile(): Promise<void> {
+  const preview = recoveryPreview.value;
+  if (!preview || recoveryBusy.value) return;
+  recoveryBusy.value = true;
+  try {
+    const blob = await downloadRecovery(preview.backupId, preview);
+    saveBlob(blob, preview.name);
+  } catch {
+    recoveryProblem.value = t("files.davsource.sync.error");
+  } finally {
+    recoveryBusy.value = false;
+  }
+}
+
+async function restoreHere(): Promise<void> {
+  const preview = recoveryPreview.value;
+  if (!preview || recoveryBusy.value) return;
+  recoveryBusy.value = true;
+  recoveryProblem.value = "";
+  try {
+    await restoreRecovery(preview);
+    recoveryNotice.value = t("files.davsource.recovery.restored", {
+      name: preview.name,
+    });
+    recoveryPreview.value = null;
+    recoveryId.value = "";
+  } catch {
+    recoveryProblem.value = t("files.davsource.recovery.rejected");
+  } finally {
+    recoveryBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -563,6 +715,178 @@ async function removeEntry(): Promise<void> {
           <p v-else class="text-xs text-muted">
             {{ t("files.davsource.davwrite.disabledNote") }}
           </p>
+        </div>
+
+        <!-- the sync between two collections -->
+        <div
+          v-if="writeStatus?.bound"
+          class="grid gap-3 border-t border-hair px-5 pt-4"
+        >
+          <p class="text-[13px] font-medium">
+            {{ t("files.davsource.sync.title") }}
+          </p>
+          <AppAlert v-if="syncProblem" tone="error">{{ syncProblem }}</AppAlert>
+          <AppAlert v-if="syncNotice" tone="notice">{{ syncNotice }}</AppAlert>
+          <template v-if="!syncPlan">
+            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+              <AppField v-slot="{ id }" :label="t('files.davsource.sync.from')">
+                <AppInput
+                  :id="id"
+                  v-model="syncForm.from"
+                  name="sync-from"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <AppField v-slot="{ id }" :label="t('files.davsource.sync.to')">
+                <AppInput
+                  :id="id"
+                  v-model="syncForm.to"
+                  name="sync-to"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2 sm:items-end">
+              <AppField
+                v-slot="{ id }"
+                :label="t('files.davsource.sync.folder')"
+                :hint="t('files.davsource.sync.folderHint')"
+              >
+                <AppInput
+                  :id="id"
+                  v-model="syncForm.folder"
+                  name="sync-folder"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                />
+              </AppField>
+              <div class="flex flex-wrap items-center gap-4 pb-1">
+                <AppCheckbox v-model="syncForm.bidirectional">
+                  {{ t("files.davsource.sync.bidirectional") }}
+                </AppCheckbox>
+                <AppCheckbox v-model="syncForm.recursive">
+                  {{ t("files.davsource.sync.recursive") }}
+                </AppCheckbox>
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <AppButton
+                :disabled="
+                  syncBusy || !syncForm.from.trim() || !syncForm.to.trim()
+                "
+                :loading="syncBusy"
+                @click="runSyncPreview"
+              >
+                {{ t("files.davsource.sync.preview") }}
+              </AppButton>
+            </div>
+          </template>
+          <template v-else>
+            <p class="text-[13px]">
+              {{
+                t("files.davsource.sync.planBody", {
+                  missing: syncPlan.missing,
+                  dirs: syncPlan.subdirectories,
+                  conflicts: syncPlan.conflicts,
+                })
+              }}
+            </p>
+            <div class="flex justify-end gap-2">
+              <AppButton :disabled="syncBusy" @click="dismissSync">{{
+                t("common.cancel")
+              }}</AppButton>
+              <AppButton
+                variant="primary"
+                :loading="syncBusy"
+                @click="runSyncApply"
+              >
+                {{ t("files.davsource.sync.apply") }}
+              </AppButton>
+            </div>
+          </template>
+        </div>
+
+        <!-- the recovery of a deleted file -->
+        <div
+          v-if="writeStatus?.bound"
+          class="grid gap-3 border-t border-hair px-5 pt-4"
+        >
+          <p class="text-[13px] font-medium">
+            {{ t("files.davsource.recovery.title") }}
+          </p>
+          <AppAlert v-if="recoveryProblem" tone="error">{{
+            recoveryProblem
+          }}</AppAlert>
+          <AppAlert v-if="recoveryNotice" tone="notice">{{
+            recoveryNotice
+          }}</AppAlert>
+          <div
+            class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+          >
+            <AppField
+              v-slot="{ id }"
+              :label="t('files.davsource.recovery.id')"
+              :hint="t('files.davsource.recovery.idHint')"
+            >
+              <AppInput
+                :id="id"
+                v-model="recoveryId"
+                name="recovery-id"
+                autocomplete="off"
+                :spellcheck="false"
+                class="font-mono"
+              />
+            </AppField>
+            <AppButton
+              :disabled="recoveryBusy || !recoveryId.trim()"
+              :loading="recoveryBusy"
+              @click="openRecovery"
+            >
+              {{ t("files.davsource.recovery.open") }}
+            </AppButton>
+          </div>
+          <div
+            v-if="recoveryPreview"
+            class="grid gap-2 rounded-card bg-raised px-4 py-3 text-[13px]"
+          >
+            <p class="font-medium">{{ recoveryPreview.name }}</p>
+            <p class="tnum text-xs text-muted">
+              {{
+                t("files.davsource.recovery.bytes", {
+                  bytes: recoveryPreview.bytes,
+                })
+              }}
+            </p>
+            <p class="break-all font-mono text-xs text-muted">
+              {{ recoveryPreview.sha256 }}
+            </p>
+            <div class="flex flex-wrap justify-end gap-2">
+              <AppButton
+                size="sm"
+                :disabled="recoveryBusy"
+                @click="downloadRecoveryFile"
+              >
+                {{ t("files.davsource.recovery.download") }}
+              </AppButton>
+              <AppButton
+                v-if="recoveryPreview.canRestore"
+                size="sm"
+                variant="primary"
+                :disabled="recoveryBusy"
+                @click="restoreHere"
+              >
+                {{ t("files.davsource.recovery.restore") }}
+              </AppButton>
+              <AppStatus v-else tone="muted">
+                {{ t("files.davsource.recovery.notRestorable") }}
+              </AppStatus>
+            </div>
+          </div>
         </div>
       </template>
     </template>
