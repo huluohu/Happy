@@ -333,8 +333,9 @@ class LinuxPackageRoster(unittest.TestCase):
         self.linux_sums = self.packages / "SHA256SUMS.linux"
 
     def prepare_product_frontend(self):
-        # The real product recorder verifies the embedded Vite inputs even
-        # when this fixture replaces the compiler and metadata readback.
+        # The real product recorder verifies the embedded Vite inputs (the
+        # web's and the console's own) even when this fixture replaces the
+        # compiler and metadata readback.
         dist = self.root / "web/dist"
         (dist / "assets").mkdir(parents=True)
         (dist / "index.html").write_bytes(
@@ -342,6 +343,13 @@ class LinuxPackageRoster(unittest.TestCase):
             b'<link rel="stylesheet" href="/assets/app.css"><div id="app"></div>')
         (dist / "assets/app.js").write_bytes(b"export {};\n")
         (dist / "assets/app.css").write_bytes(b"#app{display:block}\n")
+        console = self.root / "console/dist"
+        (console / "assets").mkdir(parents=True)
+        (console / "index.html").write_bytes(
+            b'<script type="module" src="/app/assets/app.js"></script>'
+            b'<link rel="stylesheet" href="/app/assets/app.css"><div id="app"></div>')
+        (console / "assets/app.js").write_bytes(b"export {};\n")
+        (console / "assets/app.css").write_bytes(b"#app{display:block}\n")
 
     def test_amd64_only_operator_checks_exact_native_and_portable_pair(self):
         build.write_checksums(self.root, "fixture", linux_only=True)

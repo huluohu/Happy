@@ -56,9 +56,10 @@ def prepare(version, arch, commit):
     source = build.source_identity()
     build.require(source["sourceCommit"] == commit, "Expected the reviewed clean commit")
     web = root / "web"
+    console = root / "console"
     packages, helpers = root / "bin/packages", root / "bin/native-helper"
     # Keep single-target records out of any prior full release checkout.
-    for path in (packages, helpers, web / "dist"):
+    for path in (packages, helpers, web / "dist", console / "dist"):
         build.require(not path.is_symlink() and not path.exists() and path.resolve() == path,
                       "Use a fresh, separate build checkout")
     node = build.metadata_output(["node", "--version"], cwd=web, text=True).strip()
@@ -70,6 +71,12 @@ def prepare(version, arch, commit):
     index = web / "dist/index.html"
     build.require(index.is_file() and index.resolve() == index and index.stat().st_size > 0,
                   "Missing fresh production interface")
+    # The product binary embeds the console too; its locked build must be
+    # as fresh as the web's before either record can bind it.
+    subprocess.run(["npm", "run", "build"], cwd=console, stdout=subprocess.DEVNULL, check=True)
+    entry = console / "dist/index.html"
+    build.require(entry.is_file() and entry.resolve() == entry and entry.stat().st_size > 0,
+                  "Missing fresh console build")
     package = packages / f"happy-{version}-linux-{arch}"
     package.mkdir()
     helper = helpers / f"happy-native-{version}-linux-{arch}"

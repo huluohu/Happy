@@ -69,13 +69,18 @@ class SingleTarget(unittest.TestCase):
 
     def run_tool(self, cmd, **kw):
         if cmd == ["npm", "run", "build"]:
-            dist = self.root / "web/dist"
-            dist.mkdir()
+            # The top is whichever frontend the script is building: the web's
+            # entries sit at the root, the console's under its own /app/ base.
+            top = Path(kw["cwd"])
+            dist = top / "dist"
+            dist.mkdir(parents=True)
             (dist / "assets").mkdir()
             (dist / "assets/main.js").write_text("export {}")
             (dist / "assets/main.css").write_text("body{}")
-            (dist / "index.html").write_text('<div id="app"></div><script type="module" src="/assets/main.js"></script>'
-                                             '<link rel="stylesheet" href="/assets/main.css">')
+            base = "" if top.name == "web" else "/app"
+            (dist / "index.html").write_text('<div id="app"></div>'
+                                             f'<script type="module" src="{base}/assets/main.js"></script>'
+                                             f'<link rel="stylesheet" href="{base}/assets/main.css">')
         elif cmd[2] == "build":
             arch = kw["env"]["GOARCH"]
             self.compiled.append(arch)
@@ -98,7 +103,7 @@ class SingleTarget(unittest.TestCase):
         self.assertFalse(any(packages.glob("*.tar.gz")))
         evidence = build.evidence_dir(self.root, "v1")
         self.assertEqual(sorted(p.name for p in evidence.iterdir()),
-                         [arch + "-" + kind + ".json" for kind in ("helper", "inventory", "product")])
+                         [arch + "-" + kind + ".json" for kind in ("console", "helper", "inventory", "product")])
         inventory = build.closed_json(evidence / (arch + "-inventory.json"))
         checker, = (f for f in inventory["payloadFiles"] if f["path"] == "happy-mcp-read-check.py")
         self.assertEqual(checker["mode"], 0o644)
