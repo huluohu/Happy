@@ -9,6 +9,10 @@ import { ApiError, executionKey, request } from "../../../app/api";
 const isText = (value: unknown): value is string => typeof value === "string";
 const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
 
 export interface FrontendTLSListener {
   listen: string;
@@ -363,4 +367,228 @@ export function tlsProblem(error: unknown): string {
       return "services.error.plan_expired";
   }
   return "common.error.generic";
+}
+
+// ---- the pair and its custody ----------------------------------------------------
+//
+// A managed receiver takes its certificate from a sender over its own
+// pairing; a sender holds the pair's root and hands enrollments out. Both
+// run only where the instance keeps its own certificate store; everywhere
+// else they answer an honest phase and the page says so.
+
+export type ManagedSide =
+  "managed-receiver" | "frontend-receiver" | "managed-sender";
+
+export interface ManagedTLSStatus {
+  phase: string;
+  revision: number;
+  service: string;
+  endpoint: string;
+  peerFingerprint: string;
+  expires: string;
+}
+
+function parseManagedStatus(value: unknown): ManagedTLSStatus {
+  const v = record(value);
+  if (!isText(v.phase)) throw new Error("frontend_tls_invalid");
+  return {
+    phase: v.phase,
+    revision: isCount(v.revision) ? v.revision : 0,
+    service: isText(v.service) ? v.service : "",
+    endpoint: isText(v.endpoint) ? v.endpoint : "",
+    peerFingerprint: isText(v.senderFingerprint ?? v.receiverFingerprint)
+      ? ((v.senderFingerprint ?? v.receiverFingerprint) as string)
+      : "",
+    expires: isText(v.expires) ? v.expires : "",
+  };
+}
+
+/** Asks one side of the pair how it stands. */
+export function fetchManagedTLS(which: ManagedSide): Promise<ManagedTLSStatus> {
+  return request<unknown>(`/api/http/tls/${which}`).then(parseManagedStatus);
+}
+
+export interface ManagedTLSInput {
+  action: string;
+  revision?: number;
+  confirm?: boolean;
+  review?: string;
+  endpoint?: string;
+  label?: string;
+  senderCA?: string;
+  senderCertificate?: string;
+  invitation?: string;
+}
+
+export interface ManagedTLSReply {
+  status: ManagedTLSStatus;
+  /** The staged change's token, before it is enabled. */
+  review: string;
+  /** The enrollment an export hands out; shown once. */
+  enrollment: string;
+}
+
+/** Stages, enables, revokes or exports on one side of the pair. */
+export function manageManagedTLS(
+  which: ManagedSide,
+  input: ManagedTLSInput,
+): Promise<ManagedTLSReply> {
+  return request<unknown>(`/api/http/tls/${which}`, {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    const v = record(value);
+    return {
+      status: parseManagedStatus(v.status ?? {}),
+      review: isText(v.review) ? v.review : "",
+      enrollment: isText(v.enrollment) ? v.enrollment : "",
+    };
+  });
+}
+
+export interface ComposePairReview {
+  token: string;
+  listen: string;
+  hosts: string[];
+  leafSHA256: string;
+  directory: string;
+  caAddress: string;
+  dnsAddress: string;
+  transportRootSHA256: string;
+  issuerRootSHA256: string;
+  expires: string;
+}
+
+export interface ComposePairSetup {
+  phase: string;
+  review?: ComposePairReview;
+}
+
+/** Asks how the compose pair's renewal stands, before anything runs. */
+export function fetchComposePair(): Promise<ComposePairSetup> {
+  return request<unknown>("/api/http/tls/compose-pair-setup").then((value) => {
+    const v = record(value);
+    if (!isText(v.phase)) throw new Error("frontend_tls_invalid");
+    const review = record(v.review);
+    return {
+      phase: v.phase,
+      ...(v.review
+        ? {
+            review: {
+              token: isText(review.token) ? review.token : "",
+              listen: isText(review.listen) ? review.listen : "",
+              hosts: Array.isArray(review.hosts)
+                ? (review.hosts as unknown[]).filter(isText)
+                : [],
+              leafSHA256: isText(review.leafSHA256) ? review.leafSHA256 : "",
+              directory: isText(review.directory) ? review.directory : "",
+              caAddress: isText(review.caAddress) ? review.caAddress : "",
+              dnsAddress: isText(review.dnsAddress) ? review.dnsAddress : "",
+              transportRootSHA256: isText(review.transportRootSHA256)
+                ? review.transportRootSHA256
+                : "",
+              issuerRootSHA256: isText(review.issuerRootSHA256)
+                ? review.issuerRootSHA256
+                : "",
+              expires: isText(review.expires) ? review.expires : "",
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+export interface ComposePairInput {
+  action: string;
+  confirm?: boolean;
+  listen?: string;
+  apex?: string;
+  child?: string;
+  issuerSubnet?: string;
+  accountURL?: string;
+  renewalDays?: number;
+  profileJSON?: string;
+  receiverKeyPEM?: string;
+  token?: string;
+}
+
+/** Previews, installs or cancels the compose pair's renewal. */
+export function manageComposePair(
+  input: ComposePairInput,
+): Promise<ComposePairSetup> {
+  return request<unknown>("/api/http/tls/compose-pair-setup", {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    const v = record(value);
+    if (!isText(v.phase)) throw new Error("frontend_tls_invalid");
+    return { phase: v.phase };
+  });
+}
+
+export interface PairRenewalCommand {
+  binding: string;
+  revision: number;
+  action:
+    | "enable"
+    | "pause"
+    | "revoke-handoff"
+    | "extend-preview"
+    | "extend-confirm"
+    | "extend-cancel";
+  confirm: boolean;
+  confirmMapping?: boolean;
+  confirmHandoff?: boolean;
+  renewalDays?: number;
+  review?: string;
+}
+
+/** Turns the pair's automatic renewal on, pauses it, or takes the handoff back. */
+export function setPairRenewal(
+  input: PairRenewalCommand,
+): Promise<PairRenewalStatus> {
+  return request<unknown>("/api/http/tls/pair-renewal", {
+    method: "POST",
+    body: input,
+  }).then((value) => {
+    const v = record(value);
+    if (!isText(v.phase) || !isText(v.binding))
+      throw new Error("frontend_tls_invalid");
+    return {
+      listen: isText(v.listen) ? v.listen : "",
+      hosts: Array.isArray(v.hosts)
+        ? (v.hosts as unknown[]).filter(isText)
+        : [],
+      binding: v.binding,
+      revision: isCount(v.revision) ? v.revision : 0,
+      enabled: v.enabled === true,
+      phase: v.phase,
+      activeLeafSHA256: isText(v.activeLeafSHA256) ? v.activeLeafSHA256 : "",
+      ...(v.grantExpired === true ? { grantExpired: true } : {}),
+      ...(v.grantExtendable === true ? { grantExtendable: true } : {}),
+    };
+  });
+}
+
+export interface TLSJob {
+  id: string;
+  status: string;
+  code: string;
+}
+
+/** Reads a change back by its job, when the answer to confirming it was lost. */
+export function tlsReceipt(jobId: string): Promise<TLSJob> {
+  return request<unknown>("/api/http/tls/receipt", {
+    method: "POST",
+    body: { jobId },
+  }).then((value) => {
+    const v = record(value);
+    if (!isText(v.id) || !isText(v.status))
+      throw new Error("frontend_tls_invalid");
+    return {
+      id: v.id,
+      status: v.status,
+      code: isText(v.code) ? v.code : "",
+    };
+  });
 }

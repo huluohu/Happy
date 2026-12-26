@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import AppAlert from "../../components/ui/AppAlert.vue";
@@ -16,16 +16,25 @@ import AppTextarea from "../../components/ui/AppTextarea.vue";
 import PageHeader from "../../components/layout/PageHeader.vue";
 import {
   executeTLS,
+  tlsReceipt,
+  fetchComposePair,
   fetchDeviceGate,
+  fetchManagedTLS,
   fetchTLSState,
+  manageComposePair,
+  manageManagedTLS,
   previewTLS,
   sendDeviceCommand,
   sendFileSource,
   sendManualCustody,
+  setPairRenewal,
   stageTLSMaterial,
   tlsProblem,
+  type ComposePairSetup,
   type DeviceGateView,
   type FrontendTLSListener,
+  type ManagedTLSStatus,
+  type PairRenewalCommand,
 } from "./tls/model";
 import { useServices } from "../services/useServices";
 import type { StoredSpec } from "../services/model";
@@ -421,7 +430,11 @@ async function submitEnable(): Promise<void> {
         enabled: !draft.listener.enabled,
         version: state.value?.version ?? 0,
       });
-      await executeTLS(plan.id);
+      const job = (await executeTLS(plan.id)) as {
+        id?: string;
+        status?: string;
+      };
+      if (job.status === "unknown" && job.id) await tlsReceipt(job.id);
     } else if (draft.spec) {
       // A plain HTTP service becomes HTTPS: its host moves onto the listener.
       const host = bareHost(String(draft.spec.httpHost ?? ""));
@@ -438,7 +451,11 @@ async function submitEnable(): Promise<void> {
         enabled: true,
         version: state.value?.version ?? 0,
       });
-      await executeTLS(plan.id);
+      const job = (await executeTLS(plan.id)) as {
+        id?: string;
+        status?: string;
+      };
+      if (job.status === "unknown" && job.id) await tlsReceipt(job.id);
     }
     enable.value = null;
     notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
@@ -454,6 +471,254 @@ function dismissEnable(): void {
   enable.value = null;
   enableProblem.value = "";
 }
+
+// ---- the pair: receiver, sender, and the renewal that binds them ---------------
+
+const receiver = ref<ManagedTLSStatus | null>(null);
+const sender = ref<ManagedTLSStatus | null>(null);
+const composePair = ref<ComposePairSetup | null>(null);
+const pairBusy = ref(false);
+const pairProblem = ref("");
+const receiverDraft = ref<{
+  endpoint: string;
+  label: string;
+  ca: string;
+  certificate: string;
+} | null>(null);
+const receiverReview = ref<string>("");
+const senderDraft = ref<{ invitation: string } | null>(null);
+const enrollment = ref("");
+
+async function readPair(): Promise<void> {
+  if (!writable.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const [r, s2, c] = await Promise.all([
+      fetchManagedTLS("managed-receiver"),
+      fetchManagedTLS("managed-sender"),
+      fetchComposePair(),
+    ]);
+    receiver.value = r;
+    sender.value = s2;
+    composePair.value = c;
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+function openReceiverDraft(): void {
+  receiverDraft.value = { endpoint: "", label: "", ca: "", certificate: "" };
+  receiverReview.value = "";
+  pairProblem.value = "";
+}
+
+/** Stages the sender's material; the answer is a review token, then enable. */
+async function stageReceiver(): Promise<void> {
+  const draft = receiverDraft.value;
+  if (!draft || pairBusy.value) return;
+  if (!draft.endpoint.trim() || !draft.ca.trim() || !draft.certificate.trim()) {
+    pairProblem.value = t("sites.tls.managed.receiverForm");
+    return;
+  }
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-receiver", {
+      action: "preview",
+      endpoint: draft.endpoint.trim(),
+      label: draft.label.trim(),
+      senderCA: draft.ca,
+      senderCertificate: draft.certificate,
+    });
+    receiver.value = reply.status;
+    receiverReview.value = reply.review;
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** Turns the reviewed staging on, with the token the stage handed out. */
+async function enableReceiver(): Promise<void> {
+  const draft = receiverDraft.value;
+  const status = receiver.value;
+  if (!draft || !status || pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-receiver", {
+      action: "enable",
+      revision: status.revision,
+      confirm: true,
+      review: receiverReview.value,
+    });
+    receiver.value = reply.status;
+    receiverDraft.value = null;
+    receiverReview.value = "";
+    notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+    await refresh();
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** Retires the receiver's held certificate; the listener stops with it. */
+async function revokeReceiver(): Promise<void> {
+  const status = receiver.value;
+  if (!status || pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-receiver", {
+      action: "revoke",
+      revision: status.revision,
+      confirm: true,
+    });
+    receiver.value = reply.status;
+    notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+    await refresh();
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** Hands the sender its enrollment; shown once, copied out. */
+async function exportReceiver(): Promise<void> {
+  const status = receiver.value;
+  if (!status || pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-receiver", {
+      action: "export",
+      revision: status.revision,
+      confirm: true,
+    });
+    enrollment.value = reply.enrollment;
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+function openSenderDraft(): void {
+  senderDraft.value = { invitation: "" };
+  pairProblem.value = "";
+}
+
+/** Pairs the sender with a receiver by the invitation it exported. */
+async function pairSender(): Promise<void> {
+  const draft = senderDraft.value;
+  const status = sender.value;
+  if (!draft || pairBusy.value) return;
+  if (!draft.invitation.trim()) {
+    pairProblem.value = t("sites.tls.managed.senderForm");
+    return;
+  }
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-sender", {
+      action: "pair",
+      revision: status?.revision,
+      invitation: draft.invitation,
+    });
+    sender.value = reply.status;
+    senderDraft.value = null;
+    notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+    await refresh();
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** Generates the sender's own root, or rotates the pair's leaf. */
+async function senderAction(action: "generate" | "rotate"): Promise<void> {
+  const status = sender.value;
+  if (pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const reply = await manageManagedTLS("managed-sender", {
+      action,
+      revision: status?.revision,
+      confirm: true,
+    });
+    sender.value = reply.status;
+    notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+    await refresh();
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** The compose pair's renewal: previewed, then installed with its token. */
+async function composeAction(
+  action: "preview" | "install" | "cancel",
+): Promise<void> {
+  if (pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    const setup = await manageComposePair({
+      action,
+      ...(action === "install"
+        ? { confirm: true, token: composePair.value?.review?.token }
+        : {}),
+      ...(action === "cancel" ? { confirm: true } : {}),
+    });
+    composePair.value = setup;
+    if (action !== "preview") {
+      notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+      await refresh();
+    }
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** Turns the pair's automatic renewal on or pauses it, confirmed by revision. */
+async function renewalAction(action: "enable" | "pause"): Promise<void> {
+  const status = state.value?.pairRenewal;
+  if (!status || pairBusy.value) return;
+  pairBusy.value = true;
+  pairProblem.value = "";
+  try {
+    await setPairRenewal({
+      binding: status.binding,
+      revision: status.revision,
+      action,
+      confirm: true,
+    } satisfies PairRenewalCommand);
+    notice.value = { tone: "notice", text: t("sites.tls.result.applied") };
+    await refresh();
+  } catch (e) {
+    pairProblem.value = t(tlsProblem(e));
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+// The pair's state is read once the page may write; before that the
+// services view itself is still on its way.
+watch(writable, (allowed) => {
+  if (allowed && !receiver.value && !sender.value) void readPair();
+}, { immediate: true });
 </script>
 
 <template>
@@ -516,17 +781,37 @@ function dismissEnable(): void {
         </template>
       </AppTable>
       <AppEmptyState v-else>{{ t("sites.tls.empty") }}</AppEmptyState>
-      <p
+      <div
         v-if="state.pairRenewal"
-        class="border-t border-hair px-5 py-3 text-xs text-muted"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-hair px-5 py-3 text-xs text-muted"
       >
-        {{ t("sites.tls.pairRenewal") }}:
-        {{
-          state.pairRenewal.enabled
-            ? state.pairRenewal.phase
-            : t("sites.tls.pairOff")
-        }}
-      </p>
+        <span>
+          {{ t("sites.tls.pairRenewal") }}:
+          {{
+            state.pairRenewal.enabled
+              ? state.pairRenewal.phase
+              : t("sites.tls.pairOff")
+          }}
+        </span>
+        <span class="flex gap-2">
+          <AppButton
+            v-if="!state.pairRenewal.enabled"
+            size="sm"
+            :disabled="pairBusy"
+            @click="renewalAction('enable')"
+          >
+            {{ t("sites.tls.managed.renewEnable") }}
+          </AppButton>
+          <AppButton
+            v-else
+            size="sm"
+            :disabled="pairBusy"
+            @click="renewalAction('pause')"
+          >
+            {{ t("sites.tls.managed.renewPause") }}
+          </AppButton>
+        </span>
+      </div>
     </AppCard>
 
     <AppCard :title="t('sites.tls.devices.title')">
@@ -682,6 +967,335 @@ function dismissEnable(): void {
     </AppCard>
 
     <!-- per-listener custody and enablement -->
+    <!-- the pair: one side takes its certificate, the other hands it out -->
+    <AppCard :title="t('sites.tls.managed.title')">
+      <AppAlert v-if="pairProblem" tone="error" class="mx-5 mt-4">{{
+        pairProblem
+      }}</AppAlert>
+      <div class="grid gap-5 px-5 py-4">
+        <div class="grid gap-4 sm:grid-cols-2">
+          <!-- receiver -->
+          <div
+            class="grid content-start gap-3 rounded-card border border-hair p-4"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-[13px] font-medium">
+                {{ t("sites.tls.managed.receiver") }}
+              </p>
+              <AppStatus
+                :tone="
+                  receiver
+                    ? receiver.phase === 'listening'
+                      ? 'ok'
+                      : receiver.phase === 'unsupported'
+                        ? 'muted'
+                        : 'warn'
+                    : 'muted'
+                "
+              >
+                {{
+                  receiver
+                    ? t(
+                        `sites.tls.managed.phase.${receiver.phase}`,
+                        receiver.phase,
+                      )
+                    : t("common.loading")
+                }}
+              </AppStatus>
+            </div>
+            <p
+              v-if="receiver?.endpoint"
+              class="break-all font-mono text-xs text-muted"
+            >
+              {{ receiver.endpoint }}
+            </p>
+            <p
+              v-if="receiver?.phase === 'unsupported'"
+              class="text-xs text-muted"
+            >
+              {{ t("sites.tls.managed.unsupported") }}
+            </p>
+            <template v-if="receiver && receiver.phase !== 'unsupported'">
+              <AppButton
+                v-if="
+                  !receiverDraft &&
+                  !receiverReview &&
+                  receiver.phase !== 'listening'
+                "
+                size="sm"
+                :disabled="pairBusy"
+                @click="openReceiverDraft"
+              >
+                {{ t("sites.tls.managed.stage") }}
+              </AppButton>
+              <template v-if="receiverDraft">
+                <AppInput
+                  v-model="receiverDraft.endpoint"
+                  name="receiver-endpoint"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  class="font-mono"
+                  :placeholder="t('sites.tls.managed.endpoint')"
+                />
+                <AppInput
+                  v-model="receiverDraft.label"
+                  name="receiver-label"
+                  autocomplete="off"
+                  :placeholder="t('sites.tls.managed.label')"
+                />
+                <AppTextarea
+                  v-model="receiverDraft.ca"
+                  name="receiver-ca"
+                  :rows="3"
+                  class="font-mono"
+                  :placeholder="t('sites.tls.managed.senderCA')"
+                />
+                <AppTextarea
+                  v-model="receiverDraft.certificate"
+                  name="receiver-cert"
+                  :rows="3"
+                  class="font-mono"
+                  :placeholder="t('sites.tls.managed.senderCertificate')"
+                />
+                <div class="flex justify-end gap-2">
+                  <AppButton
+                    size="sm"
+                    :disabled="pairBusy"
+                    @click="receiverDraft = null"
+                    >{{ t("common.cancel") }}</AppButton
+                  >
+                  <AppButton
+                    size="sm"
+                    variant="primary"
+                    :loading="pairBusy"
+                    @click="stageReceiver"
+                  >
+                    {{ t("sites.tls.managed.preview") }}
+                  </AppButton>
+                </div>
+              </template>
+              <template v-if="receiverReview">
+                <p class="text-xs text-muted">
+                  {{ t("sites.tls.managed.reviewHint") }}
+                </p>
+                <p
+                  class="break-all rounded-card bg-raised px-3 py-2 font-mono text-xs"
+                >
+                  {{ receiverReview }}
+                </p>
+                <div class="flex justify-end gap-2">
+                  <AppButton
+                    size="sm"
+                    :disabled="pairBusy"
+                    @click="receiverReview = ''"
+                    >{{ t("common.cancel") }}</AppButton
+                  >
+                  <AppButton
+                    size="sm"
+                    variant="primary"
+                    :loading="pairBusy"
+                    @click="enableReceiver"
+                  >
+                    {{ t("sites.tls.managed.enable") }}
+                  </AppButton>
+                </div>
+              </template>
+              <div
+                v-if="receiver.phase === 'listening'"
+                class="flex flex-wrap justify-end gap-2"
+              >
+                <AppButton
+                  size="sm"
+                  :disabled="pairBusy"
+                  @click="exportReceiver"
+                >
+                  {{ t("sites.tls.managed.export") }}
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  :disabled="pairBusy"
+                  @click="revokeReceiver"
+                >
+                  {{ t("sites.tls.managed.revoke") }}
+                </AppButton>
+              </div>
+              <p
+                v-if="enrollment"
+                class="break-all rounded-card bg-raised px-3 py-2 font-mono text-xs"
+              >
+                {{ enrollment }}
+              </p>
+            </template>
+          </div>
+
+          <!-- sender -->
+          <div
+            class="grid content-start gap-3 rounded-card border border-hair p-4"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-[13px] font-medium">
+                {{ t("sites.tls.managed.sender") }}
+              </p>
+              <AppStatus
+                :tone="
+                  sender
+                    ? sender.phase === 'paired' || sender.phase === 'listening'
+                      ? 'ok'
+                      : sender.phase === 'unsupported'
+                        ? 'muted'
+                        : 'warn'
+                    : 'muted'
+                "
+              >
+                {{
+                  sender
+                    ? t(`sites.tls.managed.phase.${sender.phase}`, sender.phase)
+                    : t("common.loading")
+                }}
+              </AppStatus>
+            </div>
+            <p
+              v-if="sender?.phase === 'unsupported'"
+              class="text-xs text-muted"
+            >
+              {{ t("sites.tls.managed.unsupported") }}
+            </p>
+            <template v-if="sender && sender.phase !== 'unsupported'">
+              <div class="flex flex-wrap justify-end gap-2">
+                <AppButton
+                  v-if="
+                    sender.phase === 'unconfigured' ||
+                    sender.phase === 'off' ||
+                    !sender.phase
+                  "
+                  size="sm"
+                  :disabled="pairBusy"
+                  @click="senderAction('generate')"
+                >
+                  {{ t("sites.tls.managed.generate") }}
+                </AppButton>
+                <AppButton
+                  v-if="
+                    sender.phase === 'paired' || sender.phase === 'listening'
+                  "
+                  size="sm"
+                  :disabled="pairBusy"
+                  @click="senderAction('rotate')"
+                >
+                  {{ t("sites.tls.managed.rotate") }}
+                </AppButton>
+              </div>
+              <template v-if="senderDraft">
+                <AppTextarea
+                  v-model="senderDraft.invitation"
+                  name="sender-invitation"
+                  :rows="4"
+                  class="font-mono"
+                  :placeholder="t('sites.tls.managed.invitation')"
+                />
+                <div class="flex justify-end gap-2">
+                  <AppButton
+                    size="sm"
+                    :disabled="pairBusy"
+                    @click="senderDraft = null"
+                    >{{ t("common.cancel") }}</AppButton
+                  >
+                  <AppButton
+                    size="sm"
+                    variant="primary"
+                    :loading="pairBusy"
+                    @click="pairSender"
+                  >
+                    {{ t("sites.tls.managed.pair") }}
+                  </AppButton>
+                </div>
+              </template>
+              <AppButton
+                v-else-if="
+                  receiver?.phase === 'listening' ||
+                  sender.phase === 'unconfigured'
+                "
+                size="sm"
+                :disabled="pairBusy"
+                @click="openSenderDraft"
+              >
+                {{ t("sites.tls.managed.pair") }}
+              </AppButton>
+            </template>
+          </div>
+        </div>
+
+        <!-- compose pair -->
+        <div
+          class="grid content-start gap-3 rounded-card border border-hair p-4"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[13px] font-medium">
+              {{ t("sites.tls.managed.compose") }}
+            </p>
+            <AppStatus
+              :tone="
+                composePair
+                  ? composePair.phase === 'configured'
+                    ? 'ok'
+                    : composePair.phase === 'ready'
+                      ? 'warn'
+                      : 'muted'
+                  : 'muted'
+              "
+            >
+              {{
+                composePair
+                  ? t(
+                      `sites.tls.managed.phase.${composePair.phase}`,
+                      composePair.phase,
+                    )
+                  : t("common.loading")
+              }}
+            </AppStatus>
+          </div>
+          <template v-if="composePair?.phase === 'ready' && composePair.review">
+            <p class="text-xs text-muted">
+              {{ t("sites.tls.managed.composeReview") }}
+            </p>
+            <p class="tnum text-xs">
+              {{ t("sites.tls.managed.leaf") }}:
+              <span class="break-all font-mono">{{
+                composePair.review.leafSHA256
+              }}</span>
+            </p>
+            <p class="text-xs text-muted">
+              {{ composePair.review.hosts.join(", ") }} ·
+              {{ composePair.review.directory }}
+            </p>
+            <div class="flex flex-wrap justify-end gap-2">
+              <AppButton
+                size="sm"
+                :disabled="pairBusy"
+                @click="composeAction('cancel')"
+              >
+                {{ t("common.cancel") }}
+              </AppButton>
+              <AppButton
+                size="sm"
+                variant="primary"
+                :loading="pairBusy"
+                @click="composeAction('install')"
+              >
+                {{ t("sites.tls.managed.install") }}
+              </AppButton>
+            </div>
+          </template>
+          <p
+            v-else-if="composePair?.phase === 'unavailable'"
+            class="text-xs text-muted"
+          >
+            {{ t("sites.tls.managed.unavailable") }}
+          </p>
+        </div>
+      </div>
+    </AppCard>
+
     <AppCard :title="t('sites.tls.custody.title')">
       <ul v-if="state.items.length" class="grid">
         <li
