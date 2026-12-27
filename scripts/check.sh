@@ -46,11 +46,16 @@ node web/node_modules/prettier/bin/prettier.cjs --check \
 # Go page tests; Prettier's HTML parser does not support its conditional attributes.
 if [ "$mode" != --hosted-preview-core-native-web-complete ]; then
   web_source_checks
+  # The console's own checks need its locked dependencies; the caller installs
+  # only the old console's, so install here before checking.
+  console_install
   console_source_checks
 fi
 (cd web && npm run build)
 # The Go build embeds both frontends and refuses a missing one.
-console_install
+if [ "$mode" = --hosted-preview-core-native-web-complete ]; then
+  console_install
+fi
 (cd console && npm run build)
 dependencies=$(sh scripts/go.sh list -deps ./cmd/... ./internal/... ./web)
 for dependency in $dependencies; do

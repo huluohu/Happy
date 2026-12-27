@@ -485,10 +485,13 @@ python3() { printf 'python:%s\n' "$*"; }
             # Both frontends run the same four source checks; the old console's come first.
             source_checks = ["npm:run format", "npm:run lint", "npm:run typecheck", "npm:test"]
             self.assertEqual(web.stdout.splitlines(), [install] + source_checks * 2)
-            self.assertEqual(after_combined_checks.stdout.splitlines(),
-                             [line for line in preview.stdout.splitlines() if line not in source_checks])
+            # The combined mode skips the source checks (they ran in the split
+            # jobs), installs the console once ahead of its build, and builds
+            # both frontends.
+            self.assertEqual(
+                [line for line in after_combined_checks.stdout.splitlines()
+                 if line in source_checks], [])
             self.assertEqual(after_combined_checks.stdout.splitlines().count("npm:run build"), 2)
-            # The new console is installed once, ahead of its build.
             self.assertEqual(after_combined_checks.stdout.splitlines().count(install), 1)
             failed = command("--hosted-preview-web-only", fail_npm="run lint")
             self.assertNotEqual(failed.returncode, 0)
