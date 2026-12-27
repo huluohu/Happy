@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import AppAlert from "../../../components/ui/AppAlert.vue";
 import AppButton from "../../../components/ui/AppButton.vue";
@@ -230,6 +230,10 @@ onBeforeUnmount(stopPolling);
 watch(enabled, (on) => {
   if (!on) stopPolling();
 });
+
+// The page mounts this card only once the owner can write, so the session
+// stamps are learned by then; the card answers for itself from here on.
+onMounted(read);
 
 defineExpose({ read });
 </script>
