@@ -485,6 +485,7 @@
       "recursive": "包含子文件夹",
       "preview": "预览同步",
       "planBody": "将复制 {missing} 个文件，创建 {dirs} 个子文件夹，{conflicts} 个冲突需命名。",
+      "planReverse": "本次运行还会反向复制 {reverse} 个文件。",
       "apply": "执行",
       "applied": "已同步 {n} 个文件。",
       "state": "运行结束：{state}。",

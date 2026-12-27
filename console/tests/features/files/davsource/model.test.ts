@@ -86,9 +86,24 @@ describe("the registration", () => {
   });
 
   it("previews through the catalog when sources already exist", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(plan));
+    // The catalog's plan nests the vetted source below the plan envelope.
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        id: "p-" + "a".repeat(47),
+        operation: "add",
+        revision: 3,
+        expires: "2026-12-25T13:51:00Z",
+        source: {
+          id: "dav-" + "b".repeat(32),
+          collection: "https://dav.example.com/dav",
+          caSha256: "b".repeat(64),
+          privateLan: true,
+          privateIP: "192.168.9.10",
+        },
+      }),
+    );
     vi.stubGlobal("fetch", fetchMock);
-    await previewSource(
+    const got = await previewSource(
       {
         collection: "https://dav.example.com/dav",
         caPEM: "pem",
@@ -97,6 +112,8 @@ describe("the registration", () => {
       },
       { revision: 3, editable: true },
     );
+    expect(got.collection).toBe("https://dav.example.com/dav");
+    expect(got.id).toHaveLength(49);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [
       string,
       RequestInit,

@@ -104,7 +104,8 @@ export function previewSource(
   catalog: { revision: number; editable: boolean } | null,
 ): Promise<SourcePlan> {
   if (catalog) {
-    // A live catalog registers through the catalog's own preview.
+    // A live catalog registers through the catalog's own preview; its plan
+    // nests the vetted source one level below the single-registry shape.
     return request<unknown>("/api/files/dav-source/registry/catalog/preview", {
       method: "POST",
       body: {
@@ -115,7 +116,22 @@ export function previewSource(
         privateIP: draft.privateIP ?? "",
         sourceId: "",
       },
-    }).then((value) => parseSourcePlan(value, draft));
+    }).then((value) => {
+      const v = (value ?? {}) as Record<string, unknown>;
+      const source = (v.source ?? {}) as Record<string, unknown>;
+      return parseSourcePlan(
+        {
+          id: v.id,
+          expires: v.expires,
+          configured: false,
+          collection: source.collection,
+          caSha256: source.caSha256,
+          privateLan: source.privateLan,
+          privateIP: source.privateIP,
+        },
+        draft,
+      );
+    });
   }
   return request<unknown>("/api/files/dav-source/registry/preview", {
     method: "POST",

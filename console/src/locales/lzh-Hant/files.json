@@ -485,6 +485,7 @@
       "recursive": "兼子夾",
       "preview": "覽此同步",
       "planBody": "將錄卷 {missing}，創子夾 {dirs}，衝 {conflicts} 待名。",
+      "planReverse": "是役亦反向錄卷 {reverse}。",
       "apply": "行之",
       "applied": "已同步 {n} 卷。",
       "state": "行畢：{state}。",

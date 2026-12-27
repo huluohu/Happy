@@ -485,6 +485,7 @@
       "recursive": "包含子資料夾",
       "preview": "預覽同步",
       "planBody": "將複製 {missing} 個檔案，建立 {dirs} 個子資料夾，{conflicts} 個衝突需命名。",
+      "planReverse": "本次執行還會反向複製 {reverse} 個檔案。",
       "apply": "執行",
       "applied": "已同步 {n} 個檔案。",
       "state": "執行結束：{state}。",

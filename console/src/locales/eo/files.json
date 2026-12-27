@@ -485,6 +485,7 @@
       "recursive": "Inkluzivi subdosierujojn",
       "preview": "Antaŭvidi la sinkronigon",
       "planBody": "{missing} dosieroj kopiĝus, {dirs} subdosierujo(j) kreota(j), {conflicts} konflikt(oj) nomenda(j).",
+      "planReverse": "La iteracio ankaŭ kopias {reverse} dosiero(j) inverse.",
       "apply": "Fari ĝin",
       "applied": "Sinkronigis {n} dosiero(j)n.",
       "state": "La vetko finiĝis: {state}.",

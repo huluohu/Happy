@@ -485,6 +485,7 @@
       "recursive": "Include subfolders",
       "preview": "Preview the sync",
       "planBody": "{missing} files would be copied, {dirs} subfolder(s) created, {conflicts} conflict(s) to name.",
+      "planReverse": "The run also copies {reverse} file(s) the other way.",
       "apply": "Run it",
       "applied": "Synced {n} file(s).",
       "state": "The run ended: {state}.",

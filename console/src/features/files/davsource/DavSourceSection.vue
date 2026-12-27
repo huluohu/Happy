@@ -25,6 +25,7 @@ import {
 } from "./write";
 import {
   applySync,
+  fetchSyncReady,
   downloadRecovery,
   previewRecovery,
   previewSync,
@@ -225,6 +226,8 @@ const renameTo = ref("");
 const deleteName = ref("");
 const ifMatch = ref("");
 
+const syncReady = ref(false);
+
 watch(
   writable,
   (allowed) => {
@@ -234,6 +237,9 @@ watch(
       .catch(
         () => (writeStatus.value = { bound: false, sourceId: "", maxBytes: 0 }),
       );
+    // The sync rides its own engine (the reader and writer credential
+    // directories), not the write card's single bound writer.
+    fetchSyncReady().then((value) => (syncReady.value = value));
   },
   { immediate: true },
 );
@@ -366,6 +372,8 @@ const syncPlan = ref<{
   missing: number;
   subdirectories: number;
   conflicts: number;
+  bidirectional: boolean;
+  reverseMissing: number;
 } | null>(null);
 const syncBusy = ref(false);
 const syncProblem = ref("");
@@ -399,6 +407,8 @@ async function runSyncPreview(): Promise<void> {
       missing: plan.missing.length,
       subdirectories: plan.subdirectories,
       conflicts: plan.conflicts,
+      bidirectional: plan.bidirectional,
+      reverseMissing: plan.reverseMissing.length,
     };
   } catch (e) {
     syncProblem.value =
@@ -738,10 +748,7 @@ async function restoreHere(): Promise<void> {
       </div>
 
       <!-- the sync between two collections -->
-      <div
-        v-if="writeStatus?.bound"
-        class="grid gap-3 border-t border-hair px-5 pt-4"
-      >
+      <div v-if="syncReady" class="grid gap-3 border-t border-hair px-5 pt-4">
         <p class="text-[13px] font-medium">
           {{ t("files.davsource.sync.title") }}
         </p>
@@ -813,6 +820,16 @@ async function restoreHere(): Promise<void> {
                 missing: syncPlan.missing,
                 dirs: syncPlan.subdirectories,
                 conflicts: syncPlan.conflicts,
+              })
+            }}
+          </p>
+          <p
+            v-if="syncPlan.bidirectional && syncPlan.reverseMissing > 0"
+            class="text-[13px]"
+          >
+            {{
+              t("files.davsource.sync.planReverse", {
+                reverse: syncPlan.reverseMissing,
               })
             }}
           </p>

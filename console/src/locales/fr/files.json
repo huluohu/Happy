@@ -485,6 +485,7 @@
       "recursive": "Inclure les sous-dossiers",
       "preview": "Prévisualiser la synchronisation",
       "planBody": "{missing} fichiers seraient copiés, {dirs} sous-dossier(s) créé(s), {conflicts} conflit(s) à nommer.",
+      "planReverse": "L'exécution copie aussi {reverse} fichier(s) dans l'autre sens.",
       "apply": "Lancer",
       "applied": "{n} fichier(s) synchronisé(s).",
       "state": "Le run s'est terminé : {state}.",

@@ -27,12 +27,20 @@ function stamps(): { session: string; owner: string } {
   return own;
 }
 
+/** The sync engine serves WITHOUT the write-card prefix (/sync*); the
+ * recovery of one deleted file rides the bound writer (/write/recovery). */
+function davRoute(route: string): string {
+  return route.startsWith("/sync")
+    ? `/api/files/dav-source${route}`
+    : `/api/files/dav-source/write${route}`;
+}
+
 async function davFetch(
   route: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
   const own = stamps();
-  const response = await fetch(`/api/files/dav-source/write${route}`, {
+  const response = await fetch(davRoute(route), {
     method: body ? "POST" : "GET",
     headers: {
       "X-Happy-Session": own.session,
@@ -68,6 +76,21 @@ export interface SyncPlanView {
   createDirectories: string[];
   subdirectories: number;
   conflicts: number;
+  bidirectional: boolean;
+  reverseMissing: { id: string; name: string }[];
+}
+
+/** Asks whether this instance runs the sync engine at all: the answer is
+ * false where it was started without the sync credential directories — the
+ * feature is off there, not failing. */
+export async function fetchSyncReady(): Promise<boolean> {
+  try {
+    const response = await davFetch("/sync");
+    if (!response.ok) return false;
+    return record(await response.json()).ready === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Asks what one add-only sync would do; the plan binds for 90 seconds. */
@@ -85,14 +108,19 @@ export async function previewSync(
   if (!isText(v.id) || !PLAN_ID.test(v.id) || !isText(v.observation))
     throw new Error("dav_sync_failed");
   const plan = record(v.plan);
-  const missing = Array.isArray(plan.missing)
-    ? (plan.missing as unknown[]).flatMap((row) => {
-        const e = record(row);
-        return isText(e.id) && isText(e.name)
-          ? [{ id: e.id, name: e.name }]
-          : [];
-      })
-    : [];
+  // A server entry carries {name, directory, etag}; the view keeps the name
+  // and, where the wire supplies no id, answers with the name itself.
+  const entryNames = (rows: unknown): { id: string; name: string }[] =>
+    Array.isArray(rows)
+      ? (rows as unknown[]).flatMap((row) => {
+          const e = record(row);
+          return isText(e.name)
+            ? [{ id: isText(e.id) ? e.id : e.name, name: e.name }]
+            : [];
+        })
+      : [];
+  const missing = entryNames(plan.missing);
+  const reverseMissing = entryNames(plan.reverseMissing);
   return {
     id: v.id,
     observation: v.observation,
@@ -106,6 +134,8 @@ export async function previewSync(
       : [],
     subdirectories: isCount(plan.subdirectories) ? plan.subdirectories : 0,
     conflicts: Array.isArray(plan.conflicts) ? plan.conflicts.length : 0,
+    bidirectional: plan.bidirectional === true,
+    reverseMissing,
   };
 }
 
