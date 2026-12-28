@@ -25,71 +25,51 @@
 
 ## 部署
 
-全部安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases)，Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)。
-
-| 你要装在哪 | 选哪种 |
+| 你要装在哪 | 一句话 |
 | --- | --- |
-| 已有 Docker 的 Linux 主机 | [Docker / Compose](#dockercompose)——最简单，一条命令起服务。 |
-| 不用容器的 Linux 主机 | [Linux 原生](#linux-原生)：便携版直接跑，或装成 systemd 服务。 |
-| 使用 OpenWrt 的路由器 | [OpenWrt](#openwrt)，签名 APK 或 IPK。 |
-| NAS | 尚未发布 NAS 包。 |
+| 已有 Docker 的 Linux 主机 | 取 `compose.yaml`，`docker compose up -d`。 |
+| 不用容器的 Linux 主机 | 跑一键安装脚本：便携安装，或 `--systemd` 装成服务。 |
+| 使用 OpenWrt 的路由器 | 导入签名公钥 + 加软件源，`apk add happy` / `opkg install happy`。 |
+| NAS | 正在制作，即将发布。 |
 
 ### Docker / Compose
 
-需要 Docker Engine 和 Compose v2。选一个专用的**空目录**放用户文件（如 `/srv/happy-files`，建议单独挂载），项目根目录须有仓库里的 `compose.yaml`。在项目根目录执行：
+需要 Docker Engine 和 Compose v2。选一个专用的**空目录**放用户文件（如 `/srv/happy-files`，建议单独挂载），然后：
 
 ```bash
+mkdir -p /opt/happy-compose /srv/happy-files
+curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/compose.yaml -o /opt/happy-compose/compose.yaml
+cd /opt/happy-compose
 HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
 ```
 
 这条命令先做一次初始化（生成 `localhost` 证书、内置密码策略、核对文件目录），再启动服务。然后用浏览器打开 <https://localhost:16666>，填管理员用户名和密码（至少 12 位）即可进入管理台；文件目录同时登记为文件库。
 
-浏览器首次会提示证书不受信任：`localhost` 证书由实例自己的 CA 签发（CA 在应用卷 `/var/lib/happy/management-ca.pem`），选「高级 → 继续」或导入该 CA。固定管理端口 `127.0.0.1:16666` 被占用时用 `HAPPY_PORT` 换端口；默认镜像 `fooololo/happy:v0.1.4` 可用 `HAPPY_IMAGE` 换标签。
+浏览器首次会提示证书不受信任：`localhost` 证书由实例自己的 CA 签发（CA 在应用卷 `/var/lib/happy/management-ca.pem`），选「高级 → 继续」或导入该 CA。固定管理端口 `127.0.0.1:16666` 被占用时用 `HAPPY_PORT` 换端口。
 
-**升级到新版本**：保留原 `HAPPY_STORAGE_DIR`，两次命令用同一个镜像标签：
-
-```bash
-export HAPPY_IMAGE=fooololo/happy:v0.1.4
-HAPPY_STORAGE_DIR=/srv/happy-files docker compose pull
-HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
-```
-
-`docker compose down`（不带 `-v`）保留账号配置与用户文件；`down -v` 删除账号和配置，不删用户文件。已有实例升级前先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。更多安装姿势见[安装文档](docs/docker-hub-install.md)。
+**升级到新版本**：保留原 `HAPPY_STORAGE_DIR`，重新取一份 `compose.yaml`（其默认镜像即最新发布版），然后 `docker compose pull && docker compose up -d`。`docker compose down`（不带 `-v`）保留账号配置与用户文件；`down -v` 删除账号和配置，不删用户文件。已有实例升级前先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。其余安装姿势见[安装文档](docs/docker-hub-install.md)。
 
 ### Linux 原生
 
-**便携版**——从 Release 取对应 CPU 的包，核对校验值后解压即可运行：
+**一键安装**（下载最新发布、校验 SHA256 后装好，可选装成 systemd 服务）：
+
+```sh
+curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/install.sh -o install-happy.sh
+sh install-happy.sh                 # 便携：装到 ~/.local/share/happy
+sudo sh install-happy.sh --systemd  # systemd：装 /opt/happy/bin 并启动 happy.service
+```
+
+装完打开 <http://localhost:16666>，在页面里创建第一位管理员即可使用（默认无密码策略文件，即内置规则；可选放入核准的 [`password-policy.json`](docs/password-policy.md#format-and-provenance)）。
+
+**手动安装**——从 [Releases](https://github.com/huluohu/Happy/releases) 取最新便携包（名字形如 `happy-<版本>-linux-<架构>.tar.gz`），核对 `SHA256SUMS.release` 后解压运行：
 
 ```sh
 DATA="$HOME/.local/share/happy"
-mkdir -p -m 700 "$DATA"
-chmod 600 "$DATA/password-policy.json"   # 可选：先放入核准的 password-policy.json
+mkdir -p -m 700 "$DATA" && tar -xzf happy-<版本>-linux-<架构>.tar.gz
 ./happy -data "$DATA" -listen 127.0.0.1:16666
 ```
 
-打开 <http://127.0.0.1:16666>，在设置页创建第一位管理员。可选的 [`password-policy.json`](docs/password-policy.md#format-and-provenance) 没有就用内置规则，没有默认密码。
-
-**systemd 版**——面向有独立装机流程的运维者：先从 Release 下载对应架构的 `happy-native-v0.1.4-linux-ARCH.tar.gz`、`SHA256SUMS.release` 和 `release.json`，并从独立可信渠道取得校验清单摘要与助手摘要；在目标机器（Python 3.11+、同版源码检出）暂存安装助手并安装：
-
-```sh
-python3 -IBS scripts/receive-native-helper.py from-release --version v0.1.4 --arch amd64 \
-  --release-directory "$RELEASE_DIRECTORY" --directory "$PRIVATE_DIR" \
-  --release-checksums-sha256 "$TRUSTED_RELEASE_CHECKSUMS_SHA256" --helper-sha256 "$HELPER_SHA256"
-
-"$PRIVATE_DIR/happy-native" preflight --operation install --bundle "$BUNDLE" \
-  --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
-"$PRIVATE_DIR/happy-native" install --bundle "$BUNDLE" \
-  --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
-```
-
-装好即为 systemd 服务（`happy.service`，管理地址 `127.0.0.1:16666`，数据在 `/var/lib/happy`），以专用服务账号运行；首次启动前由服务账号导入密码策略，再以服务账号前台启动一次，在浏览器建号：
-
-```sh
-"$ABSOLUTE_RELEASE/happy" -data /var/lib/happy \
-  -password-policy /var/lib/happy/password-policy.json
-```
-
-只支持全新安装和同版本重启，不用于升级、迁移或回滚；完整的运维边界见 [systemd 文档](docs/native-linux-systemd.md)。
+systemd 的完整运维边界（专用账号、密码策略导入、只支持全新安装与同版本重启）见 [systemd 文档](docs/native-linux-systemd.md)。
 
 ### OpenWrt
 
@@ -100,22 +80,26 @@ cat /etc/openwrt_release && cat /etc/apk/arch     # 25.12
 opkg print-architecture                            # 24.10
 ```
 
-在 Linux 工作站上从 Release 下载签名公钥（25.12 为 `happy-openwrt-apk.pem` 与 `happy-openwrt-index.pem`，24.10 为 `happy-openwrt-ipk.pub`）并从独立渠道核对摘要，然后用 Linux 便携包里自带的软件源准备工具（`packaging/native/openwrt-procd/prepare-feed-client.py`）生成设备用的公钥与源文件：
+**25.12（APK）**——从最新 Release 取两把签名公钥放到设备，再添加软件源并安装：
 
 ```sh
-python3 -IBS prepare-feed-client.py --output "$work/client" --arch x86_64 --channel stable \
-  --series 25.12 --apk "$APK_PEM" "$APK_SHA256" --index "$INDEX_PEM" "$INDEX_SHA256"
-# 24.10 换用：--series 24.10 --ipk "$IPK_PUB" "$IPK_SHA256"
+curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-apk.pem -o /etc/apk/keys/happy-apk.pem
+curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-index.pem -o /etc/apk/keys/happy-index.pem
+mkdir -p /etc/apk/repositories.d
+printf 'https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/%s/packages.adb\n' "$(cat /etc/apk/arch)" > /etc/apk/repositories.d/happy.list
+apk update && apk add happy
 ```
 
-把生成文件复制到设备（25.12：`/etc/apk/keys/happy-apk.pem`、`happy-index.pem`、`/etc/apk/repositories.d/happy.list`；24.10：`/etc/opkg/keys/<指纹>`、`/etc/opkg/happy.conf`），刷新并安装：
+**24.10（IPK）**——从最新 Release 取 usign 公钥，确认 `/etc/opkg.conf` 含 `option check_signature`，然后：
 
 ```sh
-apk update && apk add happy          # 25.12，先确认索引验签通过
-opkg update && opkg install happy    # 24.10，先确认每项 Signature check passed
+curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-ipk.pub -o /etc/opkg/keys/happy.pub
+usign -F -p /etc/opkg/keys/happy.pub   # 记下 16 位指纹并改名 /etc/opkg/keys/<指纹>
+printf 'src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/%s\n' "$(opkg print-architecture)" > /etc/opkg/happy.conf
+opkg update && opkg install happy
 ```
 
-安装后按首装核对继续（服务默认不启动）。工具用法、设备信息核对与例外见 [OpenWrt 打包文档](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)。
+升级只需要重复 `update` 与安装命令（软件源 `stable` 随发布更新）。离线核对、设备信息预检与例外见 [OpenWrt 打包文档](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)。
 
 ### NAS
 
