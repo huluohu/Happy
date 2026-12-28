@@ -37,7 +37,7 @@
 
 在装有 Docker Engine 和 Compose v2 的 Linux 主机上按以下三步安装。使用网页面板时，准备好文件目录后直接看[第 2 步](#2-保存配置)。
 
-如果只装了 Docker Engine，可以[手动创建并启动容器](#docker-run)。
+如果只装了 Docker Engine，可以[手动创建并启动容器](docs/docker-hub-install.md)。
 
 ### 1. 准备文件目录
 
@@ -60,47 +60,21 @@ printf 'HAPPY_STORAGE_DIR=%s\n' "$files" > .env
 **在面板部署**　将下面的 YAML 粘贴到 Compose 编辑器，设置项目环境变量 `HAPPY_STORAGE_DIR=/srv/happy-files`。把路径改成主机上的专用空目录后，在面板中启动项目。
 
 ```yaml
+# Default Docker deployment: this file, the published image and one file directory.
+#
+#   HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+#
+# Then open https://localhost:16666 and create the first administrator in the
+# browser — no setup code, no token. The file directory becomes that
+# administrator's folder library. The container starts as root, prepares the
+# application volume and the file directory once per start, and drops to the
+# unprivileged service account before opening any listener.
+# docker-compose.yml is reserved for the reviewed-digest installers under docker/.
 services:
-  happy-init:
-    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
-    pull_policy: ${HAPPY_PULL_POLICY:-missing}
-    user: "0:0"
-    init: true
-    network_mode: none
-    read_only: true
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - DAC_OVERRIDE
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 32
-    mem_limit: 256m
-    restart: "no"
-    healthcheck:
-      disable: true
-    command:
-      - container-init
-      - -data
-      - /var/lib/happy
-      - -storage
-      - /var/lib/happy-storage
-      - -management-origin
-      - https://localhost:${HAPPY_PORT:-16666}
-    volumes:
-      - happy_data:/var/lib/happy
-      - type: bind
-        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
-        target: /var/lib/happy-storage
-        bind:
-          create_host_path: false
-
   happy:
     image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
     pull_policy: ${HAPPY_PULL_POLICY:-missing}
-    user: "10001:10001"
+    user: "0:0"
     init: true
     command:
       - -data
@@ -131,15 +105,16 @@ services:
       - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
     mem_limit: 512m
     restart: unless-stopped
     stop_grace_period: 10s
-    depends_on:
-      happy-init:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/var/lib/happy/management-ca.pem"]
       interval: 10s
@@ -173,12 +148,12 @@ docker compose up -d &&
 docker compose ps -a
 ```
 
-`happy-init` 只负责初始化，显示 `Exited (0)` 表示完成。等 `happy` 显示 `healthy`，在主机上打开 **<https://localhost:16666>** [创建管理员](#首次登录)。如果还在启动，稍后重新运行 `docker compose ps -a`。
+容器启动时会自动完成初始化并降权到非 root 账号。等 `happy` 显示 `healthy`，在主机上打开 **<https://localhost:16666>** [创建管理员](#首次登录)。如果还在启动，稍后重新运行 `docker compose ps -a`。
 
 <details>
 <summary>启动失败或端口被占用怎么办？</summary>
 
-在 `~/happy-compose` 里运行 `docker compose logs --tail=80 happy-init happy` 查看启动日志。调整下列选项后，运行 `docker compose up -d` 重新启动。
+在 `~/happy-compose` 里运行 `docker compose logs --tail=80 happy` 查看启动日志。调整下列选项后，运行 `docker compose up -d` 重新启动。
 
 - **文件目录非空**　首次安装时，将 `HAPPY_STORAGE_DIR` 改为另一个专用空目录。已有实例要挂回原来的文件目录。
 - **端口被占用**　首次安装时，在 `.env` 加一行 `HAPPY_PORT=18666`，改用 <https://localhost:18666> 打开管理台。
