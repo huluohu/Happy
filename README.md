@@ -25,19 +25,19 @@
 
 ## 快速试用
 
-**v0.1.3 已发布 Docker 和 Linux 原生版。** Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，Linux 安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases/tag/v0.1.3)。
+**最新发布提供 Docker 镜像、Linux 原生包和 OpenWrt 签名包。** Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，全部安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases)。
 
 | 你要装在哪 | 选哪种 |
 | --- | --- |
 | 已有 Docker 的 Linux 主机 | [Docker 安装](#docker-安装)，x86-64 或 ARM64。 |
 | 不用容器的 Linux 主机 | [Linux 原生快速启动](#linux-原生快速启动)，便携版或 systemd 版。 |
-| 使用 OpenWrt 的路由器 | [OpenWrt 原生安装](#openwrt-原生安装)尚未发布，暂不可下载。 |
+| 使用 OpenWrt 的路由器 | [OpenWrt 原生安装](#openwrt-原生安装)，签名 APK 或 IPK。 |
 
 ### Docker 安装
 
-**镜像已发布：** [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，支持 x86-64 和 ARM64。无需自己构建镜像。
+**镜像在** [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，支持 x86-64 和 ARM64。无需自己构建镜像。
 
-**v0.1.4 起，单文件首装：** 只要一个专用的空文件目录。在项目根目录执行：
+**单文件首装：** 只要一个专用的空文件目录。在项目根目录执行：
 
 ```bash
 HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
@@ -45,7 +45,7 @@ HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
 
 拉取镜像、完成初始化并启动服务后，打开 <https://localhost:16666> 直接创建管理员即可登录，文件目录同时登记为文件库——没有设置码。详见[单文件首装](docs/docker-hub-install.md#单文件首装)。
 
-**v0.1.3：** 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录，并在终端里完成首次建号，步骤见 [v0.1.3 的安装说明](https://github.com/huluohu/Happy/blob/v0.1.3/docs/docker-hub-install.md)。
+**旧版（v0.1.3 及更早）：** 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录，并在终端里完成首次建号，步骤见 [v0.1.3 的安装说明](https://github.com/huluohu/Happy/blob/v0.1.3/docs/docker-hub-install.md)。
 
 应用配置由 Happy 保存，用户文件单独挂载。功能都在管理台配置，不需要为每个功能加一个 Compose。已有实例先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。
 
@@ -68,7 +68,7 @@ chmod 600 "$DATA/password-policy.json"
 
 ### OpenWrt 原生安装
 
-**v0.1.3 尚未发布 OpenWrt 软件包或软件源。** 以下是计划支持的固件与目标。
+**签名 APK 与 IPK 已随发布提供**（连同软件源索引和签名公钥），在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 取用。以下是支持的固件与目标。
 
 全新安装检查支持原厂 **25.12.6（APK）**；原厂 **24.10.8（IPK/opkg）** 仅供旧固件，[24.10 系列已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)。这两版只支持以下参考目标：
 
@@ -77,7 +77,7 @@ chmod 600 "$DATA/password-policy.json"
 | `x86/64` | `x86_64` |
 | `armsr/armv8` | `aarch64_generic` |
 
-先核对 `/etc/openwrt_release` 中的版本和目标，再用 `cat /etc/apk/arch`（25.12.6）或 `opkg print-architecture`（24.10.8）核对包架构。其他补丁版或设备目标即使能匹配软件源，也不在全新安装检查的支持范围内。正式发布后，从同一 Release 取对应包、软件源和公钥；先从独立可信渠道核对公钥指纹，再按[软件源配置步骤](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)导入并安装。
+先核对 `/etc/openwrt_release` 中的版本和目标，再用 `cat /etc/apk/arch`（25.12.6）或 `opkg print-architecture`（24.10.8）核对包架构。其他补丁版或设备目标即使能匹配软件源，也不在全新安装检查的支持范围内。从发布取对应包、软件源和公钥；先从独立可信渠道核对公钥指纹，再按[软件源配置步骤](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)导入并安装。
 
 ## 当前支持范围
 
