@@ -4,15 +4,50 @@
 #
 # Then open https://localhost:16666 and create the first administrator in the
 # browser — no setup code, no token. The file directory becomes that
-# administrator's folder library. The container starts as root, prepares the
-# application volume and the file directory once per start, and drops to the
-# unprivileged service account before opening any listener.
+# administrator's folder library. happy-init prepares the application volume
+# and the file directory once per start.
 # docker-compose.yml is reserved for the reviewed-digest installers under docker/.
 services:
-  happy:
+  happy-init:
     image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
     pull_policy: ${HAPPY_PULL_POLICY:-missing}
     user: "0:0"
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 256m
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - container-init
+      - -data
+      - /var/lib/happy
+      - -storage
+      - /var/lib/happy-storage
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+
+  happy:
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
+    pull_policy: ${HAPPY_PULL_POLICY:-missing}
+    user: "10001:10001"
     init: true
     command:
       - -data
@@ -43,16 +78,15 @@ services:
       - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
     mem_limit: 512m
     restart: unless-stopped
     stop_grace_period: 10s
+    depends_on:
+      happy-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/var/lib/happy/management-ca.pem"]
       interval: 10s
