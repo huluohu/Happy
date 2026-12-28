@@ -5,8 +5,11 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"syscall"
 
 	"happy.local/happy/internal/firstrun"
 )
@@ -29,6 +32,45 @@ var errContainerInitUsage = errors.New("container_init_usage")
 // it appears, so a misplaced token never falls through into service startup.
 func containerInitRequested(args []string) bool {
 	return slices.Contains(args, containerInitCommand)
+}
+
+// flagValue returns the value of a single-occurrence flag, or the empty
+// string when the flag is absent.
+func flagValue(args []string, name string) string {
+	for index, arg := range args {
+		if arg == name && index+1 < len(args) {
+			return args[index+1]
+		}
+	}
+	return ""
+}
+
+// containerAutoInitAndDrop collapses the two-container deployment into one:
+// when the image entrypoint starts the service as root inside a container,
+// it performs the same once-per-start initialization the dedicated init
+// container ran, then permanently drops to the image's unprivileged service
+// account before anything is opened. A non-root start or a non-container
+// invocation proceeds unchanged.
+func containerAutoInitAndDrop(args []string) error {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 || !slices.Contains(args, "-container-bind") ||
+		containerInitRequested(args) {
+		return nil
+	}
+	data, origin := flagValue(args, "-data"), flagValue(args, "-management-origin")
+	if data == "" || origin == "" {
+		return nil
+	}
+	initArgs := []string{"-data", data, "-storage", containerStoragePath, "-management-origin", origin}
+	if e := runContainerInit(initArgs, containerServiceUID, containerServiceGID, os.Stdout, os.Stderr); e != nil {
+		return e
+	}
+	if e := syscall.Setgroups([]int{containerServiceGID}); e != nil {
+		return e
+	}
+	if e := syscall.Setgid(containerServiceGID); e != nil {
+		return e
+	}
+	return syscall.Setuid(containerServiceUID)
 }
 
 func runContainerInit(args []string, uid, gid int, stdout, stderr io.Writer) error {

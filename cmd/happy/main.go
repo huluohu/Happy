@@ -155,6 +155,9 @@ func runWithNativeBaidu(managed *core.BaiduNativeProfile) error {
 	if len(os.Args) > 1 && os.Args[1] == containerInitCommand {
 		return runContainerInit(os.Args[2:], containerServiceUID, containerServiceGID, os.Stdout, os.Stderr)
 	}
+	if e := containerAutoInitAndDrop(os.Args[1:]); e != nil {
+		return e
+	}
 	if containerInitRequested(os.Args[1:]) {
 		return errContainerInitUsage
 	}

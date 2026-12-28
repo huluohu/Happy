@@ -100,3 +100,31 @@ func TestContainerInitRequestedOnlyForTheReservedCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerAutoInitAndDropSkipsNonRootAndPlainStarts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the drop semantics run only as root; this suite never grants it")
+	}
+	// A plain start without the container bind never triggers the hook.
+	if e := containerAutoInitAndDrop([]string{"-data", "/var/lib/happy"}); e != nil {
+		t.Fatalf("plain start: %v", e)
+	}
+	// The container bind with a non-root start proceeds unchanged.
+	if e := containerAutoInitAndDrop([]string{"-container-bind", "0.0.0.0:16666", "-data", "/var/lib/happy",
+		"-management-origin", "https://localhost:16666"}); e != nil {
+		t.Fatalf("non-root container start: %v", e)
+	}
+}
+
+func TestFlagValueReadsSingleOccurrence(t *testing.T) {
+	args := []string{"-data", "/var/lib/happy", "-listen", "16666"}
+	if got := flagValue(args, "-data"); got != "/var/lib/happy" {
+		t.Fatalf("flagValue -data = %q", got)
+	}
+	if got := flagValue(args, "-listen"); got != "16666" {
+		t.Fatalf("flagValue -listen = %q", got)
+	}
+	if got := flagValue(args, "-absent"); got != "" {
+		t.Fatalf("flagValue -absent = %q", got)
+	}
+}
