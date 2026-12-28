@@ -1,162 +1,405 @@
-<p align="center">
-  <img src="web/public/brand/logos/qilin-primary.svg" width="80" alt="大喜的麒麟标识">
-</p>
-
 <h1 align="center">Happy · 大喜</h1>
 
-<p align="center"><strong>为家庭实验室和小型自托管环境打造的网络与服务管理台。</strong></p>
-<p align="center">转发流量、管理文件和设备，在一个浏览器里完成。</p>
-<p align="center"><a href="#部署">部署</a> · <a href="#docker-compose">Docker</a> · <a href="#linux-原生">Linux</a> · <a href="#openwrt">OpenWrt</a></p>
+<p align="center">把大喜装在自己的服务器上，用浏览器管理网站、配置端口转发、整理文件和唤醒电脑。</p>
 
-![大喜实际界面：左侧按用途组织功能，当前打开文件管理](docs/images/readme/file-manager.png)
+<p align="center">
+  <a href="#使用-docker-compose-安装">Docker Compose</a> ·
+  <a href="#直接安装到-linux">Linux</a> ·
+  <a href="#在-openwrt-路由器上安装">OpenWrt</a> ·
+  <a href="#在-nas-上安装">NAS</a> ·
+  <a href="#首次登录">首次登录</a> ·
+  <a href="https://github.com/huluohu/Happy/releases">下载</a> ·
+  <a href="docs/README.md">文档</a>
+</p>
 
-<sub>大喜管理台实拍，使用隔离演示环境。</sub>
+![大喜管理台总览，展示示例服务的运行状态、今日作业和快捷操作](docs/images/readme/overview.png)
 
-## 能做什么
+## 常用功能
 
-| 场景 | 用大喜做什么 |
-| --- | --- |
-| 网络与站点 | 配置 TCP／UDP 转发、HTTP 反向代理和静态站点，查看运行状态。 |
-| 文件与存储 | 在网页管理本地文件，按权限提供 SMB／WebDAV 访问，或连接授权网盘目录。 |
-| 设备与日常维护 | 管理网络唤醒分组、证书和任务，查看操作记录。 |
-| 瑞兽与 MCP | 在管理台发起受支持的操作；有影响的变更先预览、再确认。 |
+- **检查服务状态**　打开「总览」，查看哪些服务正在运行、今天的任务有没有失败。
+- **给相册配置域名**　在「网站 → Web 服务」新建[反向代理](docs/proxy-workflow.md)，把请求转到自建相册。
+- **转发端口**　在「网络 → 端口转发」点「新建转发」，选择 TCP 或 UDP，填写监听端口和目标端口。
+- **管理文件**　在「文件 → 文件管理」上传、搜索或下载文件。误删的文件可以从纸篓恢复。
+- **远程开机**　在「服务与设备 → 网络唤醒」选择[已配置的设备](docs/wol-device-groups.md)，确认后发送唤醒包。
 
-![使用示意：通过浏览器进入自托管的大喜，集中管理网络、文件及设备](docs/images/readme/product-map.svg)
+<details>
+<summary>查看文件管理界面</summary>
 
-## 部署
+![大喜文件管理示例，展示私有文件库、文件名搜索、下载和纸篓](docs/images/readme/file-manager.png)
 
-| 你要装在哪 | 看哪一节 |
-| --- | --- |
-| 已有 Docker 的 Linux 主机 | [Docker Compose](#docker-compose)（推荐）或 [docker run](#docker-run)。 |
-| 不用容器的 Linux 主机 | [Linux 原生](#linux-原生)：一键脚本，或手动解压。 |
-| 使用 OpenWrt 的路由器 | [OpenWrt](#openwrt)：签名 APK 或 IPK。 |
-| NAS（群晖 / 飞牛 / 威联通） | [NAS](#nas)。 |
+</details>
 
-所有安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases)，Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)。
+<a name="docker-快速启动"></a>
+<a name="docker-compose"></a>
+<a name="部署"></a>
 
----
+## 使用 Docker Compose 安装
 
-### Docker Compose
+在装有 Docker Engine 和 Compose v2 的 Linux 主机上按以下三步安装。使用网页面板时，准备好文件目录后直接看[第 2 步](#2-保存配置)。
 
-需要 Docker Engine 和 Compose v2。选一个专用的**空目录**放用户文件（下例 `/srv/happy-files`，建议单独挂载一块盘）：
+如果只装了 Docker Engine，可以[手动创建并启动容器](#docker-run)。
 
-```bash
-mkdir -p /srv/happy-files /opt/happy-compose
-curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/compose.yaml -o /opt/happy-compose/compose.yaml
-```
+### 1. 准备文件目录
 
-`compose.yaml` 描述两个容器：一次性的 `happy-init`（生成 `localhost` 证书、内置密码策略、核对文件目录）和常驻的 `happy` 服务（只读根文件系统、无特权、内置健康检查）。**第 2 步：启动**：
+大喜用 Docker 数据卷 `happy_data` 保存账号和配置，上传的文件保存在你指定的目录。首次安装请选择一个**专用空目录**，初始化时会更改该目录的所有者和权限。
 
-```bash
-cd /opt/happy-compose
-HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
-```
-
-**第 3 步：创建管理员**。用浏览器打开 <https://localhost:16666>，填管理员用户名和密码（至少 12 位），提交后直接进入管理台；文件目录同时登记为文件库。
-
-浏览器首次会提示证书不受信任：`localhost` 证书由实例自己的 CA 签发（CA 在应用卷 `/var/lib/happy/management-ca.pem`），选「高级 → 继续」或导入该 CA。管理端口被占用时用 `HAPPY_PORT` 换端口。
-
-**升级到新版本**：保留原 `HAPPY_STORAGE_DIR`，重新取一份 `compose.yaml`（其默认镜像随发布递进），然后：
-
-```bash
-curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/compose.yaml -o compose.yaml
-HAPPY_STORAGE_DIR=/srv/happy-files docker compose pull
-HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
-```
-
-**日常维护**：`docker compose down`（不带 `-v`）保留账号配置与用户文件；`down -v` 删除账号和配置，不删用户文件。已有实例升级前先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。其余安装姿势（按索引摘要首装、离线安装等）见[安装文档](docs/docker-hub-install.md)。
-
-### docker run
-
-不用 Compose 时，等价的两条 docker 命令（先初始化、后起服务）。`VERSION` 取 [Releases](https://github.com/huluohu/Happy/releases) 页最新发布的标签（如 `v0.1.5`）：
-
-```bash
-VERSION=v0.1.5
-docker volume create happy_data
-
-docker run --rm \
-  -v happy_data:/var/lib/happy \
-  -v /srv/happy-files:/var/lib/happy-storage \
-  fooololo/happy:$VERSION container-init \
-  -data /var/lib/happy \
-  -storage /var/lib/happy-storage \
-  -management-origin https://localhost:16666
-
-docker run -d --name happy \
-  -p 127.0.0.1:16666:16666 \
-  -v happy_data:/var/lib/happy \
-  -v /srv/happy-files:/var/lib/happy-storage \
-  --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
-  --cap-drop ALL --security-opt no-new-privileges:true \
-  --pids-limit 128 --memory 512m --restart unless-stopped \
-  fooololo/happy:$VERSION \
-  -data /var/lib/happy \
-  -listen 127.0.0.1:16666 \
-  -container-bind 0.0.0.0:16666 \
-  -password-policy /var/lib/happy/password-policy.json \
-  -container-management-network 172.30.92.0/24 \
-  -management-origin https://localhost:16666 \
-  -management-tls-input /var/lib/happy/management-tls.json
-```
-
-升级：`VERSION` 换成新发布标签，`docker rm -f happy` 后重跑这两条命令。浏览器首次的证书提示与上节相同。
-
-### Linux 原生
-
-**一键安装**（下载最新发布、校验 SHA256 后装好）：
+下面的命令在 `~/happy-compose` 中生成 `.env`。如果你想把文件保存在其他磁盘上，修改第一行的路径。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/install.sh -o install-happy.sh
-sh install-happy.sh                 # 便携：装到 ~/.local/share/happy
-sudo sh install-happy.sh --systemd  # systemd：装 /opt/happy/bin 并启动 happy.service
+files="/srv/happy-files"
+sudo mkdir -p "$files" &&
+mkdir "$HOME/happy-compose" &&
+cd "$HOME/happy-compose" &&
+printf 'HAPPY_STORAGE_DIR=%s\n' "$files" > .env
 ```
 
-装完打开 <http://localhost:16666>，在页面里创建第一位管理员即可使用。
+### 2. 保存配置
 
-**手动安装**——从 [Releases](https://github.com/huluohu/Happy/releases) 取最新便携包（名字形如 `happy-<版本>-linux-<架构>.tar.gz`），核对 `SHA256SUMS.release` 后解压运行：
+**在终端部署**　把下面的 YAML 保存为 `~/happy-compose/compose.yaml`，与 `.env` 放在同一目录。
+
+**在面板部署**　将下面的 YAML 粘贴到 Compose 编辑器，设置项目环境变量 `HAPPY_STORAGE_DIR=/srv/happy-files`。把路径改成主机上的专用空目录后，在面板中启动项目。
+
+```yaml
+services:
+  happy-init:
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
+    pull_policy: ${HAPPY_PULL_POLICY:-missing}
+    user: "0:0"
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 256m
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - container-init
+      - -data
+      - /var/lib/happy
+      - -storage
+      - /var/lib/happy-storage
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+
+  happy:
+    image: ${HAPPY_IMAGE:-docker.io/fooololo/happy:v0.1.5}
+    pull_policy: ${HAPPY_PULL_POLICY:-missing}
+    user: "10001:10001"
+    init: true
+    command:
+      - -data
+      - /var/lib/happy
+      - -listen
+      - 127.0.0.1:${HAPPY_PORT:-16666}
+      - -container-bind
+      - 0.0.0.0:${HAPPY_PORT:-16666}
+      - -password-policy
+      - /var/lib/happy/password-policy.json
+      - -container-management-network
+      - ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}
+      - -management-origin
+      - https://localhost:${HAPPY_PORT:-16666}
+      - -management-tls-input
+      - /var/lib/happy/management-tls.json
+    ports:
+      - "127.0.0.1:${HAPPY_PORT:-16666}:${HAPPY_PORT:-16666}"
+    volumes:
+      - happy_data:/var/lib/happy
+      - type: bind
+        source: ${HAPPY_STORAGE_DIR:?Set HAPPY_STORAGE_DIR to a dedicated, empty file directory}
+        target: /var/lib/happy-storage
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    restart: unless-stopped
+    stop_grace_period: 10s
+    depends_on:
+      happy-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/happy", "-healthcheck", "-listen", "127.0.0.1:${HAPPY_PORT:-16666}", "-management-origin", "https://localhost:${HAPPY_PORT:-16666}", "-management-ca", "/var/lib/happy/management-ca.pem"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [happy_storage_management]
+
+volumes:
+  happy_data:
+
+networks:
+  happy_storage_management:
+    ipam:
+      config:
+        - subnet: ${HAPPY_STORAGE_SUBNET:-172.30.92.0/24}
+```
+
+### 3. 启动并检查服务
+
+在终端运行以下命令。通过面板部署时，可以在容器列表里查看服务状态。
+
+```sh
+cd "$HOME/happy-compose" &&
+docker compose up -d &&
+docker compose ps -a
+```
+
+`happy-init` 只负责初始化，显示 `Exited (0)` 表示完成。等 `happy` 显示 `healthy`，在主机上打开 **<https://localhost:16666>** [创建管理员](#首次登录)。如果还在启动，稍后重新运行 `docker compose ps -a`。
+
+<details>
+<summary>启动失败或端口被占用怎么办？</summary>
+
+在 `~/happy-compose` 里运行 `docker compose logs --tail=80 happy-init happy` 查看启动日志。调整下列选项后，运行 `docker compose up -d` 重新启动。
+
+- **文件目录非空**　首次安装时，将 `HAPPY_STORAGE_DIR` 改为另一个专用空目录。已有实例要挂回原来的文件目录。
+- **端口被占用**　首次安装时，在 `.env` 加一行 `HAPPY_PORT=18666`，改用 <https://localhost:18666> 打开管理台。
+- **Docker 网段冲突**　在 `.env` 设置 `HAPPY_STORAGE_SUBNET`，换一个与当前网络不重叠的私有网段。
+
+</details>
+
+<a name="docker-run"></a>
+
+<details>
+<summary>手动创建并启动容器</summary>
+
+以下命令适用于首次安装。先准备好专用空目录 `/srv/happy-files`，并确认 `172.30.92.0/24` 与已有网络没有重叠。运行后，Docker 会初始化存储、创建并启动管理台容器。
+
+```bash
+(
+  set -e
+  IMAGE="docker.io/fooololo/happy:v0.1.5"
+  sudo mkdir -p /srv/happy-files
+  docker volume create happy_data
+  docker network create --subnet 172.30.92.0/24 happy-net
+
+  docker run --rm --init --user 0:0 --network none --read-only \
+    --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
+    --security-opt no-new-privileges:true \
+    -v happy_data:/var/lib/happy \
+    --mount type=bind,source=/srv/happy-files,target=/var/lib/happy-storage \
+    "$IMAGE" container-init \
+    -data /var/lib/happy \
+    -storage /var/lib/happy-storage \
+    -management-origin https://localhost:16666
+
+  docker run -d --init --name happy --network happy-net \
+    -p 127.0.0.1:16666:16666 \
+    -v happy_data:/var/lib/happy \
+    --mount type=bind,source=/srv/happy-files,target=/var/lib/happy-storage \
+    --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
+    --cap-drop ALL --security-opt no-new-privileges:true \
+    --health-cmd "/usr/local/bin/happy -healthcheck -listen 127.0.0.1:16666 -management-origin https://localhost:16666 -management-ca /var/lib/happy/management-ca.pem" \
+    --pids-limit 128 --memory 512m --restart unless-stopped \
+    "$IMAGE" \
+    -data /var/lib/happy \
+    -listen 127.0.0.1:16666 \
+    -container-bind 0.0.0.0:16666 \
+    -password-policy /var/lib/happy/password-policy.json \
+    -container-management-network 172.30.92.0/24 \
+    -management-origin https://localhost:16666 \
+    -management-tls-input /var/lib/happy/management-tls.json
+  docker ps --filter name=happy
+)
+```
+
+在输出中看到 `healthy` 后，打开 <https://localhost:16666> [创建管理员](#首次登录)。
+
+</details>
+
+<a name="linux-原生快速启动"></a>
+<a name="linux-原生"></a>
+
+## 直接安装到 Linux
+
+支持 x86-64 和 ARM64。选择一种运行方式即可。安装脚本会下载对应架构的发行包，并核对 SHA-256 校验值。
+
+### 以当前用户身份运行
+
+```sh
+curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/install.sh -o install-happy.sh &&
+sh install-happy.sh &&
+DATA="$HOME/.local/share/happy" &&
+"$DATA/happy" -data "$DATA" -listen 127.0.0.1:16666
+```
+
+保持终端打开，在浏览器访问 **<http://127.0.0.1:16666>** [创建管理员](#首次登录)。按 `Ctrl+C` 停止。下次启动只需运行最后两行。
+
+<details>
+<summary>作为系统服务运行，开机自动启动</summary>
+
+在使用 systemd 的 Linux 上，首次安装时运行以下命令。
+
+```sh
+curl -fL https://raw.githubusercontent.com/huluohu/Happy/main/install.sh -o install-happy.sh &&
+sudo sh install-happy.sh --systemd
+```
+
+脚本会启动 `happy.service` 并设置开机自启。访问地址是 <http://127.0.0.1:16666>，数据保存在 `/var/lib/happy`。用 `systemctl status happy` 查看运行状态。
+
+</details>
+
+<details>
+<summary>手动下载并安装便携版</summary>
+
+从 [GitHub Releases](https://github.com/huluohu/Happy/releases) 下载 `happy-版本-linux-amd64.tar.gz` 或 `happy-版本-linux-arm64.tar.gz` 以及同一版本的 `SHA256SUMS.release`。核对校验值后解压，在包含 `happy` 的目录中运行。
 
 ```sh
 DATA="$HOME/.local/share/happy"
-mkdir -p -m 700 "$DATA" && tar -xzf happy-<版本>-linux-<架构>.tar.gz
+mkdir -p -m 700 "$DATA" &&
 ./happy -data "$DATA" -listen 127.0.0.1:16666
 ```
 
-可选放入核准的 [`password-policy.json`](docs/password-policy.md#format-and-provenance)，没有就用内置规则，没有默认密码。systemd 的完整运维边界（专用账号、只支持全新安装与同版本重启）见 [systemd 文档](docs/native-linux-systemd.md)。
+[原生版使用手册](docs/native-operator-guide.md) · [设置密码规则](docs/password-policy.md#format-and-provenance) · [配置 HTTPS](docs/native-management-https.md)
 
-### OpenWrt
+</details>
 
-设备固件只支持原厂 **25.12.6（APK）** 与 **24.10.8（IPK）** 的参考目标 `x86/64`（包架构 `x86_64`）和 `armsr/armv8`（包架构 `aarch64_generic`）。先在设备上核对：
+## 首次登录
+
+在安装大喜的电脑上，用浏览器打开对应地址。如果大喜装在远程服务器上，请先按下方说明建立 SSH 隧道。
+
+| 安装方式 | 管理台地址 |
+| --- | --- |
+| Docker Compose 或手动创建的容器 | **<https://localhost:16666>** |
+| Linux 便携版或系统服务 | **<http://127.0.0.1:16666>** |
+
+在「初始化设置」里输入管理员用户名和密码（默认至少 12 个字符），点击「完成设置并进入」。
+
+<details>
+<summary>装在远程服务器上，怎么从自己的电脑访问？</summary>
+
+在自己的电脑上打开终端，把 `user@server` 换成服务器的 SSH 用户名和地址。运行以下命令建立 SSH 隧道。
 
 ```sh
-cat /etc/openwrt_release && cat /etc/apk/arch     # 25.12
-opkg print-architecture                            # 24.10
+ssh -N -L 127.0.0.1:16666:127.0.0.1:16666 user@server
 ```
 
-**25.12（APK）**——从最新 Release 取两把签名公钥放到设备，加软件源并安装：
+保持终端打开，在本机浏览器里访问上表对应的地址。端口改动后，SSH 命令和浏览器地址里的端口也要一起改。
+
+</details>
+
+<details>
+<summary>浏览器提示 Docker 实例的证书不受信任，怎么办？</summary>
+
+大喜在首次启动时为 `localhost` 签发本地证书。核对地址后，在浏览器中选择「高级 → 继续」。你也可以在服务器的 Compose 项目目录导出这台实例的 CA 证书，将它导入访问管理台的浏览器。
 
 ```sh
-curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-apk.pem -o /etc/apk/keys/happy-apk.pem
-curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-index.pem -o /etc/apk/keys/happy-index.pem
+docker compose cp happy:/var/lib/happy/management-ca.pem ./management-ca.pem
+```
+
+</details>
+
+用 Docker 安装后，管理员的文件夹库会自动关联到准备好的空目录。打开「文件 → 文件管理」就能上传文件。
+
+## 用 Docker Compose 升级
+
+升级前，备份账号和配置所在的 `happy_data` 数据卷，以及 `HAPPY_STORAGE_DIR` 指向的文件目录。下面的命令适用于按本文步骤创建的 Compose 项目。
+
+在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags) 选择目标版本，复制它的完整镜像名和标签。在 `~/happy-compose/.env` 中添加或修改 `HAPPY_IMAGE`，保留原来的 `HAPPY_STORAGE_DIR`。例如，本文配置对应的写法是 `HAPPY_IMAGE=docker.io/fooololo/happy:v0.1.5`。将标签换成目标版本后，运行以下命令。
+
+```sh
+cd "$HOME/happy-compose" &&
+docker compose pull &&
+docker compose up -d &&
+docker compose ps
+```
+
+暂停服务用 `docker compose stop`，再次启动用 `docker compose up -d`。`docker compose down -v` 会删除账号和配置所在的数据卷。
+
+[其他安装选项](docs/docker-hub-install.md) · [按镜像摘要升级](docs/docker-advanced.md#docker-hub-更新前核对)
+
+<a name="openwrt"></a>
+
+## 在 OpenWrt 路由器上安装
+
+用 `cat /etc/openwrt_release` 查看设备的原厂固件版本和 `DISTRIB_TARGET`。首次安装按固件版本选择安装包，按设备型号选择软件源。
+
+| 原厂固件 | 包格式 | 查看软件包架构 |
+| --- | --- | --- |
+| 25.12.6 | APK | `cat /etc/apk/arch` |
+| 24.10.8 | IPK | `opkg print-architecture` |
+
+- `x86/64` 对应 `x86_64`。
+- `armsr/armv8` 对应 `aarch64_generic`。
+
+先[检查存储和专用账号](packaging/native/openwrt-procd/README.md#专用目标的安装前置条件)，再按固件[核对软件源公钥](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)。以下命令以 `x86_64` 为例，ARM 设备请把 `arch` 的值改成 `aarch64_generic`。
+
+<details>
+<summary>在 OpenWrt 25.12.6 上添加软件源并安装 APK</summary>
+
+用 `cat /etc/apk/arch` 确认架构，将验过指纹的[软件包公钥](https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-apk.pem)和[索引公钥](https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-index.pem)放入 `/etc/apk/keys/`。
+
+```sh
+arch=x86_64
 mkdir -p /etc/apk/repositories.d
-printf 'https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/%s/packages.adb\n' "$(cat /etc/apk/arch)" > /etc/apk/repositories.d/happy.list
-apk update && apk add happy
+printf 'https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/25.12/%s/packages.adb\n' "$arch" > /etc/apk/repositories.d/happy.list
+apk update
 ```
 
-**24.10（IPK）**——取 usign 公钥，确认 `/etc/opkg.conf` 含 `option check_signature`，然后：
+确认验签通过，按[安装指南](packaging/native/openwrt-procd/README.md#从已验签的软件源首次安装)核对软件源和版本。把 `PACKAGE_VERSION` 设为含 `-r0` 的完整包版本后安装。
 
 ```sh
-curl -fL https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-ipk.pub -o /etc/opkg/keys/happy.pub
-usign -F -p /etc/opkg/keys/happy.pub   # 记下 16 位指纹并改名 /etc/opkg/keys/<指纹>
-printf 'src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/%s\n' "$(opkg print-architecture)" > /etc/opkg/happy.conf
-opkg update && opkg install happy
+apk add "happy=${PACKAGE_VERSION:?请先设置完整包版本}"
 ```
 
-升级只需要重复 `update` 与安装命令（软件源 `stable` 随发布更新）。离线核对、设备信息预检与例外见 [OpenWrt 打包文档](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)。
+</details>
 
-### NAS
+<details>
+<summary>在 OpenWrt 24.10.8 上添加软件源并安装 IPK</summary>
 
-NAS 包（群晖 SPK、飞牛 FPK，均为未签名包）随发布提供，在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 的 NAS 一节下载，文件名与校验清单一并核对。威联通 QPKG 在生命周期脚本完成实机验收后提供。审核流程见 [NAS 发布配置](docs/nas-release.md)。
+运行 `opkg print-architecture` 核对架构，确认 `/etc/opkg.conf` 中有 `option check_signature`。将核对过指纹的[软件源公钥](https://github.com/huluohu/Happy/releases/latest/download/happy-openwrt-ipk.pub)保存为 `/tmp/happy-openwrt-ipk.pub`。
 
-## 当前支持范围
+```sh
+arch=x86_64
+key=/tmp/happy-openwrt-ipk.pub
+id=$(usign -F -p "$key") &&
+cp "$key" "/etc/opkg/keys/${id:?}" &&
+printf 'src/gz happy https://raw.githubusercontent.com/huluohu/Happy/openwrt-feed/stable/24.10/%s\n' "$arch" > /etc/opkg/happy.conf &&
+opkg update
+```
 
-旧版兼容单卷部署的首装、升级和备份恢复已在隔离的 Linux Docker Engine 28.5.2 环境验证；这一结果不适用于上文的标准双挂载部署。NAS、OpenWrt 和跨设备兼容性仍待实机验收。网盘功能按平台和权限逐项验证，[网盘支持表](docs/cloud-storage/provider-scope.md) 区分自建环境与正式服务；瑞兽和 MCP 仅覆盖部分操作。
+确认 Happy 软件源通过签名检查，用 `opkg list happy` 核对版本后，运行 `opkg install happy`。
+
+</details>
+
+安装完软件包后，按[首次启动说明](packaging/native/openwrt-procd/README.md#首装应用数据和用户文件使用两块独立挂载)配置存储、创建管理员并启用服务。
+
+<a name="nas"></a>
+
+## 在 NAS 上安装
+
+在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 的 NAS 一节下载对应的安装包和校验清单。群晖使用 `SPK`，飞牛使用 `FPK`，两者均为未签名包。威联通的 QPKG 以发布页列出的附件为准。
+
+## 使用文档
+
+- **文件与共享**　[文件夹库](docs/files/owned-folders.md) · [SMB 共享](docs/smb-local-serve.md) · [WebDAV 只读账号](docs/webdav/read-only-accounts.md)
+- **扩展功能**　[网盘支持表](docs/cloud-storage/provider-scope.md) · [外部 MCP 接入](docs/mcp/external-management.md)
+- **安装与维护**　[设备兼容性](docs/platform-installation-matrix.md) · [原生版使用手册](docs/native-operator-guide.md) · [全部文档](docs/README.md)

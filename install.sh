@@ -99,7 +99,7 @@ EOF
     systemctl daemon-reload
     systemctl enable --now happy
     say "installed: systemd service happy is running"
-    say "open http://localhost:$PORT and create the first administrator"
+    say "open http://127.0.0.1:$PORT and create the first administrator"
     exit 0
 fi
 
@@ -108,4 +108,4 @@ install -m 755 "$binary" "$PORTABLE_DIR/happy"
 say "installed: $PORTABLE_DIR/happy"
 say "start it with:"
 printf '  %s -data %s -listen 127.0.0.1:%s\n' "$PORTABLE_DIR/happy" "$PORTABLE_DIR" "$PORT"
-printf 'then open http://localhost:%s and create the first administrator\n' "$PORT"
+printf 'then open http://127.0.0.1:%s and create the first administrator\n' "$PORT"
