@@ -77,6 +77,13 @@ def core_release(tag):
     return tag in {"v0.1.0", "v0.1.1", "v0.1.2", "v0.1.3", "v0.1.4"}
 
 
+def partial_nas(tag):
+    # A version-bound exception: DSM and fnOS packages ship without the QNAP
+    # QPKG while its vendor lifecycle scripts are still being implemented.
+    # Never silently narrow a different release.
+    return tag in {"v0.1.5"}
+
+
 def scoped_linux_names(tag):
     return {n for n in linux_names(tag) if not core_release(tag) or "-darwin-" not in n}
 
@@ -138,14 +145,21 @@ def nas_plan(identity, raw):
     # artifact bytes against independent approvals and its pinned tool hashes.
     builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
     config = builder["approvals"](raw, identity["version"], identity)
-    missing = sorted({"dsm", "vendor", "qnap", "fnos"} - config.keys())
+    required = {"dsm", "fnos"} if partial_nas(identity["version"]) else {"dsm", "vendor", "qnap", "fnos"}
+    missing = sorted(required - config.keys())
     require(not missing, "HAPPY_NAS_APPROVALS missing: " + ", ".join(missing) + "; see docs/nas-release.md")
-    for pin in (builder["FNPACK"], builder["QDK"]["QDK_ASSET_SHA256"]):
+    require(isinstance(config.get("dsmBuild"), int) and 1 <= config["dsmBuild"] < 2**31,
+            "Missing NAS producer build number")
+    pins = [builder["FNPACK"]]
+    if "qnap" in config:
+        pins.append(builder["QDK"]["QDK_ASSET_SHA256"])
+    for pin in pins:
         require(isinstance(pin, str) and SHA.fullmatch(pin), "Missing NAS producer tool SHA-256 pin")
     # Check the same independently pinned QDK guard inputs that collection
     # will require, before the runner builds a cohort that cannot be collected.
-    qnap = Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-pair.py"
-    release_guard_pin(runpy.run_path(str(qnap)))
+    if "qnap" in config:
+        qnap = Path(__file__).resolve().parents[1]/"packaging/native/qnap/build-pair.py"
+        release_guard_pin(runpy.run_path(str(qnap)))
 
 
 def stcp_plan(identity, selection):
@@ -349,6 +363,8 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             optional["linuxSystemd"] = "fresh-install-and-same-release-restart"
     # NAS flags state the support policy, not availability. Only the files field lists
     # the actual downloads; an unapproved dry run can have no NAS packages.
+    if partial_nas(tag):
+        optional["nasPartial"] = True
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
                                      files=expected, linuxInstallerHelpers=helpers, mode="release" if publish else "dry-run",
                                      openwrtSigned=publish, nasSigned=False, qnapFreshOnly=True, dsmBuild=build, **optional))
@@ -370,7 +386,10 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
         require(manifest["releaseScope"] == "linux-openwrt-docker" and manifest["dsmBuild"] is None
                 and not stcp and https is None and "dsmReadback" not in manifest, "Different approved release scope")
     else:
-        expected |= nas_names(identity["version"], manifest["dsmBuild"])
+        expected |= nas_names(identity["version"], manifest["dsmBuild"],
+                              qnap=not partial_nas(identity["version"]))
+        require(manifest.get("nasPartial", False) == partial_nas(identity["version"]),
+                "Different NAS release scope")
     if "linuxSystemd" in manifest:
         require(core and manifest["linuxSystemd"] == "fresh-install-and-same-release-restart",
                 "Unexpected Linux installer lifecycle")
@@ -400,19 +419,24 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
         return files, manifest["dsmBuild"], manifest["products"]
     return (files, manifest["dsmBuild"]) if with_build else files
 
-def nas_groups(tag, build):
+def nas_groups(tag, build, qnap=True):
     require(type(build) is int and 0 < build < 2**31, "Invalid DSM build")
     v = numeric(tag)
-    return {
+    groups = {
         "dsm":dict(amd64=f"Happy-{v}-{build}-x86_64.spk", arm64=f"Happy-{v}-{build}-armv8.spk"),
-        "qnap":dict(amd64=f"Happy_{v}_x86_64.qpkg", arm64=f"Happy_{v}_arm_64.qpkg"),
         "fnos":dict(amd64=f"Happy-{v}-x86-unsigned.fpk"),
     }
+    if qnap:
+        groups["qnap"] = dict(amd64=f"Happy_{v}_x86_64.qpkg", arm64=f"Happy_{v}_arm_64.qpkg")
+    return groups
 
 
-def nas_names(tag, build):
-    return {n for group in nas_groups(tag, build).values() for n in group.values()} | {
-        "dsm-pair.json", "qnap-pair.json", "fnos.json", "Happy.lock.json"}
+def nas_names(tag, build, qnap=True):
+    names = {n for group in nas_groups(tag, build, qnap).values() for n in group.values()} | {
+        "dsm-pair.json", "fnos.json", "Happy.lock.json"}
+    if qnap:
+        names.add("qnap-pair.json")
+    return names
 
 
 def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
@@ -562,10 +586,10 @@ def check_nas(identity, folder, products, base, publish, status, *, desktop=None
     build = status["dsmBuild"]
     tag = identity["version"]
     names = {p.name for p in folder.iterdir()}
-    require(names <= nas_names(tag, build) | {"nas-status.json"},
+    require(names <= nas_names(tag, build, qnap=not partial_nas(tag)) | {"nas-status.json"},
             "Unexpected NAS files")
     result = {}
-    for platform, builds in nas_groups(tag, build).items():
+    for platform, builds in nas_groups(tag, build, qnap=not partial_nas(tag)).items():
         receipt = "fnos.json" if platform == "fnos" else platform+"-pair.json"
         group = set(builds.values()) | {receipt}
         if platform == "fnos":
@@ -849,20 +873,23 @@ def native_downloads(tag, files):
 
 
 def nas_downloads(tag, build, files):
-    groups = nas_groups(tag, build)
+    qnap = not partial_nas(tag)
+    groups = nas_groups(tag, build, qnap)
 
     def link(name):
         require(name in files, "Missing sealed NAS download: "+name)
         return f"[{name}]({download_url(tag,name)})"
 
+    qnap_row = (f"| QNAP QTS | {link(groups['qnap']['amd64'])} | {link(groups['qnap']['arm64'])} | {link('qnap-pair.json')} |\n"
+                if qnap else "")
     return (
         f"\n\n### NAS · {tag}\n\n"
-        "All NAS packages are unsigned. QNAP is for fresh installations only. "
-        "These downloads do not certify device compatibility or upgrades.\n\n"
+        "All NAS packages are unsigned." + (" QNAP is for fresh installations only." if qnap else "") +
+        " These downloads do not certify device compatibility or upgrades.\n\n"
         "| Platform | x86-64 | ARM64 | Verification files |\n"
         "| --- | --- | --- | --- |\n"
         f"| Synology DSM 7 | {link(groups['dsm']['amd64'])} | {link(groups['dsm']['arm64'])} | {link('dsm-pair.json')} |\n"
-        f"| QNAP QTS | {link(groups['qnap']['amd64'])} | {link(groups['qnap']['arm64'])} | {link('qnap-pair.json')} |\n"
+        + qnap_row +
         f"| fnOS | {link(groups['fnos']['amd64'])} | — | {link('fnos.json')} · {link('Happy.lock.json')} |\n\n"
     )
 

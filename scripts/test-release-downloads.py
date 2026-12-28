@@ -112,6 +112,27 @@ class NASPlan(unittest.TestCase):
                 with patch.dict(os.environ, PUBLISHED_FEED="d"*64), self.assertRaisesRegex(ValueError, "OpenWrt feed readback"):
                     m["distribution_links"](identity, True, native_only=True)
 
+    def test_partial_nas_scope_accepts_dsm_and_fnos_only(self):
+        # v0.1.5 ships DSM and fnOS packages while the QNAP vendor lifecycle
+        # scripts are still being implemented. The exception is version-bound.
+        partial = dict(self.config)
+        del partial["vendor"], partial["qnap"]
+        partial["version"] = "v0.1.5"
+        identity = dict(self.identity, version="v0.1.5")
+        plan = m["nas_plan"]
+        plan(identity, json.dumps(partial))
+
+    def test_partial_nas_scope_still_requires_dsm_and_fnos(self):
+        partial = dict(version="v0.1.5", source="a"*40, dsmBuild=1)
+        with self.assertRaisesRegex(ValueError, "HAPPY_NAS_APPROVALS missing: dsm, fnos"):
+            m["nas_plan"](dict(self.identity, version="v0.1.5"), json.dumps(partial))
+
+    def test_full_nas_scope_stays_required_outside_the_partial_version(self):
+        partial = dict(self.config)
+        del partial["vendor"], partial["qnap"]
+        with self.assertRaisesRegex(ValueError, "HAPPY_NAS_APPROVALS missing: qnap, vendor"):
+            m["nas_plan"](self.identity, json.dumps(partial))
+
     def test_require_both_producer_tool_pins(self):
         builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
         for change in (dict(FNPACK=""), dict(QDK={"QDK_ASSET_SHA256": None})):

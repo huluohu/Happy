@@ -175,9 +175,10 @@ def check(root, platform, names, source, binaries):
 def assemble(tag, work, source, pins, config, icons, output, publish):
     version, serial = tag[1:], config.get("dsmBuild", 1)
     blocked, proposals, artifacts = {}, {}, {}
+    partial = "qnap" not in config
     report = dict(format="happy-nas-release-v1", version=tag, source=source["sourceCommit"],
                   tree=source["sourceTree"], dsmBuild=serial, binaries=pins, signed=False,
-                  qnapFreshOnly=True, reviews=proposals, artifacts=artifacts, blocked=blocked)
+                  qnapFreshOnly=True, nasPartial=partial, reviews=proposals, artifacts=artifacts, blocked=blocked)
 
     def collect(platform, names, products):
         root = work/platform
@@ -219,8 +220,11 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
             base = f"https://raw.githubusercontent.com/{vendor['repo']}/{vendor['commit']}/"
             for name in ("Happy.sh", "package_routines", "THIRD_PARTY_NOTICES.md"):
                 download(base+name, directory/name, QDK["LIMITS"][name])
+                # The QDK project builder reads these as private inputs.
+                os.chmod(directory/name, 0o600)
             produce("qnap/prepare-native-pair.py", "--native-version", tag, "--version", version,
                     "--minimum-qts", vendor["minimumQTS"], "--vendor-dir", directory, "--include-runtime-notices",
+                    "--with-local-actor",
                     "--x86_64-sha256", pins["amd64"], "--arm_64-sha256", pins["arm64"], "--output", staged)
             proposal = reviews(staged, QNAP.values(), config.get("qnap"))
             if "qnap" in config:
@@ -281,7 +285,8 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
 
 
 def gate(report, publish):
-    need(not publish or not report["blocked"], "incomplete NAS release; see nas-status.json")
+    unexpected = [name for name in report["blocked"] if name != "qnap" or not report.get("nasPartial")]
+    need(not publish or not unexpected, "incomplete NAS release; see nas-status.json")
 
 
 def main(args):
