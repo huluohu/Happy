@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"syscall"
 
 	"happy.local/happy/internal/firstrun"
 )
@@ -64,13 +63,7 @@ func containerAutoInitAndDrop(args []string) error {
 	if e := runContainerInit(initArgs, containerServiceUID, containerServiceGID, os.Stdout, os.Stderr); e != nil {
 		return e
 	}
-	if e := syscall.Setgroups([]int{containerServiceGID}); e != nil {
-		return e
-	}
-	if e := syscall.Setgid(containerServiceGID); e != nil {
-		return e
-	}
-	return syscall.Setuid(containerServiceUID)
+	return containerDropToServiceUser()
 }
 
 func runContainerInit(args []string, uid, gid int, stdout, stderr io.Writer) error {

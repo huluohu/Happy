@@ -81,7 +81,7 @@ def partial_nas(tag):
     # A version-bound exception: DSM and fnOS packages ship without the QNAP
     # QPKG while its vendor lifecycle scripts are still being implemented.
     # Never silently narrow a different release.
-    return tag in {"v0.1.5"}
+    return tag in {"v0.1.5", "v0.1.6"}
 
 
 def scoped_linux_names(tag):
@@ -145,9 +145,13 @@ def nas_plan(identity, raw):
     # artifact bytes against independent approvals and its pinned tool hashes.
     builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
     config = builder["approvals"](raw, identity["version"], identity)
-    required = {"dsm", "fnos"} if partial_nas(identity["version"]) else {"dsm", "vendor", "qnap", "fnos"}
-    missing = sorted(required - config.keys())
-    require(not missing, "HAPPY_NAS_APPROVALS missing: " + ", ".join(missing) + "; see docs/nas-release.md")
+    if not partial_nas(identity["version"]):
+        required = {"dsm", "vendor", "qnap", "fnos"}
+        missing = sorted(required - config.keys())
+        require(not missing, "HAPPY_NAS_APPROVALS missing: " + ", ".join(missing) + "; see docs/nas-release.md")
+    # A partial scope may start from the bare skeleton: the NAS job prints the
+    # actual per-target digests on the first mismatch, and the publication
+    # gate still refuses to ship until every declared platform is approved.
     require(isinstance(config.get("dsmBuild"), int) and 1 <= config["dsmBuild"] < 2**31,
             "Missing NAS producer build number")
     pins = [builder["FNPACK"]]

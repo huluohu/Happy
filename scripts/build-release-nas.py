@@ -147,6 +147,12 @@ def reviews(root, targets, approved):
     for target in targets:
         file = root/target/"review.json"
         pin = sha(file)
+        if approved is not None and approved.get(target) != pin:
+            # A mismatch prints the actual digest so the operator can update
+            # the approvals variable and rerun the failed job without a
+            # fresh preview round.
+            print(f"::error::independent review differs: {target}: got {pin}, "
+                  f"approved {approved.get(target)}")
         need(approved is None or approved[target] == pin, "independent review differs: " + target)
         result[target] = {"sha256": pin, "proposal": read(file)}
     return result
