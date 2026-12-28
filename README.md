@@ -6,7 +6,7 @@
 
 <p align="center"><strong>为家庭实验室和小型自托管环境打造的网络与服务管理台。</strong></p>
 <p align="center">转发流量、管理文件和设备，在一个浏览器里完成。</p>
-<p align="center"><a href="#快速试用">快速试用</a> · <a href="#docker-安装">Docker</a> · <a href="#linux-原生快速启动">Linux 原生</a> · <a href="#openwrt-原生安装">OpenWrt</a></p>
+<p align="center"><a href="#部署">部署</a> · <a href="#docker-compose">Docker</a> · <a href="#linux-原生">Linux</a> · <a href="#openwrt">OpenWrt</a></p>
 
 ![大喜实际界面：左侧按用途组织功能，当前打开文件管理](docs/images/readme/file-manager.png)
 
@@ -23,61 +23,103 @@
 
 ![使用示意：通过浏览器进入自托管的大喜，集中管理网络、文件及设备](docs/images/readme/product-map.svg)
 
-## 快速试用
+## 部署
 
-**最新发布提供 Docker 镜像、Linux 原生包和 OpenWrt 签名包。** Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，全部安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases)。
+全部安装包在 [GitHub Releases](https://github.com/huluohu/Happy/releases)，Docker 镜像在 [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)。
 
 | 你要装在哪 | 选哪种 |
 | --- | --- |
-| 已有 Docker 的 Linux 主机 | [Docker 安装](#docker-安装)，x86-64 或 ARM64。 |
-| 不用容器的 Linux 主机 | [Linux 原生快速启动](#linux-原生快速启动)，便携版或 systemd 版。 |
-| 使用 OpenWrt 的路由器 | [OpenWrt 原生安装](#openwrt-原生安装)，签名 APK 或 IPK。 |
+| 已有 Docker 的 Linux 主机 | [Docker / Compose](#dockercompose)——最简单，一条命令起服务。 |
+| 不用容器的 Linux 主机 | [Linux 原生](#linux-原生)：便携版直接跑，或装成 systemd 服务。 |
+| 使用 OpenWrt 的路由器 | [OpenWrt](#openwrt)，签名 APK 或 IPK。 |
+| NAS | 尚未发布 NAS 包。 |
 
-### Docker 安装
+### Docker / Compose
 
-**镜像在** [Docker Hub](https://hub.docker.com/r/fooololo/happy/tags)，支持 x86-64 和 ARM64。无需自己构建镜像。
-
-**单文件首装：** 只要一个专用的空文件目录。在项目根目录执行：
+需要 Docker Engine 和 Compose v2。选一个专用的**空目录**放用户文件（如 `/srv/happy-files`，建议单独挂载），项目根目录须有仓库里的 `compose.yaml`。在项目根目录执行：
 
 ```bash
 HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
 ```
 
-拉取镜像、完成初始化并启动服务后，打开 <https://localhost:16666> 直接创建管理员即可登录，文件目录同时登记为文件库——没有设置码。详见[单文件首装](docs/docker-hub-install.md#单文件首装)。
+这条命令先做一次初始化（生成 `localhost` 证书、内置密码策略、核对文件目录），再启动服务。然后用浏览器打开 <https://localhost:16666>，填管理员用户名和密码（至少 12 位）即可进入管理台；文件目录同时登记为文件库。
 
-**旧版（v0.1.3 及更早）：** 首次安装需要 HTTPS 证书、密码策略和一个单独的用户文件目录，并在终端里完成首次建号，步骤见 [v0.1.3 的安装说明](https://github.com/huluohu/Happy/blob/v0.1.3/docs/docker-hub-install.md)。
+浏览器首次会提示证书不受信任：`localhost` 证书由实例自己的 CA 签发（CA 在应用卷 `/var/lib/happy/management-ca.pem`），选「高级 → 继续」或导入该 CA。固定管理端口 `127.0.0.1:16666` 被占用时用 `HAPPY_PORT` 换端口；默认镜像 `fooololo/happy:v0.1.4` 可用 `HAPPY_IMAGE` 换标签。
 
-应用配置由 Happy 保存，用户文件单独挂载。功能都在管理台配置，不需要为每个功能加一个 Compose。已有实例先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。
+**升级到新版本**：保留原 `HAPPY_STORAGE_DIR`，两次命令用同一个镜像标签：
 
-### Linux 原生快速启动
+```bash
+export HAPPY_IMAGE=fooololo/happy:v0.1.4
+HAPPY_STORAGE_DIR=/srv/happy-files docker compose pull
+HAPPY_STORAGE_DIR=/srv/happy-files docker compose up -d
+```
 
-从同一 Release 选择对应 CPU 的便携包，解压前核对通过可信渠道取得的校验值。新装便携版时，可选把经过核准的 [`password-policy.json`](docs/password-policy.md#format-and-provenance) 放进应用数据目录（没有就用内置规则）；没有默认密码。
+`docker compose down`（不带 `-v`）保留账号配置与用户文件；`down -v` 删除账号和配置，不删用户文件。已有实例升级前先看[更新前核对](docs/docker-advanced.md#docker-hub-更新前核对)，不要按首装流程重建账号。更多安装姿势见[安装文档](docs/docker-hub-install.md)。
+
+### Linux 原生
+
+**便携版**——从 Release 取对应 CPU 的包，核对校验值后解压即可运行：
 
 ```sh
 DATA="$HOME/.local/share/happy"
 mkdir -p -m 700 "$DATA"
-# 可选：把 password-policy.json 放入 "$DATA"。
-chmod 600 "$DATA/password-policy.json"
-./happy -data "$DATA" -listen 127.0.0.1:16666 \
-  -password-policy "$DATA/password-policy.json"
+chmod 600 "$DATA/password-policy.json"   # 可选：先放入核准的 password-policy.json
+./happy -data "$DATA" -listen 127.0.0.1:16666
 ```
 
-打开 <http://127.0.0.1:16666>，在设置页创建第一位管理员后即可使用；已有账号就跳过创建，继续用原数据目录。
+打开 <http://127.0.0.1:16666>，在设置页创建第一位管理员。可选的 [`password-policy.json`](docs/password-policy.md#format-and-provenance) 没有就用内置规则，没有默认密码。
 
-用本机浏览器访问 <http://127.0.0.1:16666>，不要把管理端直接暴露到公网。需要系统服务的用户选择 [systemd 版](docs/native-linux-systemd.md)，先独立核对清单及安装工具的摘要；首发包只支持全新安装和同版重启，不用于升级、迁移或回滚。
+**systemd 版**——面向有独立装机流程的运维者：先从 Release 下载对应架构的 `happy-native-v0.1.4-linux-ARCH.tar.gz`、`SHA256SUMS.release` 和 `release.json`，并从独立可信渠道取得校验清单摘要与助手摘要；在目标机器（Python 3.11+、同版源码检出）暂存安装助手并安装：
 
-### OpenWrt 原生安装
+```sh
+python3 -IBS scripts/receive-native-helper.py from-release --version v0.1.4 --arch amd64 \
+  --release-directory "$RELEASE_DIRECTORY" --directory "$PRIVATE_DIR" \
+  --release-checksums-sha256 "$TRUSTED_RELEASE_CHECKSUMS_SHA256" --helper-sha256 "$HELPER_SHA256"
 
-**签名 APK 与 IPK 已随发布提供**（连同软件源索引和签名公钥），在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 取用。以下是支持的固件与目标。
+"$PRIVATE_DIR/happy-native" preflight --operation install --bundle "$BUNDLE" \
+  --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
+"$PRIVATE_DIR/happy-native" install --bundle "$BUNDLE" \
+  --bundle-sha256 "$BUNDLE_SHA256" --service-user "$SERVICE_USER"
+```
 
-全新安装检查支持原厂 **25.12.6（APK）**；原厂 **24.10.8（IPK/opkg）** 仅供旧固件，[24.10 系列已停止安全维护](https://lists.openwrt.org/pipermail/openwrt-announce/2026-December/000091.html)。这两版只支持以下参考目标：
+装好即为 systemd 服务（`happy.service`，管理地址 `127.0.0.1:16666`，数据在 `/var/lib/happy`），以专用服务账号运行；首次启动前由服务账号导入密码策略，再以服务账号前台启动一次，在浏览器建号：
 
-| 固件目标 | 软件包架构 |
-| --- | --- |
-| `x86/64` | `x86_64` |
-| `armsr/armv8` | `aarch64_generic` |
+```sh
+"$ABSOLUTE_RELEASE/happy" -data /var/lib/happy \
+  -password-policy /var/lib/happy/password-policy.json
+```
 
-先核对 `/etc/openwrt_release` 中的版本和目标，再用 `cat /etc/apk/arch`（25.12.6）或 `opkg print-architecture`（24.10.8）核对包架构。其他补丁版或设备目标即使能匹配软件源，也不在全新安装检查的支持范围内。从发布取对应包、软件源和公钥；先从独立可信渠道核对公钥指纹，再按[软件源配置步骤](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)导入并安装。
+只支持全新安装和同版本重启，不用于升级、迁移或回滚；完整的运维边界见 [systemd 文档](docs/native-linux-systemd.md)。
+
+### OpenWrt
+
+设备固件只支持原厂 **25.12.6（APK）** 与 **24.10.8（IPK）** 的参考目标 `x86/64`（包架构 `x86_64`）和 `armsr/armv8`（包架构 `aarch64_generic`）。先在设备上核对：
+
+```sh
+cat /etc/openwrt_release && cat /etc/apk/arch     # 25.12
+opkg print-architecture                            # 24.10
+```
+
+在 Linux 工作站上从 Release 下载签名公钥（25.12 为 `happy-openwrt-apk.pem` 与 `happy-openwrt-index.pem`，24.10 为 `happy-openwrt-ipk.pub`）并从独立渠道核对摘要，然后用 Linux 便携包里自带的软件源准备工具（`packaging/native/openwrt-procd/prepare-feed-client.py`）生成设备用的公钥与源文件：
+
+```sh
+python3 -IBS prepare-feed-client.py --output "$work/client" --arch x86_64 --channel stable \
+  --series 25.12 --apk "$APK_PEM" "$APK_SHA256" --index "$INDEX_PEM" "$INDEX_SHA256"
+# 24.10 换用：--series 24.10 --ipk "$IPK_PUB" "$IPK_SHA256"
+```
+
+把生成文件复制到设备（25.12：`/etc/apk/keys/happy-apk.pem`、`happy-index.pem`、`/etc/apk/repositories.d/happy.list`；24.10：`/etc/opkg/keys/<指纹>`、`/etc/opkg/happy.conf`），刷新并安装：
+
+```sh
+apk update && apk add happy          # 25.12，先确认索引验签通过
+opkg update && opkg install happy    # 24.10，先确认每项 Signature check passed
+```
+
+安装后按首装核对继续（服务默认不启动）。工具用法、设备信息核对与例外见 [OpenWrt 打包文档](packaging/native/openwrt-procd/README.md#为一台设备准备软件源)。
+
+### NAS
+
+NAS 包尚未发布。审核流程见 [NAS 发布配置](docs/nas-release.md)。
 
 ## 当前支持范围
 
