@@ -294,6 +294,19 @@ def linux_helper_review(identity, files, review, directory=None, *, products=Non
     return review
 
 
+def nas_status_accepted(status, tag, identity, products, extras, publish):
+    # A formal publication accepts the NAS record only when nothing is blocked,
+    # with one declared exception: the partial scope ships DSM and fnOS while
+    # the QNAP package stays blocked, so its record keeps that single entry.
+    blocked = status["blocked"] if isinstance(status["blocked"], dict) else {"malformed": True}
+    exempt = {"qnap"} if partial_nas(tag) else set()
+    return (status["format"] == "happy-nas-release-v1" and status["version"] == tag
+            and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
+            and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
+            and status["artifacts"] == extras
+            and (not publish or (set(blocked) <= exempt and status["state"] == ("blocked" if blocked else "ready"))))
+
+
 def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=None, stcp=None, https=None, restart=None):
     tag = identity["version"]
     base = record(desktop/"desktop.json")
@@ -333,11 +346,7 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
             readback = dsm_readback_profile()
             require(status["dsmReadback"] == readback["profile"], "Unknown DSM staged readback profile")
         extras = check_nas(identity, nas, products, base, publish, status, desktop=desktop, dsm_readback=readback)
-        require(status["format"] == "happy-nas-release-v1" and status["version"] == tag
-                and status["source"] == identity["sourceCommit"] and status["tree"] == identity["sourceTree"]
-                and status["binaries"] == products and status["signed"] is False and status["qnapFreshOnly"] is True
-                and status["artifacts"] == extras and (not publish or (status["state"] == "ready" and not status["blocked"])),
-                "NAS status or approvals differ")
+        require(nas_status_accepted(status, tag, identity, products, extras, publish), "NAS status or approvals differ")
         sources = [(desktop,base["files"]), (router,packages["files"]), (nas,extras)]
     optional = {}
     if readback is not None:

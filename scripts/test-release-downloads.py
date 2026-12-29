@@ -131,6 +131,33 @@ class NASPlan(unittest.TestCase):
             with self.subTest(version=version):
                 m["nas_plan"](dict(self.identity, version=version), json.dumps(skeleton))
 
+    def test_formal_collection_accepts_only_the_declared_blocked_qnap(self):
+        identity = dict(self.identity, version="v0.1.6")
+        base = dict(format="happy-nas-release-v1", version="v0.1.6", source=identity["sourceCommit"],
+                    tree=identity["sourceTree"], binaries={"amd64": "1"*64, "arm64": "2"*64}, signed=False,
+                    qnapFreshOnly=True, artifacts={"Happy.spk": "3"*64})
+        accepted = m["nas_status_accepted"]
+        # The partial scope ships while QNAP alone stays blocked.
+        self.assertTrue(accepted(dict(base, state="blocked", blocked={"qnap": "pending"}),
+                                 "v0.1.6", identity, base["binaries"], base["artifacts"], True))
+        self.assertTrue(accepted(dict(base, state="ready", blocked={}),
+                                 "v0.1.6", identity, base["binaries"], base["artifacts"], True))
+        self.assertTrue(accepted(dict(base, version="v1.2.3", state="ready", blocked={}),
+                                 "v1.2.3", dict(identity, version="v1.2.3"), base["binaries"], base["artifacts"], True))
+        # Any other blocked platform, a wrong state, or a full scope still refuses.
+        for tag, status in (("v0.1.6", dict(base, state="blocked", blocked={"dsm": "x"})),
+                            ("v0.1.6", dict(base, state="ready", blocked={"qnap": "x"})),
+                            ("v0.1.6", dict(base, state="blocked", blocked={})),
+                            ("v0.1.6", dict(base, state="blocked", blocked={"qnap": "x", "dsm": "y"})),
+                            ("v1.2.3", dict(base, version="v1.2.3", state="blocked", blocked={"qnap": "x"})),
+                            ("v1.2.3", dict(base, version="v1.2.3", state="blocked", blocked={"qnap": "x"})),
+                            ("v0.1.6", dict(base, state="ready", blocked="malformed"))):
+            with self.subTest(tag=tag, status=status):
+                self.assertFalse(accepted(status, tag, dict(identity, version=tag), base["binaries"], base["artifacts"], True))
+        # A preview is collected whatever its state.
+        self.assertTrue(accepted(dict(base, state="blocked", blocked={"dsm": "x", "qnap": "y"}),
+                                 "v0.1.6", identity, base["binaries"], base["artifacts"], False))
+
     def test_full_nas_scope_stays_required_outside_the_partial_version(self):
         partial = dict(self.config)
         del partial["vendor"], partial["qnap"]
