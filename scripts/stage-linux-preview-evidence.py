@@ -13,7 +13,9 @@ HERE = Path(__file__).resolve().parent
 NATIVE = runpy.run_path(str(HERE / "native-packages.py"))
 NEED = NATIVE["require"]
 ARCHES = ("amd64", "arm64")
-RECORDS = {f"{arch}-{kind}.json" for arch in ARCHES for kind in ("product", "helper", "inventory")}
+# The product build records the console embed input beside its own evidence
+# (native-packages.py console_record_path); the roster must carry it.
+RECORDS = {f"{arch}-{kind}.json" for arch in ARCHES for kind in ("product", "helper", "inventory", "console")}
 PIN = re.compile(r"[a-f0-9]{64}")
 REV = re.compile(r"[a-f0-9]{40}")
 PART = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9._@+-]{0,255}")

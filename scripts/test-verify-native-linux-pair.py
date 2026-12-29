@@ -119,6 +119,10 @@ class Transfer(unittest.TestCase):
         raw = archive({"manifest.json":json.dumps(manifest).encode(), **files})
         encoded = json.dumps(inventory).encode()
         (self.evidence/(arch+"-inventory.json")).write_bytes(encoded)
+        # The product build also records the console embed input (console_record_path).
+        console = dict(source, kind="console", format="happy-console-build-verification-v1",
+                       scope="compile-and-metadata-only", sourceDateEpoch=epoch, consoleDistSHA256="c"*64)
+        (self.evidence/(arch+"-console.json")).write_bytes(json.dumps(console).encode())
         (self.root/f"happy-native-v1-linux-{arch}.tar.gz").write_bytes(raw)
         self.args[arch+"-archive-sha256"] = digest(raw)
         self.args[arch+"-inventory-sha256"] = digest(encoded)
