@@ -266,8 +266,10 @@ class ReleasePreview(unittest.TestCase):
                 with self.subTest(workflow=filename, job=name):
                     self.assertIn("environment: happy-release", job)
                     self.assertIn("github.ref_type == 'tag'", job)
+                    # check, verify, publish and the moving latest tag: every
+                    # step of the Docker Hub job honors the explicit pause.
                     self.assertEqual(assignments, ["${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}"] *
-                                     (3 if filename == "docker-hub.yml" else 1))
+                                     (4 if filename == "docker-hub.yml" else 1))
         formal = jobs(self.formal)
         self.assertIn("needs.draft.result == 'success'", formal["feed"])
         self.assertIn("needs.draft.result == 'success'", formal["docker-publish"])

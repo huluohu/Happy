@@ -229,6 +229,7 @@ jobs:
         run: python3 -IB scripts/docker-hub.py publish
       - name: Point the moving latest tag at the verified index
         env:
+          HAPPY_RELEASE_ENABLED: ${{ vars.HAPPY_RELEASE_ENABLED || 'true' }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: python3 -IB scripts/docker-hub.py latest
