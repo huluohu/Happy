@@ -351,6 +351,22 @@ def publish_verified_plan(path, env, image, run=skopeo, *, expected_products=Non
     return hashlib.sha256(ref.encode("ascii")).hexdigest(), digest
 
 
+def tag_latest(env, digest, run=skopeo):
+    # "latest" is the only moving tag. It is written only after a publication
+    # verified the index by digest, and it names that exact digest, so the
+    # README never carries a version and never outpaces a verified release.
+    username, token = env.get("DOCKERHUB_USERNAME"), env.get("DOCKERHUB_TOKEN")
+    need(username and token, "missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN")
+    need(DIGEST.fullmatch(digest), "published digest required")
+    repo = "docker://docker.io/" + repository(env["HUB_REPOSITORY"])
+    with tempfile.TemporaryDirectory(prefix=".happy-oci-latest-") as tmp:
+        auth = ("--authfile", str(Path(tmp) / "auth.json"))
+        run("login", *auth, "--username", username, "--password-stdin", "docker.io", stdin=token.encode())
+        run("copy", *auth, "--all", "--preserve-digests", repo + "@" + digest, repo + ":latest")
+    need(sha(run("inspect", "--no-creds", "--raw", repo + ":latest")) == digest, "latest tag differs from the published index")
+    print("Docker Hub latest names", digest)
+
+
 def confirm_public_image(image, repo, digest, platforms, env, run, *, expected_products):
     # The release advertises a public pull reference. An authenticated read
     # through the publishing account does not prove that an installer can see it.
@@ -413,8 +429,10 @@ def main():
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("digest=" + digest, file=output)
         print("Local OCI index:", digest, platforms)
+    elif sys.argv[1:] == ["latest"]:
+        tag_latest(env, env["INDEX_DIGEST"])
     else:
-        need(sys.argv[1:] == ["check"], "expected check, verify or publish")
+        need(sys.argv[1:] == ["check"], "expected check, verify, publish or latest")
 
 
 if __name__ == "__main__":

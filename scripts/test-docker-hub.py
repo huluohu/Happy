@@ -542,6 +542,36 @@ class Release(unittest.TestCase):
         self.assertEqual(self.calls[8][1:4], ("--src-no-creds", "--all", "--preserve-digests"))
         self.assertTrue(self.calls[9][-1].startswith("oci-archive:"))
 
+    def test_latest_names_only_the_published_index(self):
+        def transport(*cmd, stdin=b""):
+            if cmd[0] == "copy":
+                # registry-to-registry: the verified digest becomes the moving tag
+                self.calls.append(cmd)
+                self.assertEqual(cmd[1:3], ("--authfile", cmd[2]))
+                self.assertEqual(cmd[3:7], ("--all", "--preserve-digests", "docker://docker.io/org/happy@" + sha(self.raw), "docker://docker.io/org/happy:latest"))
+                self.assertEqual(stdin, b"")
+                return b""
+            return self.transport(*cmd, stdin=stdin)
+
+        with redirect_stdout(io.StringIO()):
+            hub["tag_latest"](self.env, sha(self.raw), transport)
+        self.assertEqual([c[0] for c in self.calls], ["login", "copy", "inspect"])
+        self.assertEqual(self.calls[-1][1:-1], ("--no-creds", "--raw"))
+        self.assertEqual(self.calls[-1][-1], "docker://docker.io/org/happy:latest")
+        self.assertTrue(all(c[0] != "inspect" or "--authfile" not in c for c in self.calls))
+        # a registry whose latest is not the verified index fails closed
+        for digest, bad, error in ((sha(self.raw), "tag", "latest tag differs"), ("v1.2.3", "", "published digest required")):
+            with self.subTest(error=error):
+                self.calls.clear()
+                self.bad = bad
+                with self.assertRaisesRegex(ValueError, error):
+                    hub["tag_latest"](self.env, digest, transport)
+        self.bad = ""
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "missing DOCKERHUB_USERNAME"):
+            hub["tag_latest"](dict(self.env, DOCKERHUB_TOKEN=""), sha(self.raw), transport)
+        self.assertEqual(self.calls, [])
+
     def test_uncertain_single_upload_only_confirms_exact_anonymous_delivery(self):
         import subprocess
         cmdline_error = "fixture-private-diagnostic"
