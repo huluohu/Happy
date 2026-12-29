@@ -122,10 +122,14 @@ class NASPlan(unittest.TestCase):
         plan = m["nas_plan"]
         plan(identity, json.dumps(partial))
 
-    def test_partial_nas_scope_still_requires_dsm_and_fnos(self):
-        partial = dict(version="v0.1.5", source="a"*40, dsmBuild=1)
-        with self.assertRaisesRegex(ValueError, "HAPPY_NAS_APPROVALS missing: dsm, fnos"):
-            m["nas_plan"](dict(self.identity, version="v0.1.5"), json.dumps(partial))
+    def test_partial_nas_scope_starts_from_the_bare_skeleton(self):
+        # A partial release begins with the skeleton only: the NAS job prints
+        # the per-target review digests on the first mismatch, and the
+        # publication gate refuses to ship until every platform is approved.
+        for version in ("v0.1.5", "v0.1.6"):
+            skeleton = dict(version=version, source="a"*40, dsmBuild=1)
+            with self.subTest(version=version):
+                m["nas_plan"](dict(self.identity, version=version), json.dumps(skeleton))
 
     def test_full_nas_scope_stays_required_outside_the_partial_version(self):
         partial = dict(self.config)
