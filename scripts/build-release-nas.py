@@ -143,18 +143,18 @@ def produce(script, *args):
 
 
 def reviews(root, targets, approved):
-    result = {}
+    result, mismatches = {}, []
     for target in targets:
         file = root/target/"review.json"
         pin = sha(file)
         if approved is not None and approved.get(target) != pin:
-            # A mismatch prints the actual digest so the operator can update
-            # the approvals variable and rerun the failed job without a
-            # fresh preview round.
+            # Print every mismatch before failing, so a single attempt yields
+            # all digests the operator needs before rerunning the failed job.
+            mismatches.append(target)
             print(f"::error::independent review differs: {target}: got {pin}, "
                   f"approved {approved.get(target)}")
-        need(approved is None or approved[target] == pin, "independent review differs: " + target)
         result[target] = {"sha256": pin, "proposal": read(file)}
+    need(not mismatches, "independent review differs: " + ", ".join(mismatches))
     return result
 
 
@@ -250,6 +250,10 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
                         large=sha(icons/"ICON_256.PNG"))
         if "fnos" in config:
             approved = config["fnos"]
+            for key, value in proposal.items():
+                if approved[key] != value:
+                    print(f"::error::fnOS reviewed input differs: {key}: got {value}, "
+                          f"approved {approved[key]}")
             need(all(approved[k] == v for k, v in proposal.items()), "fnOS reviewed inputs differ")
             tool = work/"fnpack"
             download(approved.get("fnpackURL", FNPACK_URL), tool, 16 << 20, FNPACK)

@@ -4,7 +4,9 @@ from threading import Barrier
 from unittest.mock import patch
 import base64
 import hashlib
+import io
 import json
+from contextlib import redirect_stdout
 from argparse import Namespace
 import runpy
 import tempfile
@@ -287,6 +289,35 @@ class NAS(unittest.TestCase):
                 (root/target/"review.json").write_text("{}")
             with self.assertRaises(ValueError):
                 nas["reviews"](root, pins, pins)
+
+    def test_one_attempt_prints_every_mismatching_dsm_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            actual = {}
+            for target in pins:
+                (root/target).mkdir()
+                (root/target/"review.json").write_text(json.dumps({"elfArch": target}))
+                actual[target] = hashlib.sha256((root/target/"review.json").read_bytes()).hexdigest()
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaisesRegex(ValueError, "independent review differs: amd64, arm64"):
+                nas["reviews"](root, pins, pins)
+            self.assertEqual(out.getvalue().splitlines(), [
+                f"::error::independent review differs: {target}: got {actual[target]}, approved {pins[target]}"
+                for target in pins])
+
+    def test_fnos_mismatch_prints_the_reviewed_inputs(self):
+        work, output = Path("/private-work"), Path("/public-output")
+        cfg = dict(fnos=dict(archive="e"*64, small="d"*64, large="d"*64, allowUnsigned=True))
+        with patch.dict(nas["assemble"].__globals__,
+                        {"produce": lambda *args: None, "download": lambda *args, **kw: None,
+                         "reviews": lambda *args: {},
+                         "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
+                         "sha": lambda path: "d"*64}):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaisesRegex(ValueError, "fnOS reviewed inputs differ"):
+                nas["assemble"](tag, work, source, pins, cfg, work/"icons", output, True)
+            self.assertIn("::error::fnOS reviewed input differs: archive: got " + "d"*64 + ", approved " + "e"*64, out.getvalue())
+            self.assertNotIn("small", out.getvalue())
 
     def test_receipt_requires_exact_pair_and_product(self):
         with tempfile.TemporaryDirectory() as tmp:
