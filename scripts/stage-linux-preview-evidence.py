@@ -190,5 +190,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
-        raise SystemExit("Linux preview evidence refused.")
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError) as exc:
+        # Name the refused check: the preview is the only place this staging
+        # runs, and a bare refusal hid a broken preview for days.
+        raise SystemExit(f"Linux preview evidence refused: {exc}")
