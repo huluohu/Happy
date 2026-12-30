@@ -150,87 +150,19 @@ jobs:
     permissions:
       actions: read
       contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    # The fnOS developer key is an environment secret; the approved certificate is in the repository.
-    environment: fnos-signing
-    outputs:
-      artifact_id: ${{ steps.nas.outputs.artifact-id }}
-    env:
-      GOTOOLCHAIN: local
-      VERSION: ${{ needs.plan.outputs.version }}
-      NATIVE_SEAL: ${{ needs.native.outputs.docker_native_sha256 }}
-      FNOS_SIGNED: ${{ needs.plan.outputs.fnos_signed }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Require the two exact native inputs before download
-        env:
-          DESKTOP: ${{ needs.native.outputs.desktop_id }}
-          DETACHED: ${{ needs.native.outputs.docker_native_id }}
-        run: '[[ "$DESKTOP" =~ ^[1-9][0-9]{0,14}$ && "$DETACHED" =~ ^[1-9][0-9]{0,14}$ && "$DESKTOP" != "$DETACHED" && "$NATIVE_SEAL" =~ ^[0-9a-f]{64}$ ]]'
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.native.outputs.desktop_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/nas-desktop
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.native.outputs.docker_native_id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/nas-evidence
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: .go-version
-          cache: false
-      - name: Restore the already verified native programs and archives
-        run: |
-          /usr/bin/python3 -IBS scripts/stage-release-nas-inputs.py --version "$VERSION" \
-            --desktop "$RUNNER_TEMP/nas-desktop" --detached "$RUNNER_TEMP/nas-evidence" \
-            --seal "$NATIVE_SEAL"
-      - name: Install stock packaging prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends inkscape python3-pil dpkg curl
-      - name: Recheck the live new version tag before formal NAS packaging
-        if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_CREATED: ${{ github.event.created }}
-          EVENT_DELETED: ${{ github.event.deleted }}
-        run: python3 -IBS scripts/release-downloads.py verify-formal-nas-source "$VERSION"
-      - name: Unseal the fnOS developer key for a release whose package is signed
-        if: needs.plan.outputs.fnos_signed == 'true'
-        env:
-          FNOS_DEVELOPER_KEY: ${{ secrets.FNOS_DEVELOPER_KEY }}
-        run: |
-          umask 077
-          printf '%s' "$FNOS_DEVELOPER_KEY" > "$RUNNER_TEMP/fnos-developer.key"
-          test -s "$RUNNER_TEMP/fnos-developer.key"
-      - name: Prepare native NAS packages or offline review material
-        env:
-          HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
-          PUBLISH: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
-        run: |
-          flags=()
-          if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
-          if [[ "$FNOS_SIGNED" == "true" ]]; then flags+=(--fnos-key "$RUNNER_TEMP/fnos-developer.key"); fi
-          /usr/bin/python3 -IB scripts/build-release-nas.py --version "$VERSION" --output "$RUNNER_TEMP/HappyNAS" "${flags[@]}"
-      - id: nas
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: happy-nas-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/HappyNAS/
-          if-no-files-found: error
-          retention-days: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && github.ref == format('refs/tags/{0}', needs.plan.outputs.version) && 35 || 7 }}
-
+    uses: ./.github/workflows/release-nas.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      publish: ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) }}
+      fnos_signed: ${{ needs.plan.outputs.fnos_signed }}
+      native_seal: ${{ needs.native.outputs.docker_native_sha256 }}
+      desktop_id: ${{ needs.native.outputs.desktop_id }}
+      detached_id: ${{ needs.native.outputs.docker_native_id }}
+    secrets:
+      FNOS_DEVELOPER_KEY: >-
+        ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) &&
+        github.ref == format('refs/tags/{0}', needs.plan.outputs.version) &&
+        secrets.FNOS_DEVELOPER_KEY || '' }}
   https-review:
     needs: [plan, native]
     if: (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) && needs.plan.outputs.https == 'on'

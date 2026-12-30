@@ -9,6 +9,7 @@ const openwrtSecrets = [
   "OPENWRT_IPK_PRIVATE_B64",
 ];
 const httpsReviewSecret = "HAPPY_LINUX_HTTPS_REVIEW_SIGNATURE";
+const fnosSigningSecret = "FNOS_DEVELOPER_KEY";
 const automatedTag =
   "(github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true')))";
 const policy = {
@@ -24,10 +25,11 @@ const policy = {
   "openwrt.yml": [[], openwrtSecrets],
   "release-candidate.yml": [[], []],
   "release-from-commit.yml": [["request"], []],
+  "release-nas.yml": [[], [fnosSigningSecret]],
   "release-preview.yml": [[], []],
   "release.yml": [
     ["draft", "feed", "publish"],
-    [...hubSecrets, httpsReviewSecret, ...openwrtSecrets],
+    [...hubSecrets, fnosSigningSecret, httpsReviewSecret, ...openwrtSecrets],
   ],
 };
 
@@ -101,6 +103,8 @@ function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
     release.openwrt.includes("      publish: ${{ " + automatedTag + " }}"),
   );
   assertNamedBridge(release["docker-publish"], "docker-hub", hubSecrets);
+  // The NAS job is reusable so the fnOS developer key stays behind its environment.
+  assertNamedBridge(release.nas, "release-nas", [fnosSigningSecret], tagGuard);
   assert.ok(
     release["docker-publish"].includes(
       "!cancelled() && " +
@@ -111,7 +115,8 @@ function assertReleaseCredentials(release: ReturnType<typeof jobs>) {
   );
   assert.match(release["docker-publish"], /^ {6}publish: true$/m);
   for (const [name, body] of Object.entries(release)) {
-    if (name === "openwrt" || name === "docker-publish") continue;
+    if (name === "openwrt" || name === "docker-publish" || name === "nas")
+      continue;
     assert.doesNotMatch(body, /^ *secrets:/m);
     if (name === "https-review") {
       assert.match(
@@ -211,7 +216,7 @@ test("every workflow keeps minimum permissions, fixed action commits and no PR-t
       if (file === "release.yml" && match[1].startsWith("./")) {
         assert.match(
           match[1],
-          /^\.\/\.github\/workflows\/(?:release-candidate|docker-hub|openwrt|openwrt-feed)\.yml$/,
+          /^\.\/\.github\/workflows\/(?:release-candidate|docker-hub|openwrt|openwrt-feed|release-nas)\.yml$/,
         );
       } else if (file === "release-preview.yml" && match[1].startsWith("./")) {
         assert.match(

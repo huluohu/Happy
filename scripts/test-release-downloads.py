@@ -387,7 +387,9 @@ class SourceCIPlan(unittest.TestCase):
 
 class RetryContract(unittest.TestCase):
     def test_protected_nas_checks_live_source_before_vendor_packaging_without_token_reuse(self):
-        nas = self.workflow.split("\n  nas:\n", 1)[1].split("\n  https-review:\n", 1)[0]
+        # The NAS job body lives in the reusable workflow; release.yml only
+        # bridges to it and passes the developer key by name.
+        nas = (Path(__file__).resolve().parents[1]/".github/workflows/release-nas.yml").read_text().split("\njobs:\n", 1)[1]
         gate = nas.split("Recheck the live new version tag before formal NAS packaging\n", 1)[1]
         gate, vendor = gate.split("      - name: Prepare native NAS packages or offline review material\n", 1)
         self.assertIn("github.actor == 'github-actions[bot]'", gate)
@@ -470,12 +472,17 @@ class RetryContract(unittest.TestCase):
         self.assertIn("packaging/native/openwrt-procd/release-feed.py export-original", self.candidate)
         self.assertIn("path: ${{ runner.temp }}/openwrt-native/", self.candidate)
         self.assertNotIn("build-release-nas.py", self.candidate)
-        self.assertEqual(top["nas"].count("actions/download-artifact@"), 2)
-        self.assertIn("needs.native.outputs.docker_native_sha256", top["nas"])
-        self.assertIn("scripts/stage-release-nas-inputs.py", top["nas"])
-        self.assertLess(top["nas"].index("scripts/stage-release-nas-inputs.py"),
-                        top["nas"].index("scripts/build-release-nas.py"))
-        self.assertNotIn("scripts/package.sh", top["nas"])
+        self.assertIn("uses: ./.github/workflows/release-nas.yml", top["nas"])
+        self.assertIn("native_seal: ${{ needs.native.outputs.docker_native_sha256 }}", top["nas"])
+        self.assertNotIn("secrets.FNOS_DEVELOPER_KEY", top["nas"].replace("secrets.FNOS_DEVELOPER_KEY || '' }}", ""))
+        nas = jobs((Path(__file__).resolve().parents[1]/".github/workflows/release-nas.yml").read_text())["nas"]
+        self.assertEqual(nas.count("actions/download-artifact@"), 2)
+        self.assertIn("NATIVE_SEAL: ${{ inputs.native_seal }}", nas)
+        self.assertIn("scripts/stage-release-nas-inputs.py", nas)
+        self.assertLess(nas.index("scripts/stage-release-nas-inputs.py"),
+                        nas.index("scripts/build-release-nas.py"))
+        self.assertNotIn("scripts/package.sh", nas)
+        self.assertIn("environment: fnos-signing", nas)
         self.assertIn("needs.nas.result == 'success'", top["collect"])
         self.assertIn("needs.nas.outputs.artifact_id", top["collect"])
 
@@ -532,11 +539,15 @@ class RetryContract(unittest.TestCase):
                 self.assertNotIn("name:", rendered)
 
     def test_all_downloads_bind_run_not_attempt(self):
-        downloads = self.workflow.split("- uses: actions/download-artifact@")[1:]
+        # Two of the downloads live in the reusable NAS workflow, where the
+        # artifact ids arrive as inputs instead of needs.
+        reusable = (Path(__file__).resolve().parents[1]/".github/workflows/release-nas.yml").read_text()
+        downloads = (self.workflow + reusable).split("- uses: actions/download-artifact@")[1:]
         self.assertEqual(len(downloads),12)
         for text in downloads:
             block = text.split("\n      - ",1)[0]
-            for binding in ("artifact-ids: ${{ needs.", "run-id: ${{ github.run_id }}",
+            self.assertRegex(block, r"artifact-ids: \$\{\{ (?:needs|inputs)\.")
+            for binding in ("run-id: ${{ github.run_id }}",
                             "repository: ${{ github.repository }}","github-token: ${{ github.token }}"):
                 self.assertIn(binding,block)
             self.assertNotIn("github.run_attempt",block)
