@@ -28,6 +28,7 @@
       "applied": "已應用。"
     },
     "error": {
+      "fields": "請檢查：{fields}。",
       "invalid": "計劃不合法。",
       "service_missing": "計劃指向的服務不存在。",
       "not_found": "計劃不在了。",

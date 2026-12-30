@@ -28,6 +28,7 @@
       "applied": "Applied."
     },
     "error": {
+      "fields": "Check these fields: {fields}.",
       "invalid": "The schedule is not valid.",
       "service_missing": "The schedule's service does not exist.",
       "not_found": "The schedule is gone.",

@@ -24,7 +24,7 @@ import {
 } from "./schedules/model";
 import type { ScheduleItem } from "./schedules/model";
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const queryClient = useQueryClient();
 
 const { data: services } = useServices();
@@ -113,6 +113,27 @@ const editorProblems = computed(() => {
   }
   return found;
 });
+
+// A problem names the field it belongs to; the alert spells the fields out in
+// the reader's language instead of the internal key.
+const problemField: Record<string, string> = {
+  name: "name",
+  service: "service",
+  interval: "everySeconds",
+  at: "at",
+  expression: "expression",
+  until: "until",
+};
+const editorProblemText = computed(() =>
+  new Intl.ListFormat(locale.value, {
+    style: "narrow",
+    type: "conjunction",
+  }).format(
+    editorProblems.value.map((k) =>
+      t("automation.schedules.field." + (problemField[k] ?? k)),
+    ),
+  ),
+);
 
 const untilLocal = (value: string): string => {
   const d = new Date(value);
@@ -489,9 +510,7 @@ async function remove(item: ScheduleItem): Promise<void> {
       <AppAlert v-if="editProblem" tone="error">{{ editProblem }}</AppAlert>
       <AppAlert v-if="editorProblems.length" tone="error">
         {{
-          editorProblems
-            .map((k) => t("automation.schedules.error." + k, k))
-            .join(" ")
+          t("automation.schedules.error.fields", { fields: editorProblemText })
         }}
       </AppAlert>
       <div class="flex justify-end gap-2">

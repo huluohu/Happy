@@ -125,6 +125,7 @@
       "listenPort": "聽埠",
       "kind": "類",
       "action": "行",
+      "target": "所指",
       "targetHost": "上游之址",
       "targetPort": "上游之埠",
       "upstreamScheme": "上游之約",

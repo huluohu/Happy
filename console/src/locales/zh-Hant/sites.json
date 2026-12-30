@@ -125,6 +125,7 @@
       "listenPort": "監聽埠",
       "kind": "類型",
       "action": "動作",
+      "target": "指向",
       "targetHost": "上游位址",
       "targetPort": "上游埠",
       "upstreamScheme": "上游協定",

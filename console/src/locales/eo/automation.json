@@ -28,6 +28,7 @@
       "applied": "Aplikita."
     },
     "error": {
+      "fields": "Kontrolu ĉi tiujn kampojn: {fields}.",
       "invalid": "La tasko ne validas.",
       "service_missing": "La servo de la tasko ne ekzistas.",
       "not_found": "La tasko malaperis.",

@@ -125,6 +125,7 @@
       "listenPort": "Aŭskulta porto",
       "kind": "Speco",
       "action": "Ago",
+      "target": "Celo",
       "targetHost": "Alflua gastiganto",
       "targetPort": "Alflua porto",
       "upstreamScheme": "Alflua skemo",

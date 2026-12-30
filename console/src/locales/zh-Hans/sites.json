@@ -125,6 +125,7 @@
       "listenPort": "监听端口",
       "kind": "类型",
       "action": "动作",
+      "target": "指向",
       "targetHost": "上游地址",
       "targetPort": "上游端口",
       "upstreamScheme": "上游协议",

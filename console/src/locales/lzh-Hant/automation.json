@@ -28,6 +28,7 @@
       "applied": "已行。"
     },
     "error": {
+      "fields": "請核：{fields}。",
       "invalid": "計不合。",
       "service_missing": "所指之服不在。",
       "not_found": "計不在。",

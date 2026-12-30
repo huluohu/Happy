@@ -28,6 +28,7 @@
       "applied": "Appliqué."
     },
     "error": {
+      "fields": "Vérifiez ces champs : {fields}.",
       "invalid": "La tâche n'est pas valide.",
       "service_missing": "Le service de la tâche n'existe pas.",
       "not_found": "La tâche a disparu.",

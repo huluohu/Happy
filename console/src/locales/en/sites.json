@@ -125,6 +125,7 @@
       "listenPort": "Listen port",
       "kind": "Kind",
       "action": "Action",
+      "target": "Target",
       "targetHost": "Upstream host",
       "targetPort": "Upstream port",
       "upstreamScheme": "Upstream scheme",

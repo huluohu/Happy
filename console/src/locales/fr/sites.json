@@ -125,6 +125,7 @@
       "listenPort": "Port d'écoute",
       "kind": "Type",
       "action": "Action",
+      "target": "Cible",
       "targetHost": "Hôte amont",
       "targetPort": "Port amont",
       "upstreamScheme": "Schéma amont",
