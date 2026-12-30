@@ -41,6 +41,7 @@ jobs:
       stcp: ${{ steps.plan.outputs.stcp }}
       https: ${{ steps.plan.outputs.https }}
       nas: ${{ steps.plan.outputs.nas }}
+      fnos_signed: ${{ steps.plan.outputs.fnos_signed }}
       reviewer: ${{ steps.authority.outputs.key }}
       fingerprint: ${{ steps.authority.outputs.fingerprint }}
     steps:
@@ -151,12 +152,15 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # The fnOS developer key is an environment secret; the approved certificate is in the repository.
+    environment: fnos-signing
     outputs:
       artifact_id: ${{ steps.nas.outputs.artifact-id }}
     env:
       GOTOOLCHAIN: local
       VERSION: ${{ needs.plan.outputs.version }}
       NATIVE_SEAL: ${{ needs.native.outputs.docker_native_sha256 }}
+      FNOS_SIGNED: ${{ needs.plan.outputs.fnos_signed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -202,6 +206,14 @@ jobs:
           EVENT_CREATED: ${{ github.event.created }}
           EVENT_DELETED: ${{ github.event.deleted }}
         run: python3 -IBS scripts/release-downloads.py verify-formal-nas-source "$VERSION"
+      - name: Unseal the fnOS developer key for a release whose package is signed
+        if: needs.plan.outputs.fnos_signed == 'true'
+        env:
+          FNOS_DEVELOPER_KEY: ${{ secrets.FNOS_DEVELOPER_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$FNOS_DEVELOPER_KEY" > "$RUNNER_TEMP/fnos-developer.key"
+          test -s "$RUNNER_TEMP/fnos-developer.key"
       - name: Prepare native NAS packages or offline review material
         env:
           HAPPY_NAS_APPROVALS: ${{ vars.HAPPY_NAS_APPROVALS }}
@@ -209,6 +221,7 @@ jobs:
         run: |
           flags=()
           if [[ "$PUBLISH" == "true" ]]; then flags+=(--publish); fi
+          if [[ "$FNOS_SIGNED" == "true" ]]; then flags+=(--fnos-key "$RUNNER_TEMP/fnos-developer.key"); fi
           /usr/bin/python3 -IB scripts/build-release-nas.py --version "$VERSION" --output "$RUNNER_TEMP/HappyNAS" "${flags[@]}"
       - id: nas
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -81,7 +81,15 @@ def partial_nas(tag):
     # A version-bound exception: DSM and fnOS packages ship without the QNAP
     # QPKG while its vendor lifecycle scripts are still being implemented.
     # Never silently narrow a different release.
-    return tag in {"v0.1.5", "v0.1.6"}
+    return tag in {"v0.1.5", "v0.1.6", "v0.1.7"}
+
+
+def fnos_signed(tag):
+    # A version-bound decision like partial_nas: the listed releases carry the
+    # fnOS developer signature and name the package without "-unsigned"; every
+    # other release keeps its reviewed unsigned artifact. Add each release that
+    # ships a signed package here in its Release commit.
+    return tag in {"v0.1.7"}
 
 
 def scoped_linux_names(tag):
@@ -144,7 +152,7 @@ def nas_plan(identity, raw):
     # This is the public repository variable only. The producer still checks
     # artifact bytes against independent approvals and its pinned tool hashes.
     builder = runpy.run_path(str(Path(__file__).with_name("build-release-nas.py")))
-    config = builder["approvals"](raw, identity["version"], identity)
+    config = builder["approvals"](raw, identity["version"], identity, signed=fnos_signed(identity["version"]))
     if not partial_nas(identity["version"]):
         required = {"dsm", "vendor", "qnap", "fnos"}
         missing = sorted(required - config.keys())
@@ -378,6 +386,8 @@ def gather(identity, desktop, router, nas, output, publish, *, linux_handoff=Non
     # the actual downloads; an unapproved dry run can have no NAS packages.
     if partial_nas(tag):
         optional["nasPartial"] = True
+    if fnos_signed(tag):
+        optional["fnosSigned"] = True
     write(output/"release.json", dict(**identity, products=products, webDistSHA256=base["webDistSHA256"],
                                      files=expected, linuxInstallerHelpers=helpers, mode="release" if publish else "dry-run",
                                      openwrtSigned=publish, nasSigned=False, qnapFreshOnly=True, dsmBuild=build, **optional))
@@ -403,6 +413,8 @@ def sealed(identity, folder, pin, *, stcp=False, https=None, with_build=False, w
                               qnap=not partial_nas(identity["version"]))
         require(manifest.get("nasPartial", False) == partial_nas(identity["version"]),
                 "Different NAS release scope")
+        require(manifest.get("fnosSigned", False) == fnos_signed(identity["version"]),
+                "Different fnOS signature policy")
     if "linuxSystemd" in manifest:
         require(core and manifest["linuxSystemd"] == "fresh-install-and-same-release-restart",
                 "Unexpected Linux installer lifecycle")
@@ -437,7 +449,7 @@ def nas_groups(tag, build, qnap=True):
     v = numeric(tag)
     groups = {
         "dsm":dict(amd64=f"Happy-{v}-{build}-x86_64.spk", arm64=f"Happy-{v}-{build}-armv8.spk"),
-        "fnos":dict(amd64=f"Happy-{v}-x86-unsigned.fpk"),
+        "fnos":dict(amd64=f"Happy-{v}-x86{'' if fnos_signed(tag) else '-unsigned'}.fpk"),
     }
     if qnap:
         groups["qnap"] = dict(amd64=f"Happy_{v}_x86_64.qpkg", arm64=f"Happy_{v}_arm_64.qpkg")
@@ -452,7 +464,7 @@ def nas_names(tag, build, qnap=True):
     return names
 
 
-def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
+def check_fnos(folder, name, identity, binary, archive, bundle, proposal, *, signed=False):
     # The NAS artifact also carries DSM/QNAP files. Isolate just the fixed
     # trio so the stock verifier can keep its closed-directory contract.
     root = Path(__file__).resolve().parents[1]
@@ -467,7 +479,7 @@ def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
                 shutil.copyfileobj(src, dst)
         try:
             checked = verifier["verify_received"](str(private), sha(private/"fnos.json"),
-                                                   include_native_archive=True)
+                                                   include_native_archive=True, signed=signed)
             # The transported FPK lock only claims an archive digest. Re-project
             # the separately pinned native distribution with the producer's
             # input and expanded-size limits, never extracting or running files.
@@ -487,7 +499,7 @@ def check_fnos(folder, name, identity, binary, archive, bundle, proposal):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError,
                 OverflowError, tarfile.TarError, EOFError, zlib.error) as exc:
             raise ValueError("Unverified fnOS handoff") from exc
-        require(checked["signed"] is False and checked["filename"] == name
+        require(checked["signed"] is signed and checked["filename"] == name
                 and checked["version"] == numeric(identity["version"])
                 and checked["source"] == identity["sourceCommit"] and checked["tree"] == identity["sourceTree"]
                 and checked["happySHA256"] == binary and checked["nativeArchiveSHA256"] == archive,
@@ -614,7 +626,8 @@ def check_nas(identity, folder, products, base, publish, status, *, desktop=None
             bundle = f"happy-native-{tag}-linux-amd64.tar.gz"
             require(desktop is not None and isinstance(status.get("reviews"), dict), "Missing fnOS inputs")
             result.update(check_fnos(folder, builds["amd64"], identity, products["amd64"],
-                                     base["files"][bundle], desktop/bundle, status["reviews"].get("fnos")))
+                                     base["files"][bundle], desktop/bundle, status["reviews"].get("fnos"),
+                                     signed=fnos_signed(tag)))
             continue
         row = record(folder/receipt)
         require(row["source"] == identity["sourceCommit"] and row["tree"] == identity["sourceTree"]
@@ -897,7 +910,9 @@ def nas_downloads(tag, build, files):
                 if qnap else "")
     return (
         f"\n\n### NAS · {tag}\n\n"
-        "All NAS packages are unsigned." + (" QNAP is for fresh installations only." if qnap else "") +
+        ("The fnOS package carries the fnOS developer signature; the Synology package is unsigned."
+         if fnos_signed(tag) else "All NAS packages are unsigned.")
+        + (" QNAP is for fresh installations only." if qnap else "") +
         " These downloads do not certify device compatibility or upgrades.\n\n"
         "| Platform | x86-64 | ARM64 | Verification files |\n"
         "| --- | --- | --- | --- |\n"
@@ -1070,6 +1085,7 @@ def main():
             result = "version="+args.tag+"\nhttps=off\nstcp=off\nnas=off"
         else:
             result = "version="+args.tag+"\nhttps="+https_plan(identity, e.get("HAPPY_LINUX_HTTPS_RELEASE", ""))+"\nstcp="+stcp_plan(identity,e.get("HAPPY_STCP_RELEASE",""))+"\nnas=on"
+            result += "\nfnos_signed="+("true" if fnos_signed(args.tag) else "false")
         result += "\nnative_only="+("true" if native_only else "false")
         if publishing and not native_only:
             result += "\nhub="+hub_repository()

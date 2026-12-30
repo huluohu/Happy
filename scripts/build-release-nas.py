@@ -86,7 +86,7 @@ def fnos_review_project(path, source, version, proposal, product):
             "lockBase64": base64.b64encode(raw).decode("ascii")}
 
 
-def approvals(raw, tag, source):
+def approvals(raw, tag, source, *, signed=False):
     if not raw:
         return {}
     doc = native["parse_closed_json"](raw)
@@ -102,7 +102,10 @@ def approvals(raw, tag, source):
         values = doc[name]
         expected = set(keys)
         if name == "fnos":
-            expected.add("allowUnsigned")
+            # A signed package needs no unsigned authorization; an unsigned
+            # one needs it stated, never implied.
+            if not signed:
+                expected.add("allowUnsigned")
             if type(values) is dict and "fnpackURL" in values:
                 expected.add("fnpackURL")
         if name == "qnap":
@@ -113,7 +116,8 @@ def approvals(raw, tag, source):
     if "qnap" in doc:
         need(doc["qnap"]["lifecycleReviewed"] is True, "QTS lifecycle has not been reviewed")
     if "fnos" in doc:
-        need(doc["fnos"]["allowUnsigned"] is True, "unsigned fnOS FPK not authorized")
+        # The roster above already refuses allowUnsigned on a signed package.
+        need(signed or doc["fnos"]["allowUnsigned"] is True, "unsigned fnOS FPK not authorized")
         url = doc["fnos"].get("fnpackURL", FNPACK_URL)
         need(isinstance(url, str) and re.fullmatch(
             r"https://(?:(?:[a-z0-9-]+\.)*fnnas\.com|github\.com)/[a-zA-Z0-9._/-]+", url),
@@ -167,7 +171,7 @@ def check(root, platform, names, source, binaries):
     files = {sidecar: sha(root/sidecar)}
     if platform == "fnos":
         files["Happy.lock.json"] = sha(root/"Happy.lock.json")
-        need(receipt["signed"] is False and receipt["lockSHA256"] == files["Happy.lock.json"]
+        need(receipt["signed"] is (fnos_key is not None) and receipt["lockSHA256"] == files["Happy.lock.json"]
              and receipt["fnpackSHA256"] == FNPACK, "unexpected fnOS lock or producer")
     for row in receipt["artifacts"]:
         name = names[row["architecture"]]
@@ -178,7 +182,7 @@ def check(root, platform, names, source, binaries):
     return files
 
 
-def assemble(tag, work, source, pins, config, icons, output, publish):
+def assemble(tag, work, source, pins, config, icons, output, publish, fnos_key=None):
     version, serial = tag[1:], config.get("dsmBuild", 1)
     blocked, proposals, artifacts = {}, {}, {}
     partial = "qnap" not in config
@@ -258,11 +262,16 @@ def assemble(tag, work, source, pins, config, icons, output, publish):
             tool = work/"fnpack"
             download(approved.get("fnpackURL", FNPACK_URL), tool, 16 << 20, FNPACK)
             tool.chmod(0o700)
+            # With a key the package is signed with the approved developer
+            # certificate and named accordingly; without one it stays the
+            # authorized unsigned artifact.
+            signing = ["--key", str(fnos_key)] if fnos_key is not None else []
             produce("fnos/build-fpk.py", "--native-version", tag, "--revision", source["sourceCommit"],
                     "--sha256", approved["archive"], "--version", version, "--icons", icons,
                     "--icon-sha256", approved["small"], "--large-icon-sha256", approved["large"],
-                    "--fnpack", tool, "--output", work/"fnos")
-            return proposal, {"amd64": f"Happy-{version}-x86-unsigned.fpk"}, ""
+                    "--fnpack", tool, "--output", work/"fnos", *signing)
+            suffix = "" if fnos_key is not None else "-unsigned"
+            return proposal, {"amd64": f"Happy-{version}-x86{suffix}.fpk"}, ""
         if not publish:
             # Rehearse the exact unsigned project without invoking fnpack or
             # converting observed preview inputs into release approval.
@@ -307,7 +316,9 @@ def main(args):
          and output.name not in ("", ".", "..") and not output.is_relative_to(ROOT)
          and not os.path.lexists(output), "use a fresh canonical directory outside checkout")
     source = native["source_identity"]()
-    config = approvals(os.environ.get("HAPPY_NAS_APPROVALS"), tag, source)
+    key = None if args.fnos_key is None else args.fnos_key.resolve(strict=True)
+    need(key is None or (key.is_absolute() and not key.is_relative_to(output.parent)), "use a developer key outside the output area")
+    config = approvals(os.environ.get("HAPPY_NAS_APPROVALS"), tag, source, signed=key is not None)
     pins, web = {}, set()
     for arch in DSM:
         product = native["verified_program"](ROOT, tag, arch, "product", source)
@@ -319,7 +330,7 @@ def main(args):
         work = Path(tmp)
         icons = work/"icons"
         subprocess.run(["/usr/bin/python3", "-IB", ROOT/"scripts/prepare-nas-icons.py", icons], check=True)
-        report = assemble(tag, work, source, pins, config, icons, output, args.publish)
+        report = assemble(tag, work, source, pins, config, icons, output, args.publish, fnos_key=key)
         if not args.publish:
             report["reviewPNGs"] = review_pngs(icons)
     need(native["source_identity"]() == source and set(os.listdir(output)) == set(report["artifacts"]),
@@ -338,6 +349,7 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--fnos-key", type=Path, help="developer private key; signs the fnOS package with the approved certificate")
     try:
         main(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:

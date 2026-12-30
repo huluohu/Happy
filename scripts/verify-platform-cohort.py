@@ -1121,20 +1121,20 @@ def fnos_tools():
     return runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/native/fnos/verify-fpk.py"))
 
 
-def received_fnos(sidecar, pin, cohort, rows, retain=None):
+def received_fnos(sidecar, pin, cohort, rows, retain=None, *, signed=False):
     # Never follow the producer's original path. The three local files are
     # read together by the same held-directory verifier as the receiver CLI.
     need(sidecar.is_absolute() and sidecar.name == "fnos.json" and H.fullmatch(pin),
          "expected the received fnos.json and independent receipt digest")
     try:
         report = fnos_tools()["verify_received"](
-            str(sidecar.parent), pin, include_native_archive=True, retain=retain)
+            str(sidecar.parent), pin, include_native_archive=True, retain=retain, signed=signed)
         if retain is not None:
             report, before_publish = report
     except (zlib.error, OverflowError, RecursionError, EOFError, tarfile.TarError) as error:
         raise ValueError("invalid received fnOS archive") from error
     linux, = [row for row in rows if (row["platform"], row["architecture"]) == ("linux", "amd64")]
-    need(report["signed"] is False and report["receiptSHA256"] == pin
+    need(report["signed"] is signed and report["receiptSHA256"] == pin
          and report["source"] == cohort["source"] and report["tree"] == cohort["tree"]
          and report["happySHA256"] == cohort["binaries"]["amd64"]
          and report["nativeArchiveSHA256"] == linux["sha256"], "fnOS handoff differs from cohort")
@@ -1143,7 +1143,12 @@ def received_fnos(sidecar, pin, cohort, rows, retain=None):
     return row if retain is None else (row, before_publish)
 
 
-def verify_fnos_receipt(cohort, pin):
+def fnos_signed_receipt(cohort):
+    package = Path({(row["platform"], row["architecture"]): row for row in cohort["artifacts"]}["fnos", "amd64"]["path"])
+    return obj(package.with_name("fnos.json").read_bytes()).get("signed") is True
+
+
+def verify_fnos_receipt(cohort, pin, *, signed=False):
     """Bind the optional reviewed fnOS build record to this exact Linux archive."""
     rows = {(row["platform"], row["architecture"]): row for row in cohort["artifacts"]}
     linux = rows["linux", "amd64"]
@@ -1161,11 +1166,14 @@ def verify_fnos_receipt(cohort, pin):
 
     receipt = read("fnos.json", pin, 64 << 10)
     builder = runpy.run_path(str(Path(__file__).resolve().parents[1]/"packaging/native/fnos/build-fpk.py"))
-    need(set(receipt) == {"source", "tree", "binaries", "artifacts", "fnpackSHA256", "lockSHA256",
-                          "nativeArchiveSHA256", "version", "signed"}
+    keys = {"source", "tree", "binaries", "artifacts", "fnpackSHA256", "lockSHA256",
+            "nativeArchiveSHA256", "version", "signed"} | ({"certificateSHA256"} if signed else set())
+    need(set(receipt) == keys
          and receipt["source"] == cohort["source"] and receipt["tree"] == cohort["tree"]
          and receipt["binaries"] == {"amd64": cohort["binaries"]["amd64"]}
-         and receipt["artifacts"] == [fpk] and receipt["signed"] is False
+         and receipt["artifacts"] == [fpk] and receipt["signed"] is signed
+         and (not signed or receipt["certificateSHA256"]
+              == builder["certificate_digest"](builder["read_certificate"]()))
          and receipt["fnpackSHA256"] == builder["FNPACK"]
          and receipt["nativeArchiveSHA256"] == linux["sha256"], "fnOS producer or native archive differs")
     lock = read("Happy.lock.json", receipt["lockSHA256"], 4 << 20)
@@ -1303,11 +1311,14 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
             index, = [i for i, r in enumerate(rows) if r["platform"] == "fnos"]
             fpk = rows[index]
             sidecar = Path(fpk["path"]).with_name("fnos.json")
+            # The receipt says whether this cohort carries a signed package; the
+            # held reader then holds it to exactly that form.
+            signed = obj(sidecar.read_bytes()).get("signed") is True
             publisher = {}
             if fnos_publisher is None:
-                received = received_fnos(sidecar, fnos_pin, c, rows)
+                received = received_fnos(sidecar, fnos_pin, c, rows, signed=signed)
             else:
-                received, unchanged = received_fnos(sidecar, fnos_pin, c, rows, retain=held)
+                received, unchanged = received_fnos(sidecar, fnos_pin, c, rows, retain=held, signed=signed)
                 signer = fnos_tools()["verify_publisher"](fnos_pin, *fnos_publisher)
                 need(signer and signer == fnos_publisher[1], "Happy receipt publisher not verified")
                 publisher = dict(happyReceiptSignerSHA256=signer, happyReceiptSHA256=fnos_pin, signed=False)
@@ -1317,7 +1328,7 @@ def verify_candidate(c, apk_root, *, fnos_pin=None, qnap_pin=None, dsm_pin=None,
             proof.insert(index, dict(platform="fnos", architecture="amd64", artifactSHA256=received["sha256"],
                                      happySHA256=c["binaries"]["amd64"], **publisher))
         elif "fnosReceiptSHA256" in c:
-            verify_fnos_receipt(c, c["fnosReceiptSHA256"])
+            verify_fnos_receipt(c, c["fnosReceiptSHA256"], signed=fnos_signed_receipt(c))
         if openwrt is not None:
             need(received_openwrt(apk_receipt, openwrt, c)[2] == apk_snapshot, "OpenWrt handoff changed")
         if docker is not None:

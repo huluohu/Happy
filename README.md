@@ -371,7 +371,7 @@ opkg update
 
 ### 在 NAS 上安装
 
-在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 的 NAS 一节下载对应的安装包和校验清单。群晖使用 `SPK`，飞牛使用 `FPK`，两者均为未签名包，安装时系统会提示，确认后继续。威联通的 QPKG 以发布页列出的附件为准。
+在 [GitHub Releases](https://github.com/huluohu/Happy/releases) 的 NAS 一节下载对应的安装包和校验清单。群晖使用 `SPK`，未签名，安装时系统会提示，确认后继续；飞牛使用 `FPK`，带开发者签名。威联通的 QPKG 以发布页列出的附件为准。
 
 [NAS 发布说明](docs/nas-release.md) · [设备与系统支持情况](docs/platform-installation-matrix.md)
 
@@ -430,7 +430,7 @@ docker compose cp happy:/var/lib/happy/management-ca.pem ./management-ca.pem
 - **FTP 只支持 FTPS**（显式或隐式加密），且只监听回环地址；不支持明文 FTP 和主动模式。
 - **DLNA 依赖组播**，在 Docker 网络里可能发现不了设备。
 - **网盘各平台支持范围不同**，部分平台的正式接入需要向平台申请资格，接入前先看[支持表](docs/cloud-storage/provider-scope.md)。
-- **NAS 安装包未签名**（群晖 SPK、飞牛 FPK），安装时系统会提示。
+- **群晖安装包未签名**，安装时系统会提示；飞牛安装包带开发者签名。
 
 ## 使用文档
 

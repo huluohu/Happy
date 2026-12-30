@@ -324,6 +324,50 @@ class Receive(unittest.TestCase):
             check(False)
             self.assertEqual(saved.read_bytes(), original[name])
 
+    def test_signed_handoff_reads_back_only_when_the_signature_is_expected(self):
+        main = runpy.run_path(str(HERE / "verify-fpk.py"))["main"]
+        fixture = tests["BuildFPK"]()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.release()
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        key = Path(work.name) / "developer.key"
+        key.write_bytes(b"test key")
+        key.chmod(0o600)
+        with patch.dict(fixture.build.__globals__,
+                        pack=lambda tool, staged, key=None: fixture.signed_fixture(tool, staged)):
+            receipt = fixture.build(*fixture.args, key=key)
+        folder = fixture.output
+        name = "Happy-1.2.3-x86.fpk"
+        original = {x.name: x.read_bytes() for x in folder.iterdir()}
+        self.assertIs(receipt["signed"], True)
+        self.assertEqual(set(original), {"fnos.json", "Happy.lock.json", name})
+        pin = sha(original["fnos.json"])
+
+        def invoke(extra):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    patch("subprocess.run") as run, patch("subprocess.Popen") as spawn:
+                main(["--directory", str(folder), "--receipt-sha256", pin, *extra])
+            run.assert_not_called()
+            spawn.assert_not_called()
+            return json.loads(out.getvalue())
+
+        # The unsigned expectation refuses a signed package; the signed one
+        # reads it back together with its signer.
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                patch("subprocess.run"), patch("subprocess.Popen"):
+            with self.assertRaises(SystemExit) as refusal:
+                main(["--directory", str(folder), "--receipt-sha256", pin])
+        self.assertEqual(refusal.exception.code, 1)
+        report = invoke(["--signed"])
+        self.assertIs(report["signed"], True)
+        self.assertEqual(report["status"], "signed_fpk_verified")
+        self.assertEqual(report["filename"], name)
+        self.assertEqual(report["certificateSHA256"], receipt["certificateSHA256"])
+        self.assertEqual(report["sha256"], sha(original[name]))
+
     def test_received_trio_requires_the_same_explicit_pin_at_join_and_independent_readback(self):
         # Exercise both production CLI parsers and the real held-directory
         # FPK verifier. No device, fnpack, or other platforms' tools.

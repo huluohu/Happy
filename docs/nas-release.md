@@ -33,11 +33,13 @@ GitHub Actions 使用本次版本的 Linux 原生构建，不另编译、不部�
 }
 ```
 
+`fnos.allowUnsigned` 只在未签名版本里填写。从 `scripts/release-downloads.py` 的 `fnos_signed` 列出的版本起，飞牛包带开发者签名，产物名为 `Happy-X.Y.Z-x86.fpk`，`fnos` 里不能再有 `allowUnsigned`；签名用的是 `fnos-signing` 环境机密 `FNOS_DEVELOPER_KEY`（开发者私钥）和仓库里 `packaging/native/fnos/developer.crt`（公开证书，构建和收集两端都按它核对）。要发一个签名的版本，把版本号加进 `fnos_signed`。
+
 ## 产物边界
 
 - 群晖：DSM 7.0-40314 起的 x86_64 和 armv8 SPK，附 `dsm-pair.json`。
 - 威联通：[QDK 2.5.4](https://github.com/qnap-dev/QDK/releases/tag/v2.5.4) 固定 amd64 deb 摘要，制作 x86_64 和 arm_64 的**仅限全新安装、未签名** QPKG，附 `qnap-pair.json`。上述最低 QTS 仅为示例。公开 vendor 仓库根目录需有经审核的 `Happy.sh`、`package_routines`、`THIRD_PARTY_NOTICES.md`，由原生生产器附加运行库许可。须先确认有实际受管的非 root 进程及可靠启动、停止、卸载和数据保留能力，才能批准生命周期。仓库内的私有 actor 不是 App Center 服务，不能代替上述输入。无合格服务时保留阻断，不能仅为构建通过而勾选审核。
-- 飞牛：只支持 x86 的 `Happy-X.Y.Z-x86-unsigned.fpk`、`Happy.lock.json` 和 `fnos.json`。默认从[飞牛官网下载](https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64) fnpack 1.3.4 Linux amd64；需要镜像时可选填 `fnpackURL`（fnnas.com 子域或 github.com，不能含查询参数）。两者均须通过构建脚本固定的 SHA-256 验证，再执行 `--nosign`。只在允许分发明确标注的未签名包时设置 `allowUnsigned`。这不是厂商签名版。
+- 飞牛：只支持 x86 的 `Happy-X.Y.Z-x86-unsigned.fpk` 或签名版的 `Happy-X.Y.Z-x86.fpk`，以及 `Happy.lock.json` 和 `fnos.json`。默认从[飞牛官网下载](https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64) fnpack 1.3.4 Linux amd64；需要镜像时可选填 `fnpackURL`（fnnas.com 子域或 github.com，不能含查询参数）。两者均须通过构建脚本固定的 SHA-256 验证。未签名版本执行 `--nosign`，并只在允许分发明确标注的未签名包时设置 `allowUnsigned`；签名版本用开发者私钥和仓库里批准的证书执行 `--key`/`--cert`，收集时核对包内证书、覆盖全部成员的 `checksums.json` 和 `signature.json` 的结构，RSA 验签由 fnOS 在安装时完成。
 - 下载后保留每个平台的原始文件名及回执，按同一版本发布的校验清单核对。回执里的构建机路径是历史元数据，不应在本机直接使用。构建回读不代表已经过目标设备安装或升级验证。
 
 ## 下载预演材料并离线核对

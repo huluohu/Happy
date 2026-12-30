@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read back a received unsigned fnOS debug package, without executing or extracting it."""
+"""Read back a received fnOS package, unsigned or developer-signed, without executing or extracting it."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -20,7 +20,7 @@ custody = project["custody"]
 need = project["need"]
 
 
-def verify_received(directory, pin, *, include_native_archive=False, retain=None):
+def verify_received(directory, pin, *, include_native_archive=False, retain=None, signed=False):
     # The independently approved receipt is the sole trust input. Its old
     # absolute artifact path is metadata, never a path to resolve or open.
     need(cohort["H"].fullmatch(pin), "expected an independently reviewed receipt digest")
@@ -48,16 +48,20 @@ def verify_received(directory, pin, *, include_native_archive=False, retain=None
             return stream
 
         receipt = cohort["obj"](checked("fnos.json", pin, 64 << 10).read((64 << 10) + 1))
-        need(set(receipt) == {"source", "tree", "binaries", "artifacts", "fnpackSHA256",
-                              "lockSHA256", "nativeArchiveSHA256", "version", "signed"}
-             and receipt["signed"] is False and receipt["fnpackSHA256"] == builder["FNPACK"]
+        # A signed package is a different artifact: the receipt names the
+        # approved signer and no unsigned receipt may pass for it, nor the reverse.
+        certificate = builder["read_certificate"]() if signed else None
+        keys = {"source", "tree", "binaries", "artifacts", "fnpackSHA256",
+                "lockSHA256", "nativeArchiveSHA256", "version", "signed"} | ({"certificateSHA256"} if signed else set())
+        need(set(receipt) == keys and receipt["signed"] is signed and receipt["fnpackSHA256"] == builder["FNPACK"]
              and cohort["REV"].fullmatch(receipt["source"]) and cohort["REV"].fullmatch(receipt["tree"])
              and cohort["H"].fullmatch(receipt["nativeArchiveSHA256"])
-             and set(receipt["binaries"]) == {"amd64"} and cohort["H"].fullmatch(receipt["binaries"]["amd64"]),
-             "invalid unsigned fnOS producer receipt")
+             and set(receipt["binaries"]) == {"amd64"} and cohort["H"].fullmatch(receipt["binaries"]["amd64"])
+             and (not signed or receipt["certificateSHA256"] == builder["certificate_digest"](certificate)),
+             "invalid fnOS producer receipt")
         version = receipt["version"]
         project["metadata"](version)
-        name = f"Happy-{version}-x86-unsigned.fpk"
+        name = f"Happy-{version}-x86{'' if signed else '-unsigned'}.fpk"
         need(set(os.listdir(root)) == {"fnos.json", "Happy.lock.json", name}, "expected just the received trio")
         row, = receipt["artifacts"]
         need(set(row) == {"platform", "architecture", "path", "sha256"} and
@@ -74,16 +78,18 @@ def verify_received(directory, pin, *, include_native_archive=False, retain=None
                          {"sha256": wanted})
         package = checked(name, row["sha256"], builder["LIMIT"])
         # Anchor the standard verifier's fixed leaf in the held directory.
-        need(builder["verify"](Path(f"/proc/self/fd/{root}") / name, lock) == row["sha256"],
+        need(builder["verify"](Path(f"/proc/self/fd/{root}") / name, lock, certificate) == row["sha256"],
              "FPK differs from approved receipt")
         with tarfile.open(fileobj=package, mode="r:gz") as outer:
             with cohort["select"](outer, "app.tgz", 64 << 20) as member, \
                     tarfile.open(fileobj=member, mode="r:gz") as inner:
                 cohort["binary"](inner, "bin/happy", "amd64", wanted)
         custody["unchanged"](edges)
-        result = dict(status="unsigned_fpk_verified", signed=False, filename=name, sha256=row["sha256"],
-                      version=version, source=receipt["source"], tree=receipt["tree"],
-                      happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
+        result = dict(status="signed_fpk_verified" if signed else "unsigned_fpk_verified", signed=signed,
+                      filename=name, sha256=row["sha256"], version=version, source=receipt["source"],
+                      tree=receipt["tree"], happySHA256=wanted, lockSHA256=receipt["lockSHA256"], receiptSHA256=pin)
+        if signed:
+            result["certificateSHA256"] = receipt["certificateSHA256"]
         if include_native_archive:
             result["nativeArchiveSHA256"] = receipt["nativeArchiveSHA256"]
         if retain is not None:
@@ -125,6 +131,7 @@ def release_inputs(manifest, rows, tag):
          and manifest.get("version") == tag and manifest.get("mode") == "release"
          and manifest.get("nasSigned") is False and manifest.get("openwrtSigned") is True
          and manifest.get("qnapFreshOnly") is True
+         and type(manifest.get("fnosSigned", False)) is bool
          and cohort["REV"].fullmatch(manifest["sourceCommit"])
          and cohort["REV"].fullmatch(manifest["sourceTree"]), "wrong formal release tag, source or policy")
     files, products = manifest["files"], manifest["products"]
@@ -134,8 +141,10 @@ def release_inputs(manifest, rows, tag):
          and all(cohort["H"].fullmatch(pin) for pin in products.values())
          and products["amd64"] != products["arm64"], "release manifest differs from the sealed assets")
     version = tag[1:]
-    name = f"Happy-{version}-x86-unsigned.fpk"
+    signed = manifest.get("fnosSigned", False)
+    name = f"Happy-{version}-x86{'' if signed else '-unsigned'}.fpk"
     return dict(filename=name, version=version, source=manifest["sourceCommit"], tree=manifest["sourceTree"],
+                signed=signed,
                 sha256=files[name], lockSHA256=files["Happy.lock.json"], receiptSHA256=files["fnos.json"],
                 nativeArchiveSHA256=files[f"happy-native-{tag}-linux-amd64.tar.gz"],
                 happySHA256=products["amd64"])
@@ -182,6 +191,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, action=custody["StoreOnce"])
     parser.add_argument("--receipt-sha256", action=custody["StoreOnce"])
+    parser.add_argument("--signed", action="store_true",
+                        help="expect the fnOS developer signature, as the release's fnosSigned policy states")
     parser.add_argument("--release-directory", action=custody["StoreOnce"],
                         help="directory with original SHA256SUMS.release and release.json, outside the received trio")
     parser.add_argument("--release-tag", action=custody["StoreOnce"])
@@ -211,15 +222,15 @@ def main(argv=None):
         parser.exit(1, "Happy receipt signature not verified. Check the independent pins, proof and Ed25519 support.\n")
     try:
         if expected is None:
-            report = verify_received(args.directory, pin)
+            report = verify_received(args.directory, pin, signed=args.signed)
         else:
-            report = verify_received(args.directory, pin, include_native_archive=True)
+            report = verify_received(args.directory, pin, include_native_archive=True, signed=expected["signed"])
             need(all(report[k] == expected[k] for k in expected), "fnOS trio differs from the selected formal release")
             report.update(releaseTag=args.release_tag, releaseSealSHA256=args.release_seal_sha256,
                           releaseManifestSHA256=manifest_pin)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError,
             tarfile.TarError, EOFError, zlib.error):
-        parser.exit(1, "Unsigned fnOS handoff not verified. Check the approved receipt and three files.\n")
+        parser.exit(1, "fnOS handoff not verified. Check the approved receipt and three files.\n")
     if publisher is not None:
         report["happyReceiptSignerSHA256"] = publisher
     print(json.dumps(report, sort_keys=True))

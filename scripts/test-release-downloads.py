@@ -54,7 +54,7 @@ class NASPlan(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     m["main"]()
-                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\nnas=on\nnative_only=false\n" + ("hub=owner/happy\n" if publish else ""))
+                    self.assertEqual(output.read_text(), "version=v1.2.3\nhttps=off\nstcp=off\nnas=on\nfnos_signed=false\nnative_only=false\n" + ("hub=owner/happy\n" if publish else ""))
 
     def test_approved_tag_and_partial_or_empty_preview(self):
         self.validate("", False)
@@ -126,10 +126,29 @@ class NASPlan(unittest.TestCase):
         # A partial release begins with the skeleton only: the NAS job prints
         # the per-target review digests on the first mismatch, and the
         # publication gate refuses to ship until every platform is approved.
-        for version in ("v0.1.5", "v0.1.6"):
+        for version in ("v0.1.5", "v0.1.6", "v0.1.7"):
             skeleton = dict(version=version, source="a"*40, dsmBuild=1)
             with self.subTest(version=version):
                 m["nas_plan"](dict(self.identity, version=version), json.dumps(skeleton))
+
+    def test_fnos_signature_policy_is_version_bound(self):
+        self.assertTrue(m["fnos_signed"]("v0.1.7"))
+        for tag in ("v0.1.6", "v0.1.8", "v1.2.3"):
+            with self.subTest(tag=tag):
+                self.assertFalse(m["fnos_signed"](tag))
+        self.assertEqual(m["nas_groups"]("v0.1.7", 2, qnap=False)["fnos"], {"amd64": "Happy-0.1.7-x86.fpk"})
+        self.assertEqual(m["nas_groups"]("v0.1.6", 2, qnap=False)["fnos"], {"amd64": "Happy-0.1.6-x86-unsigned.fpk"})
+        # The plan holds the approvals to the policy: a signed release's fnOS
+        # block carries no unsigned authorization, an older one still needs it.
+        fnos = dict(archive="1"*64, small="2"*64, large="3"*64)
+        zero = "0"*64
+        dsm = dict(amd64=zero, arm64=zero)
+        m["nas_plan"](dict(self.identity, version="v0.1.7"), json.dumps(dict(version="v0.1.7", source="a"*40, dsmBuild=2, dsm=dsm, fnos=fnos)))
+        with self.assertRaisesRegex(ValueError, "incomplete or malformed independent NAS approvals: fnos"):
+            m["nas_plan"](dict(self.identity, version="v0.1.7"), json.dumps(dict(version="v0.1.7", source="a"*40, dsmBuild=2, dsm=dsm, fnos=dict(fnos, allowUnsigned=True))))
+        with self.assertRaisesRegex(ValueError, "incomplete or malformed independent NAS approvals: fnos"):
+            m["nas_plan"](dict(self.identity, version="v0.1.6"), json.dumps(dict(version="v0.1.6", source="a"*40, dsmBuild=2, dsm=dsm, fnos=fnos)))
+        m["nas_plan"](dict(self.identity, version="v0.1.6"), json.dumps(dict(version="v0.1.6", source="a"*40, dsmBuild=2, dsm=dsm, fnos=dict(fnos, allowUnsigned=True))))
 
     def test_formal_collection_accepts_only_the_declared_blocked_qnap(self):
         identity = dict(self.identity, version="v0.1.6")

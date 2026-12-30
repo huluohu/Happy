@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build and read back a local unsigned x86 fnOS FPK from a clean native release."""
+"""Build and read back a local unsigned or developer-signed x86 fnOS FPK from a clean native release."""
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 import io
@@ -19,6 +20,10 @@ ROOT = HERE.parents[2]
 project = runpy.run_path(str(HERE / "stage-project.py"))
 need = project["need"]
 FNPACK = "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269"
+# The fnOS developer certificate approved for signing releases. It is public:
+# every signed package carries it. The matching private key never enters the
+# repository.
+CERTIFICATE = HERE / "developer.crt"
 LIMIT = 128 << 20
 
 
@@ -38,26 +43,91 @@ def prepare(source, product, bundle, sha256, revision, version, icons, small, la
     return lock
 
 
-def pack(tool, directory):
+def pack(tool, directory, key=None):
     need(tool.is_absolute() and tool == tool.resolve(strict=True), "expected canonical fnpack path")
-    with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
-        st = os.fstat(f.fileno())
-        need(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 16 << 20 and not st.st_mode & 0o7022
-             and os.access(tool, os.X_OK), "supply an already executable, independently approved fnpack")
-        need(hashlib.file_digest(f, "sha256").hexdigest() == FNPACK, "expected pinned fnpack 1.3.4 linux-amd64")
-        fd = f.fileno()
-        # Hold the reviewed executable. Do not add execute bits, download,
-        # import certificates or read the operator's default signing profile.
-        subprocess.run([f"/proc/self/fd/{fd}", "build", "--directory", str(directory), "--nosign"],
-                       pass_fds=(fd,), cwd=directory, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, timeout=180, check=True, umask=0o022,
-                       env={"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(directory.parent),
-                            "TMPDIR": str(directory.parent)})
-        stamp = project["custody"]["stamp"]
-        need(stamp(os.fstat(fd)) == stamp(st) == stamp(tool.lstat()), "fnpack changed during execution")
+    signing = []
+    if key is not None:
+        need(key.is_absolute() and key == key.resolve(strict=True) and not key.is_relative_to(directory.parent),
+             "expected a canonical developer key path outside the working area")
+        signing.append(held_private(key, 16 << 10, "supply a private developer key file"))
+        signing.append(held_private(CERTIFICATE, 64 << 10, "the approved developer certificate is not readable"))
+    try:
+        with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+            st = os.fstat(f.fileno())
+            need(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 16 << 20 and not st.st_mode & 0o7022
+                 and os.access(tool, os.X_OK), "supply an already executable, independently approved fnpack")
+            need(hashlib.file_digest(f, "sha256").hexdigest() == FNPACK, "expected pinned fnpack 1.3.4 linux-amd64")
+            fd = f.fileno()
+            # Hold the reviewed executable. Do not add execute bits, download,
+            # import certificates or read the operator's default signing profile;
+            # signing material is passed only through held descriptors.
+            command = [f"/proc/self/fd/{fd}", "build", "--directory", str(directory)]
+            if signing:
+                command += ["--key", f"/proc/self/fd/{signing[0]}", "--cert", f"/proc/self/fd/{signing[1]}"]
+            else:
+                command.append("--nosign")
+            subprocess.run(command, pass_fds=(fd, *signing), cwd=directory, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, timeout=180, check=True, umask=0o022,
+                           env={"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(directory.parent),
+                                "TMPDIR": str(directory.parent)})
+            stamp = project["custody"]["stamp"]
+            need(stamp(os.fstat(fd)) == stamp(st) == stamp(tool.lstat()), "fnpack changed during execution")
+    finally:
+        for held in signing:
+            os.close(held)
     outputs = list(directory.glob("*.fpk"))
     need(len(outputs) == 1, "expected exactly one local fnpack output")
     return outputs[0]
+
+
+def held_private(path, limit, message):
+    # The key and the approved certificate reach fnpack only through held
+    # descriptors; neither is copied, imported or read from a profile.
+    need(path.is_absolute() and path == path.resolve(strict=True), "expected canonical " + path.name + " path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    st = os.fstat(fd)
+    need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+         and 0 < st.st_size <= limit and not st.st_mode & 0o177, message)
+    return fd
+
+
+def read_certificate():
+    # The certificate is public and approved with the source: the readback
+    # requires exactly this signer inside the package.
+    with os.fdopen(held_private(CERTIFICATE, 64 << 10, "the approved developer certificate is not readable"), "rb") as c:
+        return c.read(64 << 10)
+
+
+SIGNATURE_MEMBERS = {"META-INF/checksums.json": 1 << 20, "META-INF/developer.crt": 64 << 10,
+                     "META-INF/signature.json": 16 << 10}
+
+
+def certificate_digest(certificate):
+    # fnpack records the SHA-256 of the certificate in DER form.
+    body = b"".join(line for line in certificate.splitlines()
+                    if line and not line.startswith(b"-----"))
+    return hashlib.sha256(base64.b64decode(body, validate=True)).hexdigest()
+
+
+def verify_signature(controls, digest, certificate):
+    # fnOS verifies the RSA signature when the package is installed. The
+    # readback requires that the package carries exactly the approved signer
+    # and a checksum list that covers every other member of the archive.
+    need(controls["META-INF/developer.crt"] == certificate, "package carries a different developer certificate")
+    checksums = json.loads(controls["META-INF/checksums.json"])
+    need(type(checksums) is dict and set(checksums) == {"version", "hash", "files"}
+         and checksums["version"] == 1 and checksums["hash"] == "sha256" and type(checksums["files"]) is list
+         and all(type(row) is dict and set(row) == {"path", "sha256"} and type(row["path"]) is str
+                 and re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) for row in checksums["files"]),
+         "invalid fnOS package checksum list")
+    listed = {row["path"]: row["sha256"] for row in checksums["files"]}
+    need(len(listed) == len(checksums["files"]) and listed == digest, "fnOS checksum list does not cover the package")
+    signature = json.loads(controls["META-INF/signature.json"])
+    need(type(signature) is dict and set(signature) == {"version", "algorithm", "certificate_sha256", "signature"}
+         and signature["version"] == 1 and signature["algorithm"] == "RSA-SHA256"
+         and signature["certificate_sha256"] == certificate_digest(certificate)
+         and type(signature["signature"]) is str and len(base64.b64decode(signature["signature"], validate=True)) == 256,
+         "invalid fnOS package signature record")
 
 
 def manifest(raw, version, checksum):
@@ -151,7 +221,7 @@ def check_members(archive, pins, special, extra_dirs=(), *, application=False):
     return result
 
 
-def verify(path, lock):
+def verify(path, lock, certificate=None):
     members = lock["members"]
     # Use the trusted source matching this release, not the received lock,
     # to define the package's execution and manager configuration surface.
@@ -171,8 +241,23 @@ def verify(path, lock):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
         st = os.fstat(f.fileno())
         need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= LIMIT, "invalid FPK output")
+        special = {"manifest": 64 << 10, "app.tgz": 64 << 20}
+        extra = ("wizard",)
+        if certificate is not None:
+            special.update(SIGNATURE_MEMBERS)
+            extra += ("META-INF",)
         with tarfile.open(fileobj=f, mode="r:gz") as outer:
-            controls = check_members(outer, top, {"manifest": 64 << 10, "app.tgz": 64 << 20}, ("wizard",))
+            controls = check_members(outer, top, special, extra)
+        if certificate is not None:
+            f.seek(0)
+            digest = {}
+            with tarfile.open(fileobj=f, mode="r:gz") as outer:
+                for item in outer:
+                    if item.isdir() or item.name.startswith("META-INF/"):
+                        continue
+                    with outer.extractfile(item) as member:
+                        digest[item.name] = hashlib.file_digest(member, "sha256").hexdigest()
+            verify_signature(controls, digest, certificate)
         checksum = hashlib.md5(controls["app.tgz"], usedforsecurity=False).hexdigest()
         manifest(controls["manifest"], lock["version"], checksum)
         with tarfile.open(fileobj=io.BytesIO(controls["app.tgz"]), mode="r:gz") as inner:
@@ -309,7 +394,10 @@ def local_review_inputs(native, version, bundle):
 
 
 def build(native_version, revision, sha256, version, icons, icon_sha256, large_icon_sha256, fnpack, *,
-          approved_lock=None, output=None, received=None, stage_only=False, reviewed_preview=None):
+          approved_lock=None, output=None, received=None, stage_only=False, reviewed_preview=None,
+          key=None):
+    need(not stage_only or key is None, "signing material is not review material")
+    need(key is None or fnpack is not None, "signing requires fnpack")
     if reviewed_preview is not None:
         need(not stage_only and output is not None and icons == reviewed_preview and approved_lock is not None
              and native_version == "v"+version, "reviewed preview requires its exact version, lock and a separate output")
@@ -369,21 +457,25 @@ def build(native_version, revision, sha256, version, icons, icon_sha256, large_i
                         nativeArchiveSHA256=sha256, happySHA256=product["sha256"])
         if reviewed_preview is not None:
             preview_roster(reviewed_preview)
-        built = pack(fnpack, stage / "Happy")
-        digest = verify(built, lock)
+        built = pack(fnpack, stage / "Happy") if key is None else pack(fnpack, stage / "Happy", key)
+        certificate = None if key is None else read_certificate()
+        digest = verify(built, lock, certificate)
         need((stage / "Happy.lock.json").read_bytes() == lock_bytes, "project lock changed")
         need(native["source_identity"](ROOT) == source, "source changed during fnpack")
         row = dict(platform="fnos", architecture="amd64", path=str(built), sha256=digest)
         cohort["artifact"](row, revision, source["sourceTree"], product["sha256"], None)
         pending = Path(temp) / "candidate"
         pending.mkdir(mode=0o700)
-        path = pending / f"Happy-{version}-x86-unsigned.fpk"
+        # A signed package is a different artifact: the name says so and the
+        # receipt carries the signer, so an unsigned build can never pass for it.
+        path = pending / f"Happy-{version}-x86{'' if certificate is not None else '-unsigned'}.fpk"
         built.rename(path)
         path.chmod(0o600)
         row["path"] = str(output / path.name)
         result = dict(source=revision, tree=source["sourceTree"], binaries={"amd64": product["sha256"]},
                       artifacts=[row], fnpackSHA256=FNPACK, lockSHA256=project["digest"](lock_bytes),
-                      nativeArchiveSHA256=sha256, version=version, signed=False)
+                      nativeArchiveSHA256=sha256, version=version, signed=certificate is not None,
+                      **({} if certificate is None else {"certificateSHA256": certificate_digest(certificate)}))
         receipt = (json.dumps(result, sort_keys=True, indent=2)+"\n").encode()
         for sidecar, raw in ((pending/"Happy.lock.json", lock_bytes), (pending/"fnos.json", receipt)):
             with sidecar.open("xb") as file:
@@ -452,6 +544,8 @@ def main(argv=None):
     parser.add_argument("--native-version", required=True, action=once)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fnpack", action=once, type=Path)
+    parser.add_argument("--key", action=once, type=Path,
+                        help="developer private key file; signs the package with the approved certificate")
     mode.add_argument("--stage-only", action=once, nargs=0,
                       help="verify local or transferred native inputs and publish only a project for review")
     for key in manual:
@@ -491,7 +585,10 @@ def main(argv=None):
             if args.output is None or any(item is None for item in received):
                 parser.error("use --native-archives, --native-inventory-sha256 and --native-product-sha256 with --output")
             values["received"] = received
-        print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, output=args.output, **values), sort_keys=True))
+        if args.key is not None and args.fnpack is None:
+            parser.error("signing requires --fnpack")
+        print(json.dumps(build(native_version=args.native_version, fnpack=args.fnpack, output=args.output, **values,
+                               key=args.key), sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError, EOFError,
             RecursionError, subprocess.SubprocessError) as error:
         parser.exit(1, f"fnOS build failed: {error}\n")

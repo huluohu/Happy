@@ -1,4 +1,5 @@
 """Exercise the real native project path without invoking a vendor tool."""
+import base64
 import gzip
 import hashlib
 import io
@@ -336,6 +337,113 @@ class BuildFPK(unittest.TestCase):
                               "--reviewed-stage", str(reviewed), "--lock-sha256", fixture["sha"](raw)])
         self.check_output(json.loads(out.getvalue()))
         self.assertEqual((self.output/"Happy.lock.json").read_bytes(), raw)
+
+    def signed_fixture(self, tool, staged, *, tamper=None):
+        # fnpack's signature material beside the unsigned layout: the readback
+        # must accept exactly this shape and nothing looser.
+        package = self.pack_fixture(tool, staged)
+        certificate = (HERE / "developer.crt").read_bytes()
+        members = {}
+        with tarfile.open(package, "r:gz") as tar:
+            for item in tar:
+                if item.isfile():
+                    members[item.name] = tar.extractfile(item).read()
+        checksums = dict(version=1, hash="sha256", files=[
+            dict(path=name, sha256=hashlib.sha256(raw).hexdigest()) for name, raw in sorted(members.items())])
+        signature = dict(version=1, algorithm="RSA-SHA256",
+                         certificate_sha256=self.build.__globals__["certificate_digest"](certificate),
+                         signature=base64.b64encode(bytes(256)).decode())
+        if tamper == "uncovered":
+            checksums["files"].pop()
+        if tamper == "checksum":
+            checksums["files"][0]["sha256"] = "0" * 64
+        if tamper == "signer":
+            certificate = certificate.replace(b"fnOS Development", b"fnOS Devel0pment")
+        if tamper == "signature":
+            signature["algorithm"] = "RSA-SHA1"
+        meta = {"META-INF/checksums.json": json.dumps(checksums).encode(), "META-INF/developer.crt": certificate,
+                "META-INF/signature.json": json.dumps(signature).encode()}
+        signed = staged/"fixture-signed.fpk"
+        with tarfile.open(signed, "w:gz", format=tarfile.USTAR_FORMAT) as out:
+            with tarfile.open(package, "r:gz") as tar:
+                for item in tar:
+                    out.addfile(item, tar.extractfile(item) if item.isfile() else None)
+            info = tarfile.TarInfo("META-INF")
+            info.type, info.mode = tarfile.DIRTYPE, 0o755
+            out.addfile(info)
+            for name, raw in meta.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(raw), 0o644
+                out.addfile(info, io.BytesIO(raw))
+        return signed
+
+    def signed_review(self):
+        args, reviewed, program, record = self.local_review()
+        with patch.dict(self.build.__globals__, pack=lambda *_: self.fail("unexpected pack")), \
+                patch("sys.stdout", new=io.StringIO()):
+            self.cmd["main"](args)
+        raw = (reviewed/"Happy.lock.json").read_bytes()
+        work = self.enterContext(tempfile.TemporaryDirectory())
+        key = Path(work)/"developer.key"
+        key.write_bytes(b"test key")
+        key.chmod(0o600)
+        return ["--native-version", "v1", "--fnpack", str(self.args[-1]), "--reviewed-stage", str(reviewed),
+                "--lock-sha256", fixture["sha"](raw), "--key", str(key)], key
+
+    def test_signed_build_passes_the_key_and_records_the_signer(self):
+        argv, key = self.signed_review()
+        seen = []
+        def pack(tool, staged, key=None):
+            seen.append(key)
+            return self.signed_fixture(tool, staged)
+        with patch.dict(self.build.__globals__, pack=pack), patch("sys.stdout", new=io.StringIO()) as out:
+            self.cmd["main"](argv)
+        receipt = json.loads(out.getvalue())
+        self.assertEqual(seen, [key])
+        row, = receipt["artifacts"]
+        self.assertIs(receipt["signed"], True)
+        self.assertEqual(receipt["certificateSHA256"],
+                         self.build.__globals__["certificate_digest"]((HERE / "developer.crt").read_bytes()))
+        self.assertEqual(Path(row["path"]), self.output/"Happy-1.2.3-x86.fpk")
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"Happy.lock.json", "fnos.json", "Happy-1.2.3-x86.fpk"})
+        with tarfile.open(row["path"], "r:gz") as outer:
+            self.assertEqual(outer.extractfile("META-INF/developer.crt").read(), (HERE / "developer.crt").read_bytes())
+
+    def test_signed_readback_refuses_tampered_signature_material(self):
+        argv, key = self.signed_review()
+        for tamper in ("uncovered", "checksum", "signer", "signature"):
+            with self.subTest(tamper=tamper), patch("sys.stderr", new=io.StringIO()), \
+                    patch.object(self, "output", self.output.with_name(self.output.name + "-" + tamper)), \
+                    patch.dict(self.build.__globals__, pack=lambda tool, staged, key=None, t=tamper:
+                               self.signed_fixture(tool, staged, tamper=t)):
+                with self.assertRaises(SystemExit) as result:
+                    self.cmd["main"](argv + ["--output", str(self.output)])
+                self.assertEqual(result.exception.code, 1)
+                self.assertFalse(self.output.exists())
+
+    def test_unsigned_build_refuses_signature_material_and_key_rules(self):
+        argv, key = self.signed_review()
+        with patch("sys.stderr", new=io.StringIO()):
+            # signature members in a build that was not asked to sign
+            with patch.dict(self.build.__globals__, pack=lambda tool, staged, key=None:
+                            self.signed_fixture(tool, staged)), patch.object(
+                            self, "output", self.output.with_name(self.output.name + "-smuggled")):
+                with self.assertRaises(SystemExit) as result:
+                    self.cmd["main"](argv + ["--output", str(self.output)])
+                self.assertEqual(result.exception.code, 1)
+                self.assertFalse(self.output.exists())
+            # --key without --fnpack, and signing material offered to a review
+            for bad in (argv[:argv.index("--fnpack")] + argv[argv.index("--reviewed-stage"):],
+                        argv + ["--stage-only"]):
+                with self.assertRaises(SystemExit) as result:
+                    self.cmd["main"](bad)
+                self.assertEqual(result.exception.code, 2)
+            # the key must be a private regular file owned by the builder
+            held = self.cmd["held_private"]
+            held(key, 16 << 10, "supply a private developer key file")
+            key.chmod(0o644)
+            with self.assertRaises(ValueError):
+                held(key, 16 << 10, "supply a private developer key file")
 
     def test_local_review_refuses_changed_product_or_evidence(self):
         args, reviewed, program, record = self.local_review()

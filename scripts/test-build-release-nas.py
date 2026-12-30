@@ -275,6 +275,41 @@ class NAS(unittest.TestCase):
         fn["allowUnsigned"] = True
         self.assertEqual(nas["approvals"](json.dumps(config), tag, source), config)
 
+    def test_fnos_authorization_follows_the_signing_decision(self):
+        fn = dict(archive="1"*64, small="2"*64, large="3"*64)
+        config = dict(version=tag, source=source["sourceCommit"], dsmBuild=2)
+        # An unsigned package needs the unsigned distribution stated...
+        with self.assertRaisesRegex(ValueError, "incomplete or malformed independent NAS approvals: fnos"):
+            nas["approvals"](json.dumps(config | {"fnos": fn}), tag, source)
+        self.assertEqual(nas["approvals"](json.dumps(config | {"fnos": fn | {"allowUnsigned": True}}), tag, source)["fnos"],
+                         fn | {"allowUnsigned": True})
+        # ...and a signed one must not carry it: the signature is the authorization.
+        self.assertEqual(nas["approvals"](json.dumps(config | {"fnos": fn}), tag, source, signed=True)["fnos"], fn)
+        with self.assertRaisesRegex(ValueError, "incomplete or malformed independent NAS approvals: fnos"):
+            nas["approvals"](json.dumps(config | {"fnos": fn | {"allowUnsigned": True}}), tag, source, signed=True)
+
+    def test_fnos_key_signs_the_package_and_names_it_signed(self):
+        work, output = Path("/private-work"), Path("/public-output")
+        cfg = dict(fnos=dict(archive="d"*64, small="d"*64, large="d"*64))
+        key = Path("/private-keys/developer.key")
+        seen = {}
+        def produce(script, *args):
+            if script == "fnos/build-fpk.py":
+                seen["argv"] = args
+        def check(root, platform, names, identity, binaries):
+            if platform == "fnos":
+                seen["names"] = names
+            return {}
+        with patch.dict(nas["assemble"].__globals__,
+                        {"produce": produce, "check": check, "download": lambda *args, **kw: None,
+                         "reviews": lambda *args: {},
+                         "native": {"archive_names": lambda version: (None, ["native.tar.gz"])},
+                         "sha": lambda path: "d"*64}), patch.object(Path, "mkdir"), patch.object(Path, "chmod"):
+            report = nas["assemble"](tag, work, source, pins, cfg, work/"icons", output, True, fnos_key=key)
+        self.assertNotIn("fnos", report["blocked"])
+        self.assertEqual(seen["names"], {"amd64": "Happy-1.2.3-x86.fpk"})
+        self.assertEqual(seen["argv"][seen["argv"].index("--key") + 1], str(key))
+
     def test_missing_qnap_review_fails_only_publishing(self):
         report = {"blocked": {"qnap": "missing approved lifecycle"}}
         nas["gate"](report, False)
