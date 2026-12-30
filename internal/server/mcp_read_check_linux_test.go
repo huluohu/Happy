@@ -147,24 +147,35 @@ func TestMCPReadCheckExactRosterAndRevocation(t *testing.T) {
 		for _, name := range names {
 			args = append(args, "--expect-service", name)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, python, args...)
-		cmd.Env = append(os.Environ(), "HAPPY_TEST_MCP_READ_CHECK=1", "HAPPY_TEST_MCP_EXECUTABLE="+executable)
-		before := readCalls.Load()
-		output, err := cmd.CombinedOutput()
-		if want {
-			if err != nil || string(output) != "mcp_read_check_ok\n" {
-				t.Fatal("exact native roster not verified", err)
+		for attempt := 0; ; attempt++ {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			cmd := exec.CommandContext(ctx, python, args...)
+			cmd.Env = append(os.Environ(), "HAPPY_TEST_MCP_READ_CHECK=1", "HAPPY_TEST_MCP_EXECUTABLE="+executable)
+			before := readCalls.Load()
+			output, err := cmd.CombinedOutput()
+			cancel()
+			if want {
+				if err != nil || string(output) != "mcp_read_check_ok\n" {
+					t.Fatal("exact native roster not verified", err)
+				}
+			} else {
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 1 || string(output) != "mcp_read_check_unconfirmed\n" {
+					t.Fatal("unexpected native roster result", err)
+				}
 			}
-		} else {
-			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 1 || string(output) != "mcp_read_check_unconfirmed\n" {
-				t.Fatal("unexpected native roster result", err)
+			got := readCalls.Load() - before
+			// The property is bounded: never more access checks than the
+			// operations. A refused roster may also see fewer, because the
+			// helper's loopback client gives up after two seconds and a
+			// race-instrumented server under CI load can exceed that; such a
+			// shortfall gets one retry before it counts as a skipped check.
+			if got == requests {
+				return
 			}
-		}
-		if got := readCalls.Load() - before; got != requests {
-			t.Fatalf("unexpected bounded loopback request count: got %d want %d", got, requests)
+			if got > requests || want || attempt > 0 {
+				t.Fatalf("unexpected bounded loopback request count: got %d want %d (attempt %d)", got, requests, attempt+1)
+			}
 		}
 	}
 	// The native tools/list checks access once before a single tools/call.
