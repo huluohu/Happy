@@ -50,7 +50,8 @@ def pack(tool, directory, key=None):
         need(key.is_absolute() and key == key.resolve(strict=True) and not key.is_relative_to(directory.parent),
              "expected a canonical developer key path outside the working area")
         signing.append(held_private(key, 16 << 10, "supply a private developer key file"))
-        signing.append(held_private(CERTIFICATE, 64 << 10, "the approved developer certificate is not readable"))
+        read_certificate()
+        signing.append(os.open(CERTIFICATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC))
     try:
         with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
             st = os.fstat(f.fileno())
@@ -81,8 +82,9 @@ def pack(tool, directory, key=None):
 
 
 def held_private(path, limit, message):
-    # The key and the approved certificate reach fnpack only through held
-    # descriptors; neither is copied, imported or read from a profile.
+    # The key reaches fnpack only through a held descriptor; it is never
+    # copied, imported or read from a profile. Only private inputs take this
+    # rule; the approved certificate is public (see read_certificate).
     need(path.is_absolute() and path == path.resolve(strict=True), "expected canonical " + path.name + " path")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     st = os.fstat(fd)
@@ -92,10 +94,12 @@ def held_private(path, limit, message):
 
 
 def read_certificate():
-    # The certificate is public and approved with the source: the readback
-    # requires exactly this signer inside the package.
-    with os.fdopen(held_private(CERTIFICATE, 64 << 10, "the approved developer certificate is not readable"), "rb") as c:
-        return c.read(64 << 10)
+    # The certificate is public and approved with the source; the release's
+    # tree hash covers it, so only its location and shape are checked here.
+    # The readback requires exactly this signer inside the package.
+    need(CERTIFICATE.resolve(strict=True) == CERTIFICATE and CERTIFICATE.is_file()
+         and 0 < CERTIFICATE.stat().st_size <= 64 << 10, "the approved developer certificate is unreadable")
+    return CERTIFICATE.read_bytes()
 
 
 SIGNATURE_MEMBERS = {"META-INF/checksums.json": 1 << 20, "META-INF/developer.crt": 64 << 10,
