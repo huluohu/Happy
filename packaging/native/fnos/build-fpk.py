@@ -45,13 +45,17 @@ def prepare(source, product, bundle, sha256, revision, version, icons, small, la
 
 def pack(tool, directory, key=None):
     need(tool.is_absolute() and tool == tool.resolve(strict=True), "expected canonical fnpack path")
-    signing = []
+    held = None
     if key is not None:
         need(key.is_absolute() and key == key.resolve(strict=True) and not key.is_relative_to(directory.parent),
              "expected a canonical developer key path outside the working area")
-        signing.append(held_private(key, 16 << 10, "supply a private developer key file"))
+        # fnpack reads the key and certificate from their paths and refuses
+        # descriptor paths ("Private key file is not readable"). The private-file
+        # rule is checked here, nothing is copied, and the key stays held open
+        # so a swap during the build is noticed.
+        held = held_private(key, 16 << 10, "supply a private developer key file")
         read_certificate()
-        signing.append(os.open(CERTIFICATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC))
+    stamp = project["custody"]["stamp"]
     try:
         with os.fdopen(os.open(tool, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
             st = os.fstat(f.fileno())
@@ -60,21 +64,21 @@ def pack(tool, directory, key=None):
             need(hashlib.file_digest(f, "sha256").hexdigest() == FNPACK, "expected pinned fnpack 1.3.4 linux-amd64")
             fd = f.fileno()
             # Hold the reviewed executable. Do not add execute bits, download,
-            # import certificates or read the operator's default signing profile;
-            # signing material is passed only through held descriptors.
+            # import certificates or read the operator's default signing profile.
             command = [f"/proc/self/fd/{fd}", "build", "--directory", str(directory)]
-            if signing:
-                command += ["--key", f"/proc/self/fd/{signing[0]}", "--cert", f"/proc/self/fd/{signing[1]}"]
+            if held is not None:
+                command += ["--key", str(key), "--cert", str(CERTIFICATE)]
             else:
                 command.append("--nosign")
-            subprocess.run(command, pass_fds=(fd, *signing), cwd=directory, stdin=subprocess.DEVNULL,
+            subprocess.run(command, pass_fds=(fd,), cwd=directory, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, timeout=180, check=True, umask=0o022,
                            env={"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(directory.parent),
                                 "TMPDIR": str(directory.parent)})
-            stamp = project["custody"]["stamp"]
             need(stamp(os.fstat(fd)) == stamp(st) == stamp(tool.lstat()), "fnpack changed during execution")
+            if held is not None:
+                need(stamp(os.fstat(held)) == stamp(key.lstat()), "developer key changed during execution")
     finally:
-        for held in signing:
+        if held is not None:
             os.close(held)
     outputs = list(directory.glob("*.fpk"))
     need(len(outputs) == 1, "expected exactly one local fnpack output")
@@ -82,9 +86,9 @@ def pack(tool, directory, key=None):
 
 
 def held_private(path, limit, message):
-    # The key reaches fnpack only through a held descriptor; it is never
-    # copied, imported or read from a profile. Only private inputs take this
-    # rule; the approved certificate is public (see read_certificate).
+    # Only private inputs take this rule; the approved certificate is public
+    # (see read_certificate). The returned descriptor keeps the file open so
+    # a swap during the build is noticed.
     need(path.is_absolute() and path == path.resolve(strict=True), "expected canonical " + path.name + " path")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     st = os.fstat(fd)
