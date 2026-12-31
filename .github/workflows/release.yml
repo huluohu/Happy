@@ -158,6 +158,7 @@ jobs:
       native_seal: ${{ needs.native.outputs.docker_native_sha256 }}
       desktop_id: ${{ needs.native.outputs.desktop_id }}
       detached_id: ${{ needs.native.outputs.docker_native_id }}
+      default_branch: ${{ github.event.repository.default_branch }}
     secrets:
       FNOS_DEVELOPER_KEY: >-
         ${{ (github.ref_type == 'tag' && github.repository == 'huluohu/Happy' && ((github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced) || (github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.event.inputs.automated == 'true'))) &&

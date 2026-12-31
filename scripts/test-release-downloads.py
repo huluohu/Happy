@@ -411,7 +411,11 @@ class RetryContract(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", vendor)
         # A called workflow loses the caller's default NEW_RELEASE_TAG; the
         # automated formal-tag condition arrives as the publish input.
-        self.assertTrue(nas.split("\n    steps:\n", 1)[0].endswith("      NEW_RELEASE_TAG: ${{ inputs.publish }}"))
+        # (defined in test_producer_preflight's caller as self.workflow's nas bridge)
+        for name in ("NEW_RELEASE_TAG: ${{ inputs.publish }}", "DEFAULT_BRANCH: ${{ inputs.default_branch }}"):
+            self.assertIn("      " + name, nas.split("\n    steps:\n", 1)[0])
+        bridge = self.workflow.split("\n  nas:\n", 1)[1].split("\n  https-review:\n", 1)[0]
+        self.assertIn("default_branch: ${{ github.event.repository.default_branch }}", bridge)
 
     def test_formal_plan_grants_only_actions_and_contents_read(self):
         plan = self.workflow.split("\n  plan:\n", 1)[1].split("\n  native:\n", 1)[0]
