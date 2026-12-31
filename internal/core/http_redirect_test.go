@@ -24,7 +24,17 @@ func redirectSpec(t *testing.T, target string, status int, query string) Spec {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s := Spec{Name: "redirect", Kind: "http", Listen: freeAddress(t), Target: u.Host, Enabled: false}
+	// The loop guard compares port numbers alone, and a probe listener that has
+	// just released the target's port can hand the same port to the next probe
+	// (the callers draw the target with freeAddress right before this call):
+	// draw a Listen whose port differs from the target's.
+	s := Spec{Name: "redirect", Kind: "http", Enabled: false, Target: u.Host}
+	for listen := freeAddress(t); ; listen = freeAddress(t) {
+		if _, port, _ := net.SplitHostPort(listen); port != u.Port() {
+			s.Listen = listen
+			break
+		}
+	}
 	return redirectFields(t, s, map[string]any{"httpAction": "redirect", "httpRedirectURL": target, "httpRedirectStatus": status, "httpRedirectQuery": query})
 }
 func redirectFields(t *testing.T, s Spec, fields map[string]any) Spec {
