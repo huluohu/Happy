@@ -317,7 +317,7 @@ def main(args):
          and not os.path.lexists(output), "use a fresh canonical directory outside checkout")
     source = native["source_identity"]()
     key = None if args.fnos_key is None else args.fnos_key.resolve(strict=True)
-    need(key is None or (key.is_absolute() and not key.is_relative_to(output.parent)), "use a developer key outside the output area")
+    need(key is None or (key.is_absolute() and not key.is_relative_to(output)), "use a developer key outside the output directory")
     config = approvals(os.environ.get("HAPPY_NAS_APPROVALS"), tag, source, signed=key is not None)
     pins, web = {}, set()
     for arch in DSM:
