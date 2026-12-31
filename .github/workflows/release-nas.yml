@@ -47,6 +47,10 @@ jobs:
       VERSION: ${{ inputs.version }}
       NATIVE_SEAL: ${{ inputs.native_seal }}
       FNOS_SIGNED: ${{ inputs.fnos_signed }}
+      # A called workflow does not receive the caller's default NEW_RELEASE_TAG
+      # (nor event.created for a dispatch); inputs.publish is the same automated
+      # formal-tag condition the caller evaluates.
+      NEW_RELEASE_TAG: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
