@@ -150,6 +150,15 @@ class NASPlan(unittest.TestCase):
             m["nas_plan"](dict(self.identity, version="v0.1.6"), json.dumps(dict(version="v0.1.6", source="a"*40, dsmBuild=2, dsm=dsm, fnos=fnos)))
         m["nas_plan"](dict(self.identity, version="v0.1.6"), json.dumps(dict(version="v0.1.6", source="a"*40, dsmBuild=2, dsm=dsm, fnos=dict(fnos, allowUnsigned=True))))
 
+    def test_release_body_states_the_fnos_signature_policy(self):
+        for tag, build, sentence, name in (
+                ("v0.1.7", 3, "The fnOS package carries the fnOS developer signature", "Happy-0.1.7-x86.fpk"),
+                ("v0.1.6", 2, "All NAS packages are unsigned.", "Happy-0.1.6-x86-unsigned.fpk")):
+            with self.subTest(tag=tag):
+                body = m["nas_downloads"](tag, build, set(m["nas_names"](tag, build, qnap=False)))
+                self.assertIn(sentence, body)
+                self.assertIn(name, body)
+
     def test_formal_collection_accepts_only_the_declared_blocked_qnap(self):
         identity = dict(self.identity, version="v0.1.6")
         base = dict(format="happy-nas-release-v1", version="v0.1.6", source=identity["sourceCommit"],

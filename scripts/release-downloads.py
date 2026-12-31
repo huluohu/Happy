@@ -910,8 +910,8 @@ def nas_downloads(tag, build, files):
                 if qnap else "")
     return (
         f"\n\n### NAS · {tag}\n\n"
-        ("The fnOS package carries the fnOS developer signature; the Synology package is unsigned."
-         if fnos_signed(tag) else "All NAS packages are unsigned.")
+        + ("The fnOS package carries the fnOS developer signature; the Synology package is unsigned."
+           if fnos_signed(tag) else "All NAS packages are unsigned.")
         + (" QNAP is for fresh installations only." if qnap else "") +
         " These downloads do not certify device compatibility or upgrades.\n\n"
         "| Platform | x86-64 | ARM64 | Verification files |\n"
